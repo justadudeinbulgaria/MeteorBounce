@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/justadudeinbulgaria/MeteorBounce/main/docs/media/meteorbounce-hero.gif" alt="MeteorBounce animated logo" width="720" />
+</p>
+
 # Welcome to the MeteorBounce Wiki
 
 **MeteorBounce** is an open-source Fabric client for **Minecraft 26.2** (Fabric Loader 0.18.4+, Java 25) that merges **LiquidBounce**, **Meteor Client**, **Wurst / Wurst7-CevAPI**, seven ported **ThunderHack-Recode** combat modules, and **Baritone** into a single unified client.
