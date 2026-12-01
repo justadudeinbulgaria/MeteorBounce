@@ -1,0 +1,12 @@
+{
+  "name": "Watermark",
+  "description": "Displays MeteorBounce branding and client information.",
+  "enabled": true,
+  "singleton": true,
+  "alignment": {
+    "horizontalAlignment": "Left",
+    "horizontalOffset": 14,
+    "verticalAlignment": "Top",
+    "verticalOffset": 12
+  }
+}

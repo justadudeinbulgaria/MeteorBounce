@@ -1,0 +1,5 @@
+{
+  "liquidbounce.module.exampleGreeter.description": "Says hello when enabled and counts ticks while it is on.",
+  "liquidbounce.module.exampleGreeter.interval.description": "How many ticks between the tick-count messages.",
+  "liquidbounce.command.example.description": "Prints a message from the example add-on."
+}

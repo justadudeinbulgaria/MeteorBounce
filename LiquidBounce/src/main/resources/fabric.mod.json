@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "liquidbounce",
+  "version": "${version}",
+  "name": "MeteorBounce",
+  "description": "A merged client built on LiquidBounce (CCBlueX), Meteor Client (Meteor Development), Wurst (Wurst-Imperium), Wurst7-CevAPI (cev), and ThunderHack-Recode (Pan4ur). All credit for the underlying clients goes to their respective authors.",
+  "authors": [
+    "MeteorBounce contributors"
+  ],
+  "contact": {
+    "homepage": "https://github.com/justadudeinbulgaria/MeteorBounce",
+    "sources": "https://github.com/justadudeinbulgaria/MeteorBounce",
+    "issues": "https://github.com/justadudeinbulgaria/MeteorBounce/issues"
+  },
+  "contributors": $contributors,
+  "license": "GNU General Public License v3.0",
+  "icon": "resources/liquidbounce/icon_64x64.png",
+  "environment": "client",
+  "entrypoints": {
+    "main": [],
+    "client": [
+      "net.ccbluex.liquidbounce.frankenstein.FrankensteinEntrypoint"
+    ]
+  },
+  "custom": {
+    "modmenu": {
+      "links": {
+        "MeteorBounce GitHub": "https://github.com/justadudeinbulgaria/MeteorBounce",
+        "LiquidBounce by CCBlueX": "https://github.com/CCBlueX/LiquidBounce",
+        "Meteor Client by Meteor Development": "https://github.com/MeteorDevelopment/meteor-client",
+        "Wurst by Wurst-Imperium": "https://github.com/Wurst-Imperium/Wurst7",
+        "Wurst7-CevAPI by cev": "https://github.com/cev-api/Wurst7-CevAPI"
+      }
+    }
+  },
+  "mixins": [
+    "liquidbounce.mixins.json",
+    "meteor-bridge.mixins.json",
+    "wurst-bridge.mixins.json",
+    "baritone-bridge.mixins.json"
+  ],
+  "depends": {
+    "minecraft": ["${minecraft_version}"],
+    "fabricloader": ">=${min_loader_version}",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}"
+  },
+  "suggests": {
+    "baritone-meteor": "*",
+    "fabric": ">=${fabric_version}",
+    "viafabricplus": ">=${viafabricplus_version}"
+  },
+  "breaks": {
+    "viafabricplus": "<${viafabricplus_version}"
+  },
+  "accessWidener": "liquidbounce.accesswidener"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "KeyBinds",
+  "description": "Shows active module key bindings.",
+  "enabled": false,
+  "singleton": true,
+  "alignment": {
+    "horizontalAlignment": "Right",
+    "horizontalOffset": 15,
+    "verticalAlignment": "Bottom",
+    "verticalOffset": 260
+  }
+}

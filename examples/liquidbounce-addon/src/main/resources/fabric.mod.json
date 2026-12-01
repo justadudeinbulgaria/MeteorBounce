@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "example-addon",
+  "version": "${version}",
+  "name": "Example Add-on",
+  "description": "A minimal MeteorBounce / LiquidBounce add-on: one category, one module and one command.",
+  "authors": ["You"],
+  "license": "GPL-3.0",
+  "environment": "client",
+  "entrypoints": {
+    "liquidbounce": [
+      {
+        "adapter": "kotlin",
+        "value": "com.example.meteorbounceaddon.ExampleAddon"
+      }
+    ]
+  },
+  "depends": {
+    "liquidbounce": "*",
+    "fabric-language-kotlin": "*"
+  },
+  "custom": {
+    "liquidbounce": {
+      "color": "#4ade80"
+    }
+  }
+}

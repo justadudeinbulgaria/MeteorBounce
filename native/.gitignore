@@ -1,0 +1,12 @@
+# Build outputs (rebuilt by `make`, `make cross`; shipped copies live in LiquidBounce/src/main/resources/natives)
+build/
+cross/
+*.dylib
+*.so
+*.dll
+*.exe
+*.o
+*.d
+full_test_suite
+hotpoint_test
+.DS_Store

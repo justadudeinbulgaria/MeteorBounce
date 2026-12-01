@@ -1,0 +1,202 @@
+/*
+ * This file is part of LiquidBounce (https://github.com/CCBlueX/LiquidBounce)
+ *
+ * Copyright (c) 2015 - 2026 CCBlueX
+ *
+ * LiquidBounce is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LiquidBounce is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LiquidBounce. If not, see <https://www.gnu.org/licenses/>.
+ */
+package net.ccbluex.liquidbounce.frankenstein.tungsten
+
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.sqrt
+
+/** Where the player stands and how far along the current plan they are, as seen by a replan */
+internal data class ReplanView(
+    val target: InterceptedBaritoneTarget,
+    val currentIndex: Int,
+    val nearPartialEnd: Boolean,
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    /** Ticks since the player last passed a waypoint of the current plan ([PlanProgress]) */
+    val stalledTicks: Int = 0,
+)
+
+/** Pure rules for when [TungstenEngine] asks the native macro planner for a ground route and which route it keeps */
+internal object GroundPlanPolicy {
+
+    /** Baritone's `playerFeet` offset: lifts feet on 14/16-high blocks (soul sand, mud, chests) onto the next cell */
+    private const val FEET_EPSILON = 0.1251
+
+    /** A partial replan must end at least this much closer to the goal to replace a partial route */
+    private const val MIN_GOAL_GAIN = 1.0
+
+    /** Squared distance from the remaining route beyond which the player counts as off it */
+    private const val OFF_ROUTE_DIST_SQ = 9.0
+    private const val OFF_ROUTE_SCAN = 8
+
+    /**
+     * Ticks without passing a waypoint after which the kept route counts as no longer usable (something new blocks
+     * it: a placed block, a closed door, fallen gravel) and a replan replaces it whatever it reaches
+     */
+    const val STALL_TICKS = 30
+
+    fun plannerFeetY(y: Double): Int = floor(y + FEET_EPSILON).toInt()
+
+    /**
+     * A replan needs a grounded start node (in the air the start cell has no floor) and must not swap the plan
+     * under a running block step, whose completion advances the plan it was built from.
+     */
+    fun shouldDeferReplan(isInitialPlan: Boolean, stepActive: Boolean, grounded: Boolean): Boolean =
+        !grounded || (stepActive && !isInitialPlan)
+
+    /**
+     * Keeps a complete route over a weaker partial one: a partial result only wins when the player left the route,
+     * stopped making progress along it, the current partial route is nearly used up, or it ends measurably closer
+     * to the goal.
+     */
+    fun shouldAdoptReplan(current: MacroPlanData?, computed: MacroPlanData?, view: ReplanView): Boolean = when {
+        computed == null || computed.waypoints.isEmpty() -> false
+        current == null || current.waypoints.isEmpty() || computed.reachedGoal -> true
+        view.stalledTicks >= STALL_TICKS || isOffRoute(current, view) -> true
+        current.reachedGoal -> false
+        view.nearPartialEnd -> true
+        else -> endDistance(computed, view.target) < endDistance(current, view.target) - MIN_GOAL_GAIN
+    }
+
+    /**
+     * A kept complete route that the player still follows needs no periodic replan: [shouldAdoptReplan] would only
+     * take a partial result on a stall or off-route, both known before the planner call, so the call is skipped.
+     */
+    fun shouldSkipPeriodicReplan(current: MacroPlanData?, view: ReplanView): Boolean =
+        current != null && current.waypoints.isNotEmpty() && current.reachedGoal &&
+            view.stalledTicks < STALL_TICKS && !isOffRoute(current, view)
+
+    /** The plan index after a block step completed; a plan the step was not built from is re-matched instead */
+    fun indexAfterStepCompleted(samePlan: Boolean, currentIndex: Int, planSize: Int, closestIndex: Int): Int =
+        if (samePlan) (currentIndex + 1).coerceAtMost((planSize - 1).coerceAtLeast(0)) else closestIndex
+
+    /**
+     * The native search already limits placements per branch to the hotbar count; this safety net (also covering an
+     * older native binary that ignores the count) cuts the plan before the first placement the hotbar cannot pay
+     * for and marks it partial so it is replanned near its end.
+     */
+    fun clampToPlacementBudget(plan: MacroPlanData, budget: Int): MacroPlanData {
+        var placements = 0
+        val cut = plan.waypoints.indexOfFirst { it.placePos != null && ++placements > budget }
+        if (cut < 0) return plan
+        return plan.copy(waypoints = plan.waypoints.subList(0, cut), reachedGoal = false, isPartial = true)
+    }
+
+    /**
+     * The order a plan is made in. The danger snapshot is shared: the controller's view sends an avoid zone the
+     * current route crosses as free, and a plan made on it would take such a zone as free along its whole length.
+     * So the planner's view (every zone at full cost) is synced first, native plans inside [plan] on that snapshot,
+     * [adopt] takes or rejects the result, and the controller's view comes back along the route adopted or kept,
+     * before this tick's warm start and step, also when the planner call throws.
+     *
+     * @return the plan [adopt] took, null when it kept the old one
+     */
+    inline fun <P : Any> planThenRestore(
+        syncPlannerView: () -> Unit,
+        plan: () -> P?,
+        adopt: (P?) -> Boolean,
+        syncControllerView: () -> Unit,
+    ): P? {
+        syncPlannerView()
+        try {
+            val computed = plan()
+            return computed.takeIf { adopt(it) }
+        } finally {
+            syncControllerView()
+        }
+    }
+
+    private fun isOffRoute(plan: MacroPlanData, view: ReplanView): Boolean {
+        val wps = plan.waypoints
+        val from = (view.currentIndex - 1).coerceIn(0, wps.lastIndex)
+        val to = minOf(wps.lastIndex, from + OFF_ROUTE_SCAN)
+        return (from..to).none { i ->
+            val wp = wps[i]
+            val dx = wp.x + 0.5 - view.x
+            val dy = wp.y - view.y
+            val dz = wp.z + 0.5 - view.z
+            dx * dx + dy * dy + dz * dz <= OFF_ROUTE_DIST_SQ
+        }
+    }
+
+    private fun endDistance(plan: MacroPlanData, target: InterceptedBaritoneTarget): Double {
+        val end = plan.waypoints.last()
+        val dx = (target.x - end.x).toDouble()
+        val dy = (target.y - end.y).toDouble()
+        val dz = (target.z - end.z).toDouble()
+        return when (target.kind) {
+            MacroGoalKind.XZ_COLUMN -> hypot(dx, dz)
+            MacroGoalKind.Y_LEVEL -> abs(dy)
+            MacroGoalKind.EXACT_BLOCK, MacroGoalKind.NEAR_RADIUS -> sqrt(dx * dx + dy * dy + dz * dz)
+        }
+    }
+}
+
+/** When the player last passed a waypoint of the plan (or got a new plan), for [ReplanView.stalledTicks] */
+internal class PlanProgress {
+    private var plan: MacroPlanData? = null
+    private var index = -1
+    private var since = 0
+
+    fun observe(plan: MacroPlanData?, index: Int, tick: Int) {
+        if (plan === this.plan && index == this.index) return
+        this.plan = plan
+        this.index = index
+        since = tick
+    }
+
+    fun stalledTicks(tick: Int): Int = tick - since
+}
+
+/**
+ * Backoff for a failed initial plan: the first attempt runs at once, each retry waits twice as long as the one
+ * before, up to [MAX_DELAY_TICKS], so an unreachable goal costs one planner call every few seconds, not every tick.
+ */
+internal class InitialPlanBackoff {
+    var failures = 0
+        private set
+    private var nextAttemptTick = Int.MIN_VALUE
+
+    /** True until the first attempt for the current goal failed; only that attempt re-packs the neighbourhood */
+    val firstAttempt: Boolean get() = failures == 0
+
+    val statusLabel: String? get() = if (failures > 0) "NO_ROUTE" else null
+
+    fun ready(tick: Int): Boolean = tick >= nextAttemptTick
+
+    fun recordFailure(tick: Int) {
+        failures++
+        val delay = (BASE_DELAY_TICKS shl (failures - 1).coerceAtMost(MAX_SHIFT)).coerceAtMost(MAX_DELAY_TICKS)
+        nextAttemptTick = tick + delay
+    }
+
+    fun reset() {
+        failures = 0
+        nextAttemptTick = Int.MIN_VALUE
+    }
+
+    companion object {
+        const val BASE_DELAY_TICKS = 5
+        const val MAX_DELAY_TICKS = 80
+        private const val MAX_SHIFT = 8
+    }
+}

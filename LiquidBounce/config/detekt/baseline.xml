@@ -1,0 +1,73 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>BracesOnIfStatements:CommandHelp.kt:CommandHelp$if</ID>
+    <ID>BracesOnIfStatements:InterconnectManager.kt:InterconnectManager$if</ID>
+    <ID>CognitiveComplexMethod:BlockExtensions.kt:fun Block?.isInteractable: Boolean</ID>
+    <ID>CognitiveComplexMethod:CevUiSettingsScreen.kt:CevUiSettingsScreen$override fun init</ID>
+    <ID>CognitiveComplexMethod:CommandHelp.kt:CommandHelp$private fun modulesSubcommand</ID>
+    <ID>CognitiveComplexMethod:CommandManager.kt:CommandManager$@ScriptApiRequired @JvmName("execute") fun execute</ID>
+    <ID>CognitiveComplexMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$override fun keyPressed: Boolean</ID>
+    <ID>CognitiveComplexMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$override fun mouseClicked: Boolean</ID>
+    <ID>CognitiveComplexMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$private fun renderKeybinds</ID>
+    <ID>CognitiveComplexMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$private fun renderModuleGuide</ID>
+    <ID>CognitiveComplexMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$private fun renderModuleTooltip</ID>
+    <ID>CognitiveComplexMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$private fun renderMultiDeploy</ID>
+    <ID>CognitiveComplexMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$private fun renderPresets</ID>
+    <ID>CognitiveComplexMethod:GuideModuleCache.kt:GuideModuleCache$fun getEntries: List&lt;Entry></ID>
+    <ID>CognitiveComplexMethod:InterconnectManager.kt:InterconnectManager$fun syncFamilySettings: Int</ID>
+    <ID>CognitiveComplexMethod:ModuleSmartUtility.kt:ModuleSmartUtility$private fun checkIsUnsafeHole: Boolean</ID>
+    <ID>CognitiveComplexMethod:ModuleSmartUtility.kt:ModuleSmartUtility$private fun isLethalDropOrVoidAhead: Boolean</ID>
+    <ID>CognitiveComplexMethod:NativeGraphicsOptimizer.kt:NativeGraphicsOptimizer$fun batchCullEntities: List&lt;Entity></ID>
+    <ID>CognitiveComplexMethod:NativeGraphicsOptimizer.kt:NativeGraphicsOptimizer$fun batchProjectEntities: List&lt;ProjectedEntity></ID>
+    <ID>CognitiveComplexMethod:NativeHotpointEngine.kt:NativeHotpointEngine$@Synchronized fun solveTarget: NativeSolveResult?</ID>
+    <ID>CognitiveComplexMethod:PlacementRenderHandler.kt:PlacementRenderHandler$fun render</ID>
+    <ID>CognitiveComplexMethod:ThunderPredictUtility.kt:ThunderPredictUtility$fun predictPosition: Vec3</ID>
+    <ID>CognitiveComplexMethod:extensions.kt:fun Task.getContributors: List&lt;String></ID>
+    <ID>LargeClass:FrankensteinGuideScreen.kt:FrankensteinGuideScreen : Screen</ID>
+    <ID>LongMethod:CevUiSettingsScreen.kt:CevUiSettingsScreen$override fun init</ID>
+    <ID>LongMethod:CommandCev.kt:CommandCev$override fun createCommand: Command</ID>
+    <ID>LongMethod:CommandHelp.kt:CommandHelp$private fun printMainHelp</ID>
+    <ID>LongMethod:CommandManager.kt:CommandManager$@ScriptApiRequired @JvmName("execute") fun execute</ID>
+    <ID>LongMethod:CommandManager.kt:CommandManager$fun registerInbuilt</ID>
+    <ID>LongMethod:CommandMeteorBounce.kt:CommandMeteorBounce$override fun createCommand: Command</ID>
+    <ID>LongMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$override fun keyPressed: Boolean</ID>
+    <ID>LongMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$override fun mouseClicked: Boolean</ID>
+    <ID>LongMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$private fun renderModuleGuide</ID>
+    <ID>LongMethod:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$private fun renderPresets</ID>
+    <ID>LongMethod:InterconnectManager.kt:InterconnectManager$private fun registerBuiltInFamilies</ID>
+    <ID>LongMethod:NativeHotpointEngine.kt:NativeHotpointEngine$@Synchronized fun solveTarget: NativeSolveResult?</ID>
+    <ID>LongMethod:NativeImGuiEngine.kt:NativeImGuiEngine$fun samplePerformance: PerformanceStats</ID>
+    <ID>LongMethod:NativeImGuiEngine.kt:NativeImGuiEngine$private fun tryLoad</ID>
+    <ID>LongMethod:PresetManager.kt:PresetManager$private fun registerBuiltInPresets</ID>
+    <ID>LongMethod:ThunderPredictUtility.kt:ThunderPredictUtility$fun predictPosition: Vec3</ID>
+    <ID>LoopWithTooManyJumpStatements:ModuleAutoAnchor.kt:ModuleAutoAnchor$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ModulePistonAura.kt:ModulePistonAura$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ModuleProjectilePuncher.kt:ModuleProjectilePuncher$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ModuleThunderCrystal.kt:ModuleThunderCrystal$for</ID>
+    <ID>LoopWithTooManyJumpStatements:TargetFinding.kt:for</ID>
+    <ID>MatchingDeclarationName:jvmArguments.kt:FabricSystemLibrariesArgumentProvider : CommandLineArgumentProvider</ID>
+    <ID>MatchingDeclarationName:tasks.kt:CompareJsonKeysTask : DefaultTask</ID>
+    <ID>NestedBlockDepth:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$override fun mouseClicked: Boolean</ID>
+    <ID>NestedBlockDepth:InterconnectManager.kt:InterconnectManager$fun syncFamilySettings: Int</ID>
+    <ID>NestedBlockDepth:ModuleHoleSnap.kt:ModuleHoleSnap$private fun findClosestSafeHole: BlockPos?</ID>
+    <ID>NestedBlockDepth:ModuleSmartUtility.kt:ModuleSmartUtility$private fun checkIsUnsafeHole: Boolean</ID>
+    <ID>NestedBlockDepth:NativeGraphicsOptimizer.kt:NativeGraphicsOptimizer$fun batchCullEntities: List&lt;Entity></ID>
+    <ID>ReturnCount:CevUiSettingsScreen.kt:CevUiSettingsScreen$override fun keyPressed: Boolean</ID>
+    <ID>ReturnCount:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$override fun keyPressed: Boolean</ID>
+    <ID>ReturnCount:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$override fun mouseClicked: Boolean</ID>
+    <ID>ReturnCount:FrankensteinGuideScreen.kt:FrankensteinGuideScreen$override fun mouseScrolled: Boolean</ID>
+    <ID>ReturnCount:ModuleSmartVisuals.kt:ModuleSmartVisuals$fun getTargetOpacityForComponent: Float</ID>
+    <ID>SwallowedException:NativeGraphicsOptimizer.kt:NativeGraphicsOptimizer$t: Throwable</ID>
+    <ID>ThrowsCount:CommandManager.kt:CommandManager$@ScriptApiRequired @JvmName("execute") fun execute</ID>
+    <ID>TooManyFunctions:CevFeatures.kt:CevFeatures</ID>
+    <ID>TooManyFunctions:FrankensteinGuideScreen.kt:FrankensteinGuideScreen : Screen</ID>
+    <ID>TooManyFunctions:InterconnectManager.kt:InterconnectManager : EventListener</ID>
+    <ID>TooManyFunctions:ModuleSmartVisuals.kt:ModuleSmartVisuals : ClientModuleThunderModule</ID>
+    <ID>TooManyFunctions:NativeImGuiEngine.kt:NativeImGuiEngine</ID>
+    <ID>UnnecessaryPartOfBinaryExpression:ModuleSmartVisuals.kt:ModuleSmartVisuals$baseName.equals("ServerTPS", ignoreCase = true) || baseName.equals("Server TPS", ignoreCase = true) || baseName.equals("Server TPS &amp; Network", ignoreCase = true)</ID>
+    <ID>UnusedParameter:ThunderExplosionUtility.kt:ThunderExplosionUtility$optimized: Boolean = true</ID>
+    <ID>MaxLineLength:ModuleBookBot.kt:ModuleBookBot.BookBuilder$*</ID>
+  </CurrentIssues>
+</SmellBaseline>

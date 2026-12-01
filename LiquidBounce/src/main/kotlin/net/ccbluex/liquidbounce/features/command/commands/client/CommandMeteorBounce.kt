@@ -1,0 +1,423 @@
+/*
+ * This file is part of LiquidBounce (https://github.com/CCBlueX/LiquidBounce)
+ *
+ * Copyright (c) 2015 - 2026 CCBlueX
+ *
+ * LiquidBounce is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LiquidBounce is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LiquidBounce. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package net.ccbluex.liquidbounce.features.command.commands.client
+
+import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.arguments.BoolArgumentType
+import meteordevelopment.meteorclient.addons.AddonManager
+import meteordevelopment.meteorclient.systems.modules.Modules
+import net.ccbluex.liquidbounce.features.command.CommandRegistrar
+import net.ccbluex.liquidbounce.features.command.arguments.ClientStringArgumentType
+import net.ccbluex.liquidbounce.features.command.brigadier.ClientCommandSource
+import net.ccbluex.liquidbounce.features.command.brigadier.CmdLiteralScope
+import net.ccbluex.liquidbounce.features.command.brigadier.get
+import net.ccbluex.liquidbounce.features.command.brigadier.register
+import net.ccbluex.liquidbounce.features.command.brigadier.suggestions
+import net.ccbluex.liquidbounce.features.module.ModuleManager
+import net.ccbluex.liquidbounce.frankenstein.AddonInventory
+import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
+import net.ccbluex.liquidbounce.frankenstein.CevFeatures
+import net.ccbluex.liquidbounce.frankenstein.FrankensteinBridge
+import net.ccbluex.liquidbounce.frankenstein.WurstBridge
+import net.ccbluex.liquidbounce.frankenstein.bridge.MeteorModuleAdapter
+import net.ccbluex.liquidbounce.frankenstein.bridge.WurstHackAdapter
+import net.ccbluex.liquidbounce.frankenstein.interconnect.InterconnectManager
+import net.ccbluex.liquidbounce.frankenstein.modules.GhostFlight
+import net.ccbluex.liquidbounce.frankenstein.modules.GhostKillAura
+import net.ccbluex.liquidbounce.frankenstein.smart.SmartReports
+import net.ccbluex.liquidbounce.utils.client.MessageMetadata
+import net.ccbluex.liquidbounce.utils.client.chat
+import net.ccbluex.liquidbounce.utils.client.markAsError
+import net.ccbluex.liquidbounce.utils.client.regular
+import net.ccbluex.liquidbounce.utils.client.variable
+import net.ccbluex.liquidbounce.utils.client.warning
+import net.ccbluex.liquidbounce.utils.text.asText
+import net.minecraft.ChatFormatting
+import net.minecraft.network.chat.Component
+import net.wurstclient.WurstClient
+
+/**
+ * MeteorBounce Command
+ *
+ * Reports the state of the headless Meteor and Wurst sandboxes (modules loaded and adapted into the
+ * LiquidBounce UI, ghost module sync, Meteor addons), manages interconnect families and opens the
+ * CevAPI screens.
+ */
+@Suppress("TooManyFunctions")
+object CommandMeteorBounce : CommandRegistrar {
+
+    private val metadata = MessageMetadata(id = "CMeteorBounce", remove = false)
+
+    private fun say(text: Component) = chat(text, metadata = metadata)
+
+    private val familyIds = suggestions<ClientCommandSource> { InterconnectManager.getAllFamilies().map { it.id } }
+
+    @Suppress("LongMethod")
+    override fun register(dispatcher: CommandDispatcher<ClientCommandSource>) {
+        dispatcher.register("meteorbounce", aliases = listOf("mb", "frankenstein")) {
+            exec {
+                reportMeteorSandbox()
+                reportWurstSandbox()
+                reportInterconnect()
+                reportBaritone()
+                reportCredits()
+                1
+            }
+            literal("credits") {
+                exec {
+                    say(regular("--- MeteorBounce Credits ---"))
+                    say(variable("LiquidBounce").append(regular(" by CCBlueX (base client & systems)")))
+                    say(variable("Meteor Client").append(regular(" by Meteor Development (modules & render)")))
+                    say(variable("Wurst").append(regular(" by Wurst-Imperium (hacks & utility)")))
+                    say(variable("Wurst7-CevAPI").append(regular(" by cev (extended hacks, utilities & exploits)")))
+                    say(variable("ThunderHack-Recode").append(regular(" by Pan4ur (optimized HvH & combat engines)")))
+                    say(variable("Baritone").append(regular(" by leijurv, Brady & contributors, Meteor's fork (pathfinding)")))
+                    1
+                }
+            }
+            literal("thunder", aliases = listOf("thunderhack", "th")) {
+                exec {
+                    say(regular("=== ThunderHack-Recode HvH Modules & Optimizations ==="))
+                    say(regular("Author: ").append(variable("Pan4ur (ThunderHack-Recode)")))
+                    say(
+                        regular("Modules [TH]: ")
+                            .append(variable("AutoAnchor, ThunderCrystal, PistonAura, Blocker, HoleSnap, BowPop, FastLatency"))
+                    )
+                    say(
+                        regular("Optimizations: ").append(
+                            variable("8-corner fast exposure, dead crystal packet tracker, bounding-box motion extrapolation")
+                        )
+                    )
+                    1
+                }
+            }
+            literal("cev", aliases = listOf("cevapi")) {
+                exec {
+                    say(regular("=== CevAPI Optional Features & HUD ==="))
+                    say(regular("1. QuickShulker & ChestSearch: ").append(variable("Use .mb shulker / .cev chestsearch")))
+                    say(regular("2. Opponent Inspector: ").append(variable("Use .mb oppstats or .oppstats")))
+                    say(regular("3. Dynamic WorldMap: ").append(variable("Use .mb map or .worldmap")))
+                    say(
+                        regular("4. Retro Windows XP / AltGUI: ")
+                            .append(variable("Current: ${CevFeatures.preferredAltGui.name} (use .cev guimode)"))
+                    )
+                    say(regular("5. Container UI-Utils Suite: ").append(variable("Use .mb uiutils / .mb serverintel")))
+                    1
+                }
+            }
+            literal("addons", aliases = listOf("addon")) {
+                exec {
+                    reportAddons()
+                    1
+                }
+            }
+            literal("families") {
+                exec {
+                    listFamilies()
+                    1
+                }
+            }
+            literal("smart", aliases = listOf("conflicts")) {
+                exec {
+                    SmartReports.reportSmart(metadata)
+                    1
+                }
+            }
+            literal("perf", aliases = listOf("costs")) {
+                exec {
+                    SmartReports.reportCosts(metadata)
+                    1
+                }
+            }
+            literal("multideploy") {
+                argument("family", ClientStringArgumentType.word(), familyIds) { family ->
+                    argument("enabled", BoolArgumentType.bool()) { enabled ->
+                        exec { ctx ->
+                            toggleMultiDeploy(ctx.get(family), ctx.get(enabled))
+                            1
+                        }
+                    }
+                }
+            }
+            familyAction("deploy", ::deployTogether)
+            familyAction("disarm", ::disarmFamily)
+            familyAction("sync", ::syncOptions)
+            cevShortcuts()
+        }
+    }
+
+    private fun CmdLiteralScope.familyAction(name: String, action: (String) -> Unit) {
+        literal(name) {
+            argument("family", ClientStringArgumentType.word(), familyIds) { family ->
+                exec { ctx ->
+                    action(ctx.get(family))
+                    1
+                }
+            }
+        }
+    }
+
+    /** The CevAPI screens, also reachable as `.mb <screen>`. */
+    private fun CmdLiteralScope.cevShortcuts() {
+        literal("map", aliases = listOf("worldmap")) {
+            cevScreen("Opening dynamic fullscreen WorldMap...", "Failed to open WorldMap", CevFeatures::openWorldMap)
+        }
+        literal("oppstats", aliases = listOf("inspect")) {
+            cevScreen("Opening Opponent Inspector...", "Failed to open Opponent Inspector", CevFeatures::openOpponentInspector)
+        }
+        literal("xpgui") {
+            cevScreen("Opening retro Windows XP ClickGUI...", "Failed to open XP GUI", CevFeatures::openXpGui)
+        }
+        literal("altgui") {
+            cevScreen("Opening Meteor-style AltGUI...", "Failed to open AltGUI", CevFeatures::openAltGui)
+        }
+        literal("uiutils") {
+            cevScreen(
+                "Opening UI-Utils Command & Plugin Scanner...", "Failed to open UI-Utils Scanner",
+                CevFeatures::openUiUtilsScanner
+            )
+        }
+        literal("serverintel") {
+            exec {
+                runCevToggle("ServerIntel scanner", "Failed to toggle ServerIntel", CevFeatures::toggleServerIntel)
+                1
+            }
+        }
+        literal("shulker") {
+            exec {
+                runCevAction("Failed to trigger QuickShulker", CevFeatures::openQuickShulker) { it }
+                1
+            }
+        }
+        literal("keyboard", aliases = listOf("keymap", "keybinds", "bindsui")) {
+            cevScreen(
+                "Opening Visual Keyboard Layout Assignment UI...", "Failed to open Keyboard Assignment UI",
+                CevFeatures::openKeyboardBinds
+            )
+        }
+        literal("ui", aliases = listOf("settings", "cevuielements")) {
+            cevScreen("Opening Cev UI & Graphics Settings...", "Failed to open Cev UI Settings", CevFeatures::openCevUiSettings)
+        }
+    }
+
+    private fun reportMeteorSandbox() {
+        when (FrankensteinBridge.sandboxState) {
+            FrankensteinBridge.SandboxState.ONLINE ->
+                say(
+                    regular("Meteor sandbox: ")
+                        .append("ONLINE".asText().withStyle(ChatFormatting.GREEN)))
+
+            FrankensteinBridge.SandboxState.FAILED ->
+                say(
+                    regular("Meteor sandbox: ")
+                        .append(markAsError("FAILED"))
+                        .append(regular(" (${FrankensteinBridge.sandboxFailure ?: "unknown error"})")))
+
+            FrankensteinBridge.SandboxState.OFFLINE ->
+                say(regular("Meteor sandbox: ").append(warning("OFFLINE")))
+        }
+
+        if (FrankensteinBridge.sandboxState != FrankensteinBridge.SandboxState.ONLINE) {
+            return
+        }
+
+        val loaded = runCatching { Modules.get().getAll().size }.getOrDefault(0)
+        val active = runCatching { Modules.get().getActive().size }.getOrDefault(0)
+        val adapted = ModuleManager.filter { it is MeteorModuleAdapter }.size
+
+        say(regular("Meteor modules: ")
+            .append(variable("$loaded loaded"))
+            .append(regular(", "))
+            .append(variable("$adapted adapted"))
+            .append(regular(" into the client UI, "))
+            .append(variable("$active active")))
+
+        say(regular("Ghost sync: ")
+            .append(regular("KillAura="))
+            .append(ghostState(GhostKillAura.isActive))
+            .append(regular(", "))
+            .append(regular("Fly="))
+            .append(ghostState(GhostFlight.isActive)))
+
+        val addons = runCatching { AddonManager.ADDONS.map { it.name } }.getOrDefault(emptyList())
+        if (addons.isEmpty()) {
+            say(regular("Meteor addons: ").append(warning("none loaded")))
+        } else {
+            say(regular("Meteor addons: ").append(variable(addons.joinToString(", "))))
+        }
+
+        say(regular("Two clients, one jar.").withStyle(ChatFormatting.ITALIC))
+    }
+
+    private fun reportWurstSandbox() {
+        when (WurstBridge.sandboxState) {
+            WurstBridge.SandboxState.ONLINE ->
+                say(
+                    regular("Wurst sandbox: ")
+                        .append("ONLINE".asText().withStyle(ChatFormatting.GREEN)))
+
+            WurstBridge.SandboxState.FAILED ->
+                say(
+                    regular("Wurst sandbox: ")
+                        .append(markAsError("FAILED"))
+                        .append(regular(" (${WurstBridge.sandboxFailure ?: "unknown error"})")))
+
+            WurstBridge.SandboxState.OFFLINE ->
+                say(regular("Wurst sandbox: ").append(warning("OFFLINE")))
+        }
+
+        if (WurstBridge.sandboxState != WurstBridge.SandboxState.ONLINE) {
+            return
+        }
+
+        val wurstLoaded = runCatching { WurstClient.INSTANCE.hax.allHax.size }.getOrDefault(0)
+        val wurstActive = runCatching {
+            WurstClient.INSTANCE.hax.allHax.count { it.isEnabled }
+        }.getOrDefault(0)
+        val wurstAdapted = ModuleManager.filter { it is WurstHackAdapter }.size
+
+        say(regular("Wurst hacks: ")
+            .append(variable("$wurstLoaded loaded"))
+            .append(regular(", "))
+            .append(variable("$wurstAdapted adapted"))
+            .append(regular(" into the client UI, "))
+            .append(variable("$wurstActive active")))
+
+        say(regular("Three clients, one jar.").withStyle(ChatFormatting.ITALIC))
+    }
+
+    private fun reportAddons() {
+        val liquidBounce = AddonInventory.liquidBounceAddons()
+        val meteor = AddonInventory.meteorAddons()
+        say(regular("=== Add-ons ==="))
+        say(regular("LiquidBounce add-ons (${liquidBounce.size}): ").append(regular("jars with a 'liquidbounce' entrypoint in mods/")))
+        for (addon in liquidBounce) {
+            val color = if (addon.state == "LOADED") ChatFormatting.GREEN else ChatFormatting.RED
+            say(variable("  ${addon.name} ${addon.detail} ").append(regular("[${addon.state}]").withStyle(color)))
+        }
+        say(regular("Meteor add-ons (${meteor.size}): ").append(regular("jars with a 'meteor' entrypoint in mods/ or meteor-addons/")))
+        for (addon in meteor) {
+            say(variable("  ${addon.name}").append(regular(if (addon.detail.isEmpty()) "" else " by ${addon.detail}")))
+        }
+        AddonInventory.baritone()?.let { baritone ->
+            say(regular("Baritone: ").append(variable("${baritone.name} ${baritone.detail} ")).append(regular("[${baritone.state}]")))
+        }
+        if (liquidBounce.isEmpty() && meteor.isEmpty()) {
+            say(warning("No add-ons loaded. Add-ons are picked up at start, so restart after adding one."))
+        }
+    }
+
+    private fun ghostState(active: Boolean) =
+        if (active) {
+            "ON".asText().withStyle(ChatFormatting.GREEN)
+        } else {
+            "OFF".asText().withStyle(ChatFormatting.RED)
+        }
+
+    private fun reportBaritone() {
+        val status = BaritoneService.status
+        val source = status.source.name.lowercase().replaceFirstChar(Char::uppercase)
+        say(regular("Baritone: ").append(variable(status.headline())).append(regular(" ($source)")))
+    }
+
+    private fun reportInterconnect() {
+        val families = InterconnectManager.getAllFamilies()
+        val multiDeployActive = families.count { it.multiDeploy }
+        val activeCount = families.sumOf { it.memberNames.count { m -> ModuleManager[m]?.enabled == true } }
+        say(
+            regular("Interconnect: ")
+                .append(variable("${families.size} families"))
+                .append(regular(", "))
+                .append(variable("$multiDeployActive multi-deploy enabled"))
+                .append(regular(", "))
+                .append(variable("$activeCount modules active")))
+    }
+
+    private fun reportCredits() {
+        say(
+            regular("Credits: ")
+                .append(variable("LiquidBounce (CCBlueX)"))
+                .append(regular(", "))
+                .append(variable("Meteor (Meteor Development)"))
+                .append(regular(", "))
+                .append(variable("Wurst (Wurst-Imperium)"))
+                .append(regular(", "))
+                .append(variable("Wurst7-CevAPI (cev)"))
+                .append(regular(", "))
+                .append(variable("ThunderHack-Recode (Pan4ur)")))
+    }
+
+    private fun listFamilies() {
+        val families = InterconnectManager.getAllFamilies()
+        say(regular("--- Interconnect Module Families (${families.size}) ---"))
+        for (f in families) {
+            val status = if (f.multiDeploy) " [MULTI-DEPLOY]" else " [EXCLUSIVE]"
+            val sync = if (f.syncOptions) " [SYNC-ON]" else ""
+            say(
+                variable("⬥ ${f.displayName} (${f.id})")
+                    .append(regular(status).withStyle(if (f.multiDeploy) ChatFormatting.GREEN else ChatFormatting.GRAY))
+                    .append(regular(sync).withStyle(ChatFormatting.AQUA))
+                    .append(regular(": ${f.memberNames.joinToString(", ")}")))
+        }
+    }
+
+    private fun toggleMultiDeploy(familyName: String, enabled: Boolean) {
+        val success = InterconnectManager.setMultiDeploy(familyName, enabled)
+        if (success) {
+            say(
+                regular("Multi-Deploy for family ")
+                    .append(variable(familyName))
+                    .append(regular(" set to "))
+                    .append(if (enabled) "ENABLED".asText().withStyle(ChatFormatting.GREEN) else "DISABLED".asText().withStyle(ChatFormatting.RED)))
+        } else {
+            say(markAsError("Family '$familyName' not found."))
+        }
+    }
+
+    private fun deployTogether(familyName: String) {
+        val deployed = InterconnectManager.deployTogether(familyName)
+        if (deployed.isNotEmpty()) {
+            say(
+                regular("Deployed family ")
+                    .append(variable(familyName))
+                    .append(regular(" together: "))
+                    .append(variable(deployed.joinToString(", "))))
+        } else {
+            say(markAsError("Failed to deploy family '$familyName'."))
+        }
+    }
+
+    private fun disarmFamily(familyName: String) {
+        val disabled = InterconnectManager.disarmFamily(familyName)
+        say(
+            regular("Disarmed family ")
+                .append(variable(familyName))
+                .append(regular(" (disabled: ${disabled.joinToString(", ")})")))
+    }
+
+    private fun syncOptions(familyName: String) {
+        val count = InterconnectManager.syncFamilySettings(familyName, null)
+        say(
+            regular("Synchronized ")
+                .append(variable("$count options"))
+                .append(regular(" across family "))
+                .append(variable(familyName)))
+    }
+}

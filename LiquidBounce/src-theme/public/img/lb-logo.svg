@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="721" viewBox="0 0 1920 721">
+  <defs>
+    <linearGradient id="meteorGrad" x1="0" y1="0" x2="0" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="48%" stop-color="#ded0ff"/>
+      <stop offset="100%" stop-color="#8b70d8"/>
+    </linearGradient>
+    <linearGradient id="bounceGrad" x1="0" y1="0" x2="0" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#dcaeff"/>
+      <stop offset="48%" stop-color="#8641d9"/>
+      <stop offset="100%" stop-color="#4e30b8"/>
+    </linearGradient>
+    <linearGradient id="crestLine" x1="110" y1="0" x2="1810" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5d68ff" stop-opacity="0"/>
+      <stop offset="18%" stop-color="#7678ff" stop-opacity="0.78"/>
+      <stop offset="48%" stop-color="#e3d8ff" stop-opacity="0.98"/>
+      <stop offset="72%" stop-color="#ff6659" stop-opacity="0.92"/>
+      <stop offset="86%" stop-color="#7668ff" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#5d68ff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="underGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7c78ff" stop-opacity="0.38"/>
+      <stop offset="52%" stop-color="#5a3ed6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#060418" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="redWaterGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff5d52" stop-opacity="0.4"/>
+      <stop offset="55%" stop-color="#d91c24" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#d91c24" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="redHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff4ee" stop-opacity="0.96"/>
+      <stop offset="28%" stop-color="#ff4d42" stop-opacity="0.62"/>
+      <stop offset="68%" stop-color="#d91c24" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#d91c24" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="trail1" x1="1770" y1="28" x2="1590" y2="142" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d91c24" stop-opacity="0"/>
+      <stop offset="55%" stop-color="#ff4d42" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#fff4ee" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="trail2" x1="205" y1="82" x2="330" y2="174" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d91c24" stop-opacity="0"/>
+      <stop offset="60%" stop-color="#ff4d42" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#fff4ee" stop-opacity="0.92"/>
+    </linearGradient>
+    <linearGradient id="trail3" x1="1220" y1="62" x2="1135" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d91c24" stop-opacity="0"/>
+      <stop offset="64%" stop-color="#ff4d42" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#fff4ee" stop-opacity="0.9"/>
+    </linearGradient>
+    <linearGradient id="reflFade" x1="0" y1="446" x2="0" y2="581" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="70%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="reflMask">
+      <rect x="0" y="446" width="1920" height="170" fill="url(#reflFade)"/>
+    </mask>
+  </defs>
+
+  <!-- Soft blueish-purple + red water horizon reflection below the wordmark -->
+  <ellipse cx="960" cy="468" rx="840" ry="86" fill="url(#underGlow)"/>
+  <ellipse cx="1560" cy="460" rx="220" ry="32" fill="url(#redWaterGlow)"/>
+
+  <!-- Subtle inverted wordmark reflection on the blueish-purple water -->
+  <g mask="url(#reflMask)">
+    <g transform="translate(109.59, 651) scale(1.98, -1.109)">
+      <g><path d="M 0 100 L 0 0 L 18 0 L 42 46 L 66 0 L 84 0 L 84 100 L 66 100 L 66 36 L 47 74 L 37 74 L 18 36 L 18 100 Z" transform="translate(0, 0)" fill="#9b96ff" fill-rule="evenodd"/>
+      <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(92.5, 0)" fill="#9b96ff" fill-rule="evenodd"/>
+      <path d="M 12 12 L 28 12 L 28 32 L 43 32 L 43 47 L 28 47 L 28 78 A 6 6 0 0 0 34 84 L 45 84 L 45 100 L 34 100 A 22 22 0 0 1 12 78 L 12 47 L 0 47 L 0 32 L 12 32 Z" transform="translate(168, 0)" fill="#9b96ff" fill-rule="evenodd"/>
+      <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(222.5, 0)" fill="#9b96ff" fill-rule="evenodd"/>
+      <path d="M 68 66 A 34 34 0 0 1 0 66 A 34 34 0 0 1 68 66 Z M 52 66 A 18 18 0 0 0 16 66 A 18 18 0 0 0 52 66 Z" transform="translate(298, 0)" fill="#9b96ff" fill-rule="evenodd"/>
+      <path d="M 0 32 L 16 32 L 16 34.467 A 30 30 0 0 1 43.07 33.997 L 36.1 48.399 A 14 14 0 0 0 16 61 L 16 100 L 0 100 Z" transform="translate(374.5, 0)" fill="#9b96ff" fill-rule="evenodd"/></g>
+      <g transform="translate(430.5, 0)"><path d="M 0 0 L 37 0 A 26 26 0 0 1 54.049 45.63 A 29 29 0 0 1 40 100 L 0 100 Z M 18 15 L 18 37 L 36 37 A 11 11 0 0 0 47 26 A 11 11 0 0 0 36 15 Z M 18 56 L 18 85 L 39 85 A 14.5 14.5 0 0 0 53.5 70.5 A 14.5 14.5 0 0 0 39 56 Z" transform="translate(0, 0)" fill="#7b52e8" fill-rule="evenodd"/>
+      <path d="M 68 66 A 34 34 0 0 1 0 66 A 34 34 0 0 1 68 66 Z M 52 66 A 18 18 0 0 0 16 66 A 18 18 0 0 0 52 66 Z" transform="translate(78.5, 0)" fill="#7b52e8" fill-rule="evenodd"/>
+      <path d="M 0 32 L 16 32 L 16 70 A 14 14 0 0 0 30 84 A 14 14 0 0 0 44 70 L 44 32 L 60 32 L 60 100 L 44 100 L 44 96.533 A 30 30 0 0 1 0 70 Z" transform="translate(155, 0)" fill="#7b52e8" fill-rule="evenodd"/>
+      <path d="M 0 32 L 16 32 L 16 34.467 A 30 30 0 0 1 60 61 L 60 100 L 44 100 L 44 61 A 14 14 0 0 0 30 47 A 14 14 0 0 0 16 61 L 16 100 L 0 100 Z" transform="translate(223.5, 0)" fill="#7b52e8" fill-rule="evenodd"/>
+      <path d="M 61.271 86.305 A 34 34 0 0 1 0 66 A 34 34 0 0 1 61.271 45.695 L 48.438 55.25 A 18 18 0 0 0 16 66 A 18 18 0 0 0 48.438 76.75 Z" transform="translate(292, 0)" fill="#7b52e8" fill-rule="evenodd"/>
+      <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(361.5, 0)" fill="#7b52e8" fill-rule="evenodd"/></g>
+    </g>
+  </g>
+
+  <!-- Geometric MeteorBounce wordmark -->
+  <g transform="translate(109.59, 228) scale(1.98)">
+    <g><path d="M 0 100 L 0 0 L 18 0 L 42 46 L 66 0 L 84 0 L 84 100 L 66 100 L 66 36 L 47 74 L 37 74 L 18 36 L 18 100 Z" transform="translate(0, 0)" fill="url(#meteorGrad)" fill-rule="evenodd" stroke="rgba(250,242,255,0.48)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(92.5, 0)" fill="url(#meteorGrad)" fill-rule="evenodd" stroke="rgba(250,242,255,0.48)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 12 12 L 28 12 L 28 32 L 43 32 L 43 47 L 28 47 L 28 78 A 6 6 0 0 0 34 84 L 45 84 L 45 100 L 34 100 A 22 22 0 0 1 12 78 L 12 47 L 0 47 L 0 32 L 12 32 Z" transform="translate(168, 0)" fill="url(#meteorGrad)" fill-rule="evenodd" stroke="rgba(250,242,255,0.48)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(222.5, 0)" fill="url(#meteorGrad)" fill-rule="evenodd" stroke="rgba(250,242,255,0.48)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 68 66 A 34 34 0 0 1 0 66 A 34 34 0 0 1 68 66 Z M 52 66 A 18 18 0 0 0 16 66 A 18 18 0 0 0 52 66 Z" transform="translate(298, 0)" fill="url(#meteorGrad)" fill-rule="evenodd" stroke="rgba(250,242,255,0.48)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 0 32 L 16 32 L 16 34.467 A 30 30 0 0 1 43.07 33.997 L 36.1 48.399 A 14 14 0 0 0 16 61 L 16 100 L 0 100 Z" transform="translate(374.5, 0)" fill="url(#meteorGrad)" fill-rule="evenodd" stroke="rgba(250,242,255,0.48)" stroke-width="1.5" stroke-linejoin="round"/></g>
+    <g transform="translate(430.5, 0)"><path d="M 0 0 L 37 0 A 26 26 0 0 1 54.049 45.63 A 29 29 0 0 1 40 100 L 0 100 Z M 18 15 L 18 37 L 36 37 A 11 11 0 0 0 47 26 A 11 11 0 0 0 36 15 Z M 18 56 L 18 85 L 39 85 A 14.5 14.5 0 0 0 53.5 70.5 A 14.5 14.5 0 0 0 39 56 Z" transform="translate(0, 0)" fill="url(#bounceGrad)" fill-rule="evenodd" stroke="rgba(216,174,255,0.56)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 68 66 A 34 34 0 0 1 0 66 A 34 34 0 0 1 68 66 Z M 52 66 A 18 18 0 0 0 16 66 A 18 18 0 0 0 52 66 Z" transform="translate(78.5, 0)" fill="url(#bounceGrad)" fill-rule="evenodd" stroke="rgba(216,174,255,0.56)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 0 32 L 16 32 L 16 70 A 14 14 0 0 0 30 84 A 14 14 0 0 0 44 70 L 44 32 L 60 32 L 60 100 L 44 100 L 44 96.533 A 30 30 0 0 1 0 70 Z" transform="translate(155, 0)" fill="url(#bounceGrad)" fill-rule="evenodd" stroke="rgba(216,174,255,0.56)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 0 32 L 16 32 L 16 34.467 A 30 30 0 0 1 60 61 L 60 100 L 44 100 L 44 61 A 14 14 0 0 0 30 47 A 14 14 0 0 0 16 61 L 16 100 L 0 100 Z" transform="translate(223.5, 0)" fill="url(#bounceGrad)" fill-rule="evenodd" stroke="rgba(216,174,255,0.56)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 61.271 86.305 A 34 34 0 0 1 0 66 A 34 34 0 0 1 61.271 45.695 L 48.438 55.25 A 18 18 0 0 0 16 66 A 18 18 0 0 0 48.438 76.75 Z" transform="translate(292, 0)" fill="url(#bounceGrad)" fill-rule="evenodd" stroke="rgba(216,174,255,0.56)" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(361.5, 0)" fill="url(#bounceGrad)" fill-rule="evenodd" stroke="rgba(216,174,255,0.56)" stroke-width="1.5" stroke-linejoin="round"/></g>
+  </g>
+
+  <!-- Glowing blueish-purple water crest curve -->
+  <path d="M 110 452 Q 540 430, 960 448 T 1810 442"
+        fill="none" stroke="url(#crestLine)" stroke-width="6.8" stroke-linecap="round"/>
+  <path d="M 240 468 Q 640 454, 1020 464 T 1680 458"
+        fill="none" stroke="#8580ff" stroke-opacity="0.38" stroke-width="2.6" stroke-linecap="round"/>
+
+  <!-- Fiery red meteors with glowing plasma trails -->
+  <circle cx="1590" cy="142" r="110" fill="url(#redHalo)"/>
+  <polygon points="1770,26 1780,40 1596,150 1584,136" fill="url(#trail1)"/>
+  <path d="M 1609.45 164.841 Q 1589.616 146.785 1567.159 161.45 Q 1585.215 141.616 1570.55 119.159 Q 1590.384 137.215 1612.841 122.55 Q 1594.785 142.384 1609.45 164.841 Z" fill="#ff7c68" opacity="0.76"/>
+  <path d="M 1643.827 146.315 Q 1595.576 148.548 1585.685 195.827 Q 1583.452 147.576 1536.173 137.685 Q 1584.424 135.452 1594.315 88.173 Q 1596.548 136.424 1643.827 146.315 Z" fill="#ff4d42" stroke="#ffe0d8" stroke-width="3" stroke-linejoin="round"/>
+  <circle cx="1590" cy="142" r="10.5" fill="#fff6f2"/>
+
+  <circle cx="330" cy="174" r="68" fill="url(#redHalo)" opacity="0.84"/>
+  <polygon points="202,80 210,70 336,170 326,180" fill="url(#trail2)"/>
+  <path d="M 363.667 178.744 Q 333.248 178.314 325.256 207.667 Q 325.686 177.248 296.333 169.256 Q 326.752 169.686 334.744 140.333 Q 334.314 170.752 363.667 178.744 Z" fill="#ff4d42" stroke="#ffe0d8" stroke-width="2.2" stroke-linejoin="round"/>
+  <circle cx="330" cy="174" r="6.4" fill="#fff6f2"/>
+
+  <circle cx="1135" cy="128" r="46" fill="url(#redHalo)" opacity="0.74"/>
+  <polygon points="1220,60 1226,68 1138,132 1131,124" fill="url(#trail3)"/>
+  <path d="M 1157.706 124.336 Q 1138.162 130.283 1138.664 150.706 Q 1132.717 131.162 1112.294 131.664 Q 1131.838 125.717 1131.336 105.294 Q 1137.283 124.838 1157.706 124.336 Z" fill="#ff5448" stroke="#ffe0d8" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="1135" cy="128" r="4.4" fill="#fff6f2"/>
+</svg>

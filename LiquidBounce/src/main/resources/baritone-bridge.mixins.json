@@ -1,0 +1,20 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "net.ccbluex.liquidbounce.injection.mixins.baritone",
+  "plugin": "net.ccbluex.liquidbounce.injection.mixins.baritone.BaritoneBridgeMixinPlugin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "MixinAStarPathFinder",
+    "MixinPathExecutor",
+    "MixinInputOverrideHandler",
+    "CachedChunkInvoker",
+    "ChunkPackerInvoker",
+    "MixinBlockOptionalMetaLootTables",
+    "MixinChunkPacker",
+    "MixinFasterWorldScanner"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

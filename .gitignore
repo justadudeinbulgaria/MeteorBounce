@@ -1,0 +1,51 @@
+# Build outputs & archives
+/release/
+/upstream/
+native/cross/
+native/build/
+native/*.dylib
+native/*.so
+native/*.dll
+native/*.o
+native/full_test_suite
+native/hotpoint_test
+
+# Private keys & secrets (NEVER commit)
+*.key
+*.pem
+*.p12
+*.jks
+release-signing.key*
+
+# LiquidBounce / Gradle / Fabric / Svelte local build artifacts
+LiquidBounce/build/
+LiquidBounce/.gradle/
+LiquidBounce/.kotlin/
+LiquidBounce/.fabric/
+LiquidBounce/.idea/
+LiquidBounce/run/
+LiquidBounce/logs/
+LiquidBounce/mods/
+LiquidBounce/native/
+LiquidBounce/src-theme/node_modules/
+LiquidBounce/src-theme/dist/
+LiquidBounce/*.zip
+LiquidBounce/*.dylib
+LiquidBounce/*.so
+LiquidBounce/*.dll
+
+# Local planning, scratch, test worlds, and media
+docs/superpowers/
+.superpowers/
+LiquidBounce/docs/superpowers/
+LiquidBounce/.superpowers/
+*.zip
+*.mp3
+*.mp4
+*.wav
+.DS_Store
+__pycache__/
+scripts/artifacts/
+examples/*/build/
+examples/*/.gradle/
+examples/*/.kotlin/

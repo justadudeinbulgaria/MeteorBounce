@@ -1,0 +1,181 @@
+/*
+ * This file is part of LiquidBounce (https://github.com/CCBlueX/LiquidBounce)
+ *
+ * Copyright (c) 2015 - 2026 CCBlueX
+ *
+ * LiquidBounce is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LiquidBounce is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LiquidBounce. If not, see <https://www.gnu.org/licenses/>.
+ */
+package net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client
+
+import com.google.gson.JsonObject
+import io.ktor.server.request.receive
+import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.put
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.ccbluex.liquidbounce.LiquidBounce
+import net.ccbluex.liquidbounce.config.ConfigSystem
+import net.ccbluex.liquidbounce.config.types.FileDialogMode
+import net.ccbluex.liquidbounce.features.module.modules.render.ModuleHud
+import net.ccbluex.liquidbounce.integration.interop.badRequest
+import net.ccbluex.liquidbounce.integration.interop.forbidden
+import net.ccbluex.liquidbounce.integration.interop.notFound
+import net.ccbluex.liquidbounce.utils.client.inGame
+import net.ccbluex.liquidbounce.utils.client.logger
+import net.ccbluex.liquidbounce.utils.client.mc
+import net.ccbluex.liquidbounce.utils.client.usesViaFabricPlus
+import net.ccbluex.liquidbounce.utils.kotlin.Minecraft
+import net.minecraft.util.Util
+import java.io.File
+import java.net.URI
+import java.util.Properties
+
+// GET /api/v1/client/info
+private fun Route.getClientInfo() = get("/info") {
+    call.respond(JsonObject().apply {
+        addProperty("os", Util.getPlatform().telemetryName())
+        addProperty("gameVersion", mc.launchedVersion)
+        addProperty("clientVersion", LiquidBounce.clientVersion)
+        addProperty("clientName", LiquidBounce.CLIENT_NAME)
+        addProperty("development", LiquidBounce.IN_DEVELOPMENT)
+        addProperty("fps", mc.fps)
+        addProperty("gameDir", mc.gameDirectory.path)
+        addProperty("clientDir", ConfigSystem.rootFolder.path)
+        addProperty("inGame", inGame)
+        addProperty("viaFabricPlus", usesViaFabricPlus)
+        addProperty("hasProtocolHack", usesViaFabricPlus)
+        addProperty("githubConfigured", isGithubTargetConfigured())
+    })
+}
+
+// POST /api/v1/client/exit
+private fun Route.postExit() = post("/exit") {
+    mc.stop()
+    call.respond(io.ktor.http.HttpStatusCode.NoContent)
+}
+
+// PUT /api/v1/client/hud-editor
+private fun Route.putHudEditorState() = put("/hud-editor") {
+    data class Request(val selected: Boolean)
+    val selected = call.receive<Request>().selected
+
+    withContext(Dispatchers.Minecraft) {
+        ModuleHud.hudEditorSelected = selected
+    }
+    call.respond(io.ktor.http.HttpStatusCode.NoContent)
+}
+
+// GET /api/v1/client/window
+private fun Route.getWindowInfo() = get("/window") {
+    call.respond(JsonObject().apply {
+        addProperty("width", mc.window.screenWidth)
+        addProperty("height", mc.window.screenHeight)
+        addProperty("scaledWidth", mc.window.guiScaledWidth)
+        addProperty("scaledHeight", mc.window.guiScaledHeight)
+        addProperty("scaleFactor", mc.window.guiScale)
+        addProperty("guiScale", mc.options.guiScale().get())
+    })
+}
+
+// POST /api/v1/client/browse
+private fun Route.postBrowse() = post("/browse") {
+    val jsonObj = call.receive<JsonObject>()
+    val target = jsonObj["target"]?.asString ?: call.forbidden("No target specified")
+
+    val url = POSSIBLE_URL_TARGETS[target] ?: call.forbidden("Unknown target")
+
+    Util.getPlatform().openUri(url)
+    call.respond(io.ktor.http.HttpStatusCode.NoContent)
+}
+
+// POST /api/v1/client/browsePath
+@Suppress("ReturnCount")
+private fun Route.postBrowsePath() = post("/browsePath") {
+    val jsonObj = call.receive<JsonObject>()
+    val path = jsonObj["path"]?.asString ?: call.badRequest("No file specified")
+
+    val file = File(path).let { file ->
+        if (file.isAbsolute) file else ConfigSystem.rootFolder.resolve(file)
+    }
+
+    if (!file.exists()) {
+        call.notFound(path, "File not exists")
+    }
+
+    // Ensures we open a directory, not a file
+    val directoryToOpen = when {
+        file.isDirectory -> file
+        file.isFile -> file.parentFile ?: call.forbidden("Cannot access root directory")
+        else -> call.forbidden("Invalid file type")
+    }
+
+    Util.getPlatform().openFile(directoryToOpen)
+    call.respond(io.ktor.http.HttpStatusCode.NoContent)
+}
+
+// POST /api/v1/client/fileDialog
+private fun Route.postFileDialog() = post("/fileDialog") {
+    data class RequestBody(val mode: FileDialogMode, val supportedExtensions: List<String>? = null)
+    val (mode, supportedExtensions) = runCatching {
+        call.receive<RequestBody>()
+    }.getOrNull() ?: call.badRequest("No dialog mode provided")
+
+    val files = withContext(Dispatchers.IO) {
+        mode.selectFiles(supportedExtensions)
+    }
+
+    call.respond(JsonObject().apply {
+        files.firstOrNull()?.let { addProperty("file", it) }
+    })
+}
+
+private const val METEORBOUNCE_GITHUB_TARGET = "METEORBOUNCE_GITHUB"
+
+internal fun parseAllowedUrlTargets(properties: Properties): Map<String, URI> = buildMap {
+    properties.forEach { (k, v) ->
+        val key = k as? String ?: return@forEach
+        val raw = (v as? String)?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            return@forEach
+        }
+        val uri = runCatching { URI(raw) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        if (uri != null && uri.isAbsolute && (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()) {
+            this[key] = uri
+        } else {
+            logger.warn("Ignoring invalid URL allowlist entry '{}' in client_urls.properties", key)
+        }
+    }
+}
+
+internal fun isGithubTargetConfigured(targets: Map<String, URI> = POSSIBLE_URL_TARGETS): Boolean =
+    targets.containsKey(METEORBOUNCE_GITHUB_TARGET)
+
+private val POSSIBLE_URL_TARGETS: Map<String, URI> = Properties().apply {
+    load(LiquidBounce::class.java.getResourceAsStream("/resources/liquidbounce/client_urls.properties"))
+}.let(::parseAllowedUrlTargets)
+
+internal fun Route.clientRoutes() {
+    getClientInfo()
+    updateRoutes()
+    postExit()
+    putHudEditorState()
+    getWindowInfo()
+    postBrowse()
+    postBrowsePath()
+    postFileDialog()
+}

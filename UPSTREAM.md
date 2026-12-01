@@ -1,0 +1,61 @@
+# Upstream sources
+
+MeteorBounce is built from these upstream projects, all for **Minecraft 26.2**. When
+updating, change the commits here, in `tools/build_sandboxes.sh` and in `CREDITS.md`
+together.
+
+| Project | Commit | Date | How it is used |
+|---|---|---|---|
+| [LiquidBounce](https://github.com/CCBlueX/LiquidBounce) `nextgen` | [`77a5adf`](https://github.com/CCBlueX/LiquidBounce/commit/77a5adf52d6b16421dff9d1b2b00252bfa5ae436) | 2026-09-26 | Source tree, merged into `LiquidBounce/` (last 26.2 commit; the next one moves to 26.3) |
+| [Meteor Client](https://github.com/MeteorDevelopment/meteor-client) `master` | [`2385f7b`](https://github.com/MeteorDevelopment/meteor-client/commit/2385f7b4bb9de1a698b4503254bd32f30fd7a87d) | 2026-10-09 | Compiled into `LiquidBounce/libs/meteor-sandbox.jar` |
+| [Wurst7-CevAPI](https://github.com/cev-api/Wurst7-CevAPI) | [`668f86f`](https://github.com/cev-api/Wurst7-CevAPI/commit/668f86f97a693e65c9eb8d49ae42f43a6757c8be) | 2026-09-20 | Built into `LiquidBounce/libs/wurst-sandbox.jar`; assets copied to `LiquidBounce/src/main/resources/assets/wurst` |
+| [ThunderHack-Recode](https://github.com/Pan4ur/ThunderHack-Recode) | [`49c76bc`](https://github.com/Pan4ur/ThunderHack-Recode/commit/49c76bcc5a5e4fbd12b06305c09f0c8fb76c510b) | 2024-11-06 | Seven modules ported by hand into `frankenstein/modules` and `frankenstein/thunder` |
+| [Baritone](https://github.com/MeteorDevelopment/baritone) (Meteor's fork) `26.2` | [`a63a7ae`](https://github.com/MeteorDevelopment/baritone/commit/a63a7aeaf29780ca9e98c5a4b4a8453e4b7c0a6c) | 2026-08-11 | Built into `LiquidBounce/libs/baritone-fabric.jar` and nested in the client jar as its own Fabric mod (`baritone-meteor`). The fork's one commit on top of upstream's 26.2 merge (`2991d92`) is Meteor's embedding change: own mod id, `chatControl` off, mixins disabled when standalone Baritone is installed |
+| [Dear ImGui](https://github.com/ocornut/imgui) | vendored | | `native/src/imgui` |
+
+## Rebuilding the sandbox jars
+
+The three jars in `LiquidBounce/libs/` are compiled from the unmodified upstream commits
+above. `tools/build_sandboxes.sh` rebuilds them (it clones the repositories into
+`upstream/` if they are not already checked out next to `LiquidBounce/`):
+
+```sh
+tools/build_sandboxes.sh                  # writes LiquidBounce/libs/*-sandbox.jar
+OUT_DIR=/tmp/sandboxes tools/build_sandboxes.sh   # build elsewhere to compare
+```
+
+- `meteor-sandbox.jar` is exactly Meteor's compiled classes and reproduces
+  byte-for-byte.
+- `wurst-sandbox.jar` is the Wurst7-CevAPI build jar without `assets/` (shipped in the
+  client's resources) and without `fabric.mod.json`, `wurst.mixins.json`,
+  `wurst.accesswidener` and the manifest, so Wurst's entrypoints and mixins stay inert.
+  A rebuild differs from the committed jar in `BuildConfig` (it embeds the build date)
+  and in the Cloudburst NBT classes, which come from MCProtocolLib's
+  `26.2-SNAPSHOT` dependency and change as that snapshot is republished.
+- `baritone-fabric.jar` is the unoptimized Fabric jar that commit builds
+  (`dist/baritone-unoptimized-fabric-26.2-SNAPSHOT.jar`). Unlike the jar Meteor publishes,
+  it skips ProGuard, so Baritone's internal classes keep their names for MeteorBounce's
+  optional mixins. The script removes the nested `nether-pathfinder` jar (no licence) and
+  its entry in the jar's `fabric.mod.json`; Baritone's classes are untouched. `SANDBOX=baritone tools/build_sandboxes.sh`
+  rebuilds only this one.
+
+## Local changes to upstream code
+
+- **LiquidBounce**: everything outside upstream is listed by `git diff` against the
+  commit above. Notably: rebranding, all startup calls to CCBlueX services removed
+  (update check, cosmetics, marketplace refresh, IP lookup, account renewal), the proxy
+  manager and LiquidChat client removed, and the remote-theme auth fixes.
+- **Meteor**: none in the jar. Seven classes are replaced at build time by patched
+  copies in `LiquidBounce/src/main/java/meteordevelopment` (headless start-up, no GUI,
+  fonts or shaders) and `build.gradle.kts` excludes the originals.
+- **Baritone**: none to its classes; the jar is repacked without `nether-pathfinder`.
+  Baritone's elytra autopilot links against `dev.babbaj.pathfinder.*`, which MeteorBounce
+  implements itself (`LiquidBounce/src/main/java/dev/babbaj/pathfinder`, `native/src/elytra`).
+  That implementation was written without consulting nether-pathfinder's code: only
+  Baritone's own source, nether-pathfinder's README (general approach) and the method
+  signatures Baritone calls. MeteorBounce hooks two Baritone classes
+  (`baritone.cache.ChunkPacker`, `baritone.cache.FasterWorldScanner`) with optional mixins in
+  `LiquidBounce/src/main/java/net/ccbluex/liquidbounce/injection/mixins/baritone` to run them
+  natively; without the native library they run unchanged.
+- **Wurst7-CevAPI**: none in the jar. `WurstClient` and `WurstTranslator` are replaced by
+  patched copies in `LiquidBounce/src/main/java/net/wurstclient`.
