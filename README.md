@@ -23,7 +23,7 @@
   <a href="#quick-install"><strong>Quick Install</strong></a> &nbsp;·&nbsp;
   <a href="#genuine-release-verification-ed25519"><strong>Verify Signature</strong></a> &nbsp;·&nbsp;
   <a href="#building-from-source"><strong>Build</strong></a> &nbsp;·&nbsp;
-  <a href="wiki/Home.md"><strong>Documentation &amp; Wiki</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki"><strong>Wiki &amp; Docs</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/justadudeinbulgaria/MeteorBounce/issues"><strong>Issues</strong></a>
 </p>
 
@@ -112,7 +112,7 @@ java tools/ReleaseSigner.java verify \
   --jar meteorbounce-0.40.1.jar
 ```
 
-On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Windows (when the active JAR is file-locked), it stages the verified JAR safely inside `mods/meteorbounce-updates/` to prevent duplicate-mod-ID crashes. Pass `-Dmeteorbounce.disableUpdater=true` to disable update checks completely. See [Signed Auto-Updater & Verification](wiki/Signed-Auto-Updater-and-Verification.md) for full security details.
+On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Windows (when the active JAR is file-locked), it stages the verified JAR safely inside `mods/meteorbounce-updates/` to prevent duplicate-mod-ID crashes. Pass `-Dmeteorbounce.disableUpdater=true` to disable update checks completely. See [Signed Auto-Updater & Verification](https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Signed-Auto-Updater-and-Verification) for full security details.
 
 ---
 
@@ -152,7 +152,7 @@ Maintainers with a local Ed25519 private key (`$HOME/.config/meteorbounce/releas
 - Full build & cross-compilation guide: [`LiquidBounce/docs/BUILDING.md`](LiquidBounce/docs/BUILDING.md)
 - Baritone reference: [`LiquidBounce/docs/BARITONE.md`](LiquidBounce/docs/BARITONE.md)
 - Add-on development: [`LiquidBounce/docs/ADDONS.md`](LiquidBounce/docs/ADDONS.md)
-- Wiki documentation index: [`wiki/Home.md`](wiki/Home.md)
+- Full documentation & guides: [**MeteorBounce Wiki**](https://github.com/justadudeinbulgaria/MeteorBounce/wiki) (source markdown in [`wiki/`](wiki/))
 
 ---
 
@@ -165,7 +165,7 @@ Maintainers with a local Ed25519 private key (`$HOME/.config/meteorbounce/releas
 | `LiquidBounce/libs/` | Unmodified Meteor, Wurst7-CevAPI, and Baritone sandbox JARs (see [`UPSTREAM.md`](UPSTREAM.md)) |
 | `native/` | C++20 SIMD acceleration library & Dear ImGui telemetry HUD (Java 25 FFM) |
 | `tools/` | `ReleaseSigner.java` (Ed25519 CLI), `build_sandboxes.sh`, `publish_wiki.sh` |
-| `wiki/` | Complete multi-page documentation ready for GitHub Wiki |
+| `wiki/` | Markdown source published to the [GitHub Wiki](https://github.com/justadudeinbulgaria/MeteorBounce/wiki) |
 | `scripts/` | Automated test & benchmark harnesses for a running client |
 | `examples/liquidbounce-addon/` | Example add-on project |
 
