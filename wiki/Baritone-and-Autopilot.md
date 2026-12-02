@@ -1,6 +1,15 @@
-# Baritone & Autopilot
+# Baritone, Tungsten & Autopilot
 
-MeteorBounce bundles Meteor Development's 26.2 Baritone embedding fork (`baritone-meteor`) directly inside the mod JAR and connects it seamlessly to every engine, HUD card, and autopilot system.
+MeteorBounce bundles Meteor Development's 26.2 Baritone embedding fork (`baritone-meteor`) directly inside the mod JAR for `.b` / `#` commands, task discovery (`mine`, `build`, `farm`, `explore`), waypoints, and `IBaritone` API hosting, while powering active movement planning and execution by default with its **Unified Tungsten Physics Engine** (ported from [UnionClef / Tungsten](Credits-and-Licenses) into native C++20 SIMD + Apple Metal).
+
+## Unified Tungsten Physics Engine (Default Pathfinder)
+
+When `Baritone → Tungsten → Enabled` is on (default), `TungstenBaritoneInterceptor` intercepts Baritone movement and runs tick-accurate physics simulation across Player, Boat, Elytra, and block-movement navigation:
+
+- **`.b tungsten [status|on|off|boost [on|off]]`** — inspect or toggle Tungsten MPPI / Metal compute mode and Compute Boost render throttling.
+- **Native Hybrid C++20 SIMD + Apple Metal (`TungstenEngine`):** Combines a zero-copy off-heap `TungstenWorldMirror` + native macro A* planner (with Baritone-cited break/place/hazard rules ported from UnionClef's Tungsten) and a `20 Hz` MPPI continuous execution controller to eliminate open-loop drift, knockback stalls, and parkour edge cases.
+- **3D Rollout Visualization & Automation HUD:** `TungstenWorldRenderer` renders planned routes, live MPPI trajectory fans, and queued block actions; `TungstenAutomationHudComponent` shows active mode (`PLAYER_MPPI`, `BOAT_MPPI`, `ELYTRA_MPPI`, `BLOCK_MOVEMENT`), compute split, drift, and render-throttle state.
+- **Fallback:** Turning Tungsten off seamlessly hands movement execution back to bundled Baritone.
 
 ## Driving Baritone
 

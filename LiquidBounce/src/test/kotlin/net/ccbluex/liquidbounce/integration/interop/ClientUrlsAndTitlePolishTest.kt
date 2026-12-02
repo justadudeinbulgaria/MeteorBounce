@@ -34,7 +34,7 @@ import java.util.Properties
 internal class ClientUrlsAndTitlePolishTest {
 
     @Test
-    fun `client_urls properties defines all five CREDIT targets and published METEORBOUNCE GitHub targets`() {
+    fun `client_urls properties defines all CREDIT targets and published METEORBOUNCE GitHub targets`() {
         val stream = LiquidBounce::class.java.getResourceAsStream("/resources/liquidbounce/client_urls.properties")
         assertNotNull(stream, "client_urls.properties must exist in resources")
 
@@ -61,6 +61,11 @@ internal class ClientUrlsAndTitlePolishTest {
             "CREDIT_METEOR" to "https://github.com/MeteorDevelopment/meteor-client",
             "CREDIT_WURST" to "https://github.com/Wurst-Imperium/Wurst7",
             "CREDIT_WURST_CEVAPI" to "https://github.com/cev-api/Wurst7-CevAPI",
+            "CREDIT_THUNDERHACK" to "https://github.com/Pan4ur/ThunderHack-Recode",
+            "CREDIT_BARITONE" to "https://github.com/cabaletta/baritone",
+            "CREDIT_TUNGSTEN" to "https://github.com/KaptainWutax/Tungsten",
+            "CREDIT_UNIONCLEF" to "https://github.com/3ndetz/unionclef",
+            "CREDIT_IMGUI" to "https://github.com/ocornut/imgui",
             "CREDIT_FABRIC" to "https://fabricmc.net",
         )
         for ((key, expectedUrl) in expectedCredits) {

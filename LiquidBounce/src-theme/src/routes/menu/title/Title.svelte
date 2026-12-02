@@ -61,6 +61,36 @@
             target: "CREDIT_WURST_CEVAPI"
         },
         {
+            name: "ThunderHack-Recode",
+            by: "Pan4ur",
+            note: "Ported combat modules, crystal/explosion & hole utilities",
+            target: "CREDIT_THUNDERHACK"
+        },
+        {
+            name: "Tungsten",
+            by: "KaptainWutax & Hackerokuz",
+            note: "Physics-accurate tick simulation & pathfinder foundation",
+            target: "CREDIT_TUNGSTEN"
+        },
+        {
+            name: "UnionClef (Tungsten & AltoClef)",
+            by: "3ndetz & AltoClef contributors",
+            note: "Ported Tungsten 1.21.11 physics/hazard rules & MCP server design",
+            target: "CREDIT_UNIONCLEF"
+        },
+        {
+            name: "Baritone",
+            by: "leijurv, Brady & Meteor Development",
+            note: "Bundled task discovery, waypoints, .b commands & pathing API",
+            target: "CREDIT_BARITONE"
+        },
+        {
+            name: "Dear ImGui",
+            by: "Omar Cornut",
+            note: "Optional native C++ performance telemetry overlay",
+            target: "CREDIT_IMGUI"
+        },
+        {
             name: "Fabric",
             by: "FabricMC",
             note: "Mod loader and mapping toolchain everything runs on",
@@ -275,7 +305,7 @@
                      tabindex="-1" transition:fly|global={{duration: 300, y: 30}}>
                     <div class="credits-title" id="credits-modal-title">Credits</div>
                     <div class="credits-subtitle">
-                        Meteor Bounce is a merge of three open-source clients.
+                        Meteor Bounce builds on open-source Minecraft clients, pathfinders, and libraries.
                         All credit for the underlying work goes to their authors —
                         please support the original projects.
                     </div>

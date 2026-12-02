@@ -2,7 +2,8 @@
 
 MeteorBounce is a merged Minecraft client: **LiquidBounce** as the base, with
 **Meteor Client**, **Wurst** (including **Wurst7-CevAPI** features), seven modules
-ported from **ThunderHack-Recode**, and **Baritone** built in — all inside one
+ported from **ThunderHack-Recode**, and **Baritone** paired with a native **Tungsten**
+physics pathfinding engine (ported from **UnionClef / Tungsten**) — all inside one
 Fabric mod with an obsidian-violet ClickGUI (press **Right Shift** in-game to open it).
 
 - **GitHub:** <https://github.com/justadudeinbulgaria/MeteorBounce>
@@ -78,6 +79,8 @@ authors; please support the original projects:
 - **Wurst7-CevAPI** by cev — <https://github.com/cev-api/Wurst7-CevAPI>
 - **ThunderHack-Recode** by Pan4ur — <https://github.com/Pan4ur/ThunderHack-Recode>
 - **Baritone** by leijurv, Brady, and contributors (LGPL-3.0) — <https://github.com/cabaletta/baritone>
+- **Tungsten** by KaptainWutax & Hackerokuz (CC0-1.0) — <https://github.com/KaptainWutax/Tungsten>
+- **UnionClef (Tungsten & AltoClef)** by 3ndetz & contributors (GPL-3.0 / MIT) — <https://github.com/3ndetz/unionclef>
 - **Dear ImGui** by Omar Cornut (MIT) — <https://github.com/ocornut/imgui>
 - **Fabric** by FabricMC — <https://fabricmc.net>
 

@@ -54,15 +54,38 @@ in the source repository.
 - **Repository**: <https://github.com/cabaletta/baritone> (fork:
   <https://github.com/MeteorDevelopment/baritone>)
 - **License**: LGPL-3.0
-- **Used for**: pathfinding, mining, following, exploring, farming, building and elytra
-  flight. Bundled as its own Fabric mod inside the jar (Baritone's code unmodified);
-  MeteorBounce drives it through its public API and shows its status in the HUD and the
-  Baritone screen.
+- **Used for**: `.b` / `#` commands, task discovery (`mine`, `build`, `farm`, `explore`),
+  waypoints, `baritone/settings.txt`, and `IBaritone` API hosting for Meteor/Wurst callers.
+  Bundled as its own Fabric mod inside the jar (Baritone's code unmodified). When Tungsten
+  pathing is enabled (on by default), `TungstenBaritoneInterceptor` handles movement
+  planning and execution; Baritone remains available as a direct fallback.
 - **Not shipped**: Baritone's jar normally contains `nether-pathfinder` (the elytra route
   planner), which carries no licence. MeteorBounce removes it and provides its own
   implementation of the interface Baritone's elytra autopilot calls
   (`src/main/java/dev/babbaj/pathfinder`, `native/src/elytra`), written from scratch from
   Baritone's usage of that interface; GPL-3.0 like the rest of MeteorBounce.
+
+### Tungsten
+- **Authors**: KaptainWutax (origin), Hackerokuz (1.21 fork), 3ndetz & contributors
+- **Repository**: <https://github.com/KaptainWutax/Tungsten> (forks:
+  <https://github.com/Hackerokuz/Tungsten>, merged into <https://github.com/3ndetz/unionclef>)
+- **License**: CC0-1.0 (upstream Tungsten); GPL-3.0 in UnionClef
+- **Used for**: tick-accurate physics simulation and pathfinding foundation powering the
+  active Baritone movement layer (`frankenstein/tungsten`, `native/src/tungsten`,
+  `native/include/tungsten`). Player movement physics (`Agent.java`), action costs,
+  route hazards, block break/place rules, and partial-path heuristics were ported into
+  MeteorBounce's native C++20 SIMD + Apple Metal MPPI / macro A* engine.
+
+### UnionClef (Tungsten & AltoClef)
+- **Authors**: 3ndetz and contributors (incorporating AltoClef by gaucho-matrero,
+  MarvionKirito, MiranCZ & contributors)
+- **Repository**: <https://github.com/3ndetz/unionclef> (AltoClef origin:
+  <https://github.com/gaucho-matrero/altoclef>)
+- **License**: GPL-3.0 (incorporating Tungsten CC0-1.0 and AltoClef MIT)
+- **Used for**: source reference for the ported 1.21.11 Tungsten physics, hazard,
+  break/place, and fast-planner rules (`PlayerPhysics.cpp`, `PhysicsKernels.hpp`,
+  `RouteHazards.hpp`, `MacroPlanner.hpp`/`.cpp`) as well as the adapted MCP interop
+  server design (`McpInteropServer.kt`, adapted from `adris.altoclef.mcp.McpServer`).
 
 ### Dear ImGui
 - **Author**: Omar Cornut and contributors
@@ -91,8 +114,10 @@ Their license files are included where the libraries provide them.
 - The real-time generative dark-cosmic ambient menu synthesizer (`CosmicAmbientSynth`).
 - The Ed25519 cryptographically signed release verifier, auto-updater, and CLI signing tool
   (`ReleaseVerifier`, `UpdateInstaller`, `tools/ReleaseSigner.java`).
-- The native library in `native/` (target point solver, performance HUD, Baritone chunk
-  caching and block scanning, and the elytra pathfinder), loaded through Java's FFM API.
+- The native library in `native/` (Unified Tungsten C++20 SIMD + Apple Metal MPPI
+  controller, trajectory/macro planners, zero-copy `TungstenWorldMirror`, target point
+  solver, performance HUD, Baritone chunk caching and block scanning, and the elytra
+  pathfinder), loaded through Java's FFM API.
 
 These parts are GPL-3.0 as well.
 

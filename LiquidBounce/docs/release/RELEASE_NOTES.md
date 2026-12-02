@@ -2,9 +2,10 @@
 
 First public release of **MeteorBounce** for **Minecraft 26.2** (Fabric Loader 0.18.4+, Java 25) —
 merging **LiquidBounce**, **Meteor Client**, **Wurst** (with **Wurst7-CevAPI** features), modules
-ported from **ThunderHack-Recode**, and **Baritone** into one Fabric client with a unified
-Cosmic Console UI, generative dark-cosmic menu music, native C++20 acceleration, and an
-Ed25519-signed auto-updater.
+ported from **ThunderHack-Recode**, **Baritone**, and a native **Tungsten** physics pathfinding
+engine (ported from **UnionClef / Tungsten**) into one Fabric client with a unified
+Cosmic Console UI, generative dark-cosmic menu music, native C++20 SIMD / Metal acceleration,
+and an Ed25519-signed auto-updater.
 
 - **Repository:** <https://github.com/justadudeinbulgaria/MeteorBounce>
 - **Documentation & Wiki:** <https://github.com/justadudeinbulgaria/MeteorBounce/wiki>
@@ -53,10 +54,16 @@ automatically by MeteorBounce's in-client updater:
 - **Smart layer:** unified activity & danger context driving `SmartVisuals`, `SmartUtility`,
   and `SmartProfiles`.
 
-### Built-In Baritone, Autopilot & Native C++20 SIMD
-- Full `.b` / `#` Baritone integration with Rules & Safe mode, area hazard evaluation,
-  custom GPLv3 Nether Elytra Pilot, Boat Pilot, Cruise Mode, HUD cards, and native chunk caching.
-- Cross-compiled native C++20 SIMD libraries bundled for **macOS (universal arm64 + x86_64)**,
+### Unified Tungsten Physics Pathfinder, Baritone & Native C++20 SIMD / Metal
+- **Tungsten Physics Engine (on by default for Baritone pathing):** Intercepts Baritone movement
+  and drives tick-accurate Player, Boat, Elytra, and block-movement navigation via native
+  C++20 SIMD + Apple Metal `20 Hz` MPPI rollouts and macro A* search (ported from **UnionClef /
+  Tungsten**), complete with 3D rollout visualization, Compute Boost render throttling, and the
+  Tungsten Automation HUD card (`.b tungsten`).
+- Full `.b` / `#` Baritone integration (`baritone-meteor`) for task discovery, waypoints, Rules &
+  Safe mode, area hazard evaluation, custom GPLv3 Nether Elytra Pilot, Boat Pilot, Cruise Mode,
+  HUD cards, and native chunk caching.
+- Cross-compiled native C++20 SIMD libraries bundled for **macOS (universal arm64 + x86_64 + Metal)**,
   **Linux (x86_64 & arm64)**, and **Windows (x86_64)** loaded via Java 25 FFM API (248/248
   native unit tests passing), with automatic Kotlin fallbacks on other platforms.
 
@@ -77,5 +84,6 @@ Minecraft 26.2.x, Fabric Loader 0.18.4+, Java 25 — drop `meteorbounce-{{VERSIO
 
 GPL-3.0. Complete corresponding source: `meteorbounce-{{VERSION}}-sources.zip`. Full credits for
 LiquidBounce (CCBlueX), Meteor Client (Meteor Development), Wurst (Wurst-Imperium), Wurst7-CevAPI
-(cev), ThunderHack-Recode (Pan4ur), Baritone (leijurv, Brady & contributors, LGPL-3.0), and
-Dear ImGui (Omar Cornut, MIT) are in `README.md` and `CREDITS.md`.
+(cev), ThunderHack-Recode (Pan4ur), Tungsten (KaptainWutax & Hackerokuz, CC0-1.0), UnionClef /
+AltoClef (3ndetz & contributors, GPL-3.0 / MIT), Baritone (leijurv, Brady & contributors,
+LGPL-3.0), and Dear ImGui (Omar Cornut, MIT) are in `README.md` and `CREDITS.md`.

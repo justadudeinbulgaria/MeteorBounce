@@ -6,7 +6,7 @@
 
 # MeteorBounce
 
-**A unified Fabric client for Minecraft 26.2 merging LiquidBounce, Meteor Client, Wurst7-CevAPI, ThunderHack-Recode, and Baritone — with a Cosmic Console Glass UI, real-time generative dark-cosmic menu music, C++20 SIMD acceleration, and Ed25519-signed auto-updates.**
+**A unified Fabric client for Minecraft 26.2 merging LiquidBounce, Meteor Client, Wurst7-CevAPI, ThunderHack-Recode, Baritone, and a native Tungsten physics pathfinding engine — with a Cosmic Console Glass UI, real-time generative dark-cosmic menu music, C++20 SIMD / Metal acceleration, and Ed25519-signed auto-updates.**
 
 <p>
   <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><img src="https://img.shields.io/github/v/release/justadudeinbulgaria/MeteorBounce?style=for-the-badge&color=a855f7&label=Release" alt="Latest Release" /></a>
@@ -68,8 +68,8 @@
 | **Generative Dark-Cosmic Audio** | Synthesized live on the JVM (`CosmicAmbientSynth`, ~0.5% CPU): 3 Cosmic Realms, 12 consonant open voicings, dissonance-free 4-voice voice leading, harmony-synchronized releases, and `380 Hz` submenu low-pass ducking — zero copyrighted audio files. |
 | **Ed25519-Signed Auto-Updater** | Checks official releases over an isolated non-caching HTTPS client with per-hop GitHub host validation, verifies Ed25519 manifest signatures against a pinned key before parsing, enforces MC `26.2` compatibility & JAR SHA-256 integrity, and installs safely into `mods/`. |
 | **Interconnect & Smart Layer** | **97 Interconnect families** (exclusive or multi-deploy with safe option sync), `SmartVisuals`, `SmartUtility`, `SmartProfiles`, and live cross-engine conflict detection for aim, movement, hotbar, timer, and keybinds. |
-| **Baritone & Custom Autopilot** | Built-in `.b` / `#` Baritone with Rules & Safe mode, area hazard evaluation, custom GPL-3.0 **Nether Elytra Pilot**, **Boat Pilot**, **Cruise Mode**, and native chunk caching. |
-| **Native C++20 SIMD** | Cross-compiled libraries bundled for **macOS (arm64 + x86_64)**, **Linux (x86_64 & arm64)**, and **Windows (x86_64)** via Java 25 FFM (248/248 native tests passing), with automatic Kotlin fallbacks everywhere else. |
+| **Tungsten, Baritone & Autopilot** | **Unified Tungsten Physics Engine** (ported from **UnionClef / Tungsten** into native C++20 SIMD + Apple Metal `20 Hz` MPPI & macro A*, on by default) driving Baritone `.b` / `#` movement, Rules & Safe mode, area hazard evaluation, custom GPL-3.0 **Nether Elytra Pilot**, **Boat Pilot**, **Cruise Mode**, and native chunk caching. |
+| **Native C++20 SIMD & Metal** | Cross-compiled libraries bundled for **macOS (arm64 + x86_64 + Metal)**, **Linux (x86_64 & arm64)**, and **Windows (x86_64)** via Java 25 FFM (248/248 native tests passing), with automatic Kotlin fallbacks everywhere else. |
 
 ---
 
@@ -125,7 +125,7 @@ On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Wind
 | <kbd>G</kbd> | Open interactive MeteorBounce Guide & Quick Presets |
 | `.help` / `.mb` | List commands / show multi-engine & native acceleration status |
 | `.mb smart` / `.mb perf` | Inspect Smart Layer context / profile bridge tick timings |
-| `.b goto` / `.b mine` / `.b elytra` / `.b gui` | Drive built-in Baritone, Rules & Safe mode, and Nether Elytra Pilot |
+| `.b goto` / `.b mine` / `.b tungsten` / `.b elytra` / `.b gui` | Drive built-in Baritone & Tungsten physics pathfinder, Rules & Safe mode, and Nether Elytra Pilot |
 
 ---
 
@@ -181,7 +181,9 @@ MeteorBounce is built on the work of these open-source projects and their contri
 | [**Meteor Client**](https://github.com/MeteorDevelopment/meteor-client) | Meteor Development | GPL-3.0 | 137 sandboxed modules & utilities bridged via `EventTransmuter` |
 | [**Wurst**](https://github.com/Wurst-Imperium/Wurst7) & [**Wurst7-CevAPI**](https://github.com/cev-api/Wurst7-CevAPI) | Wurst-Imperium, cev | GPL-3.0 | 319 sandboxed hacks, world map, opponent inspector, UI-Utils |
 | [**ThunderHack-Recode**](https://github.com/Pan4ur/ThunderHack-Recode) | Pan4ur & contributors | GPL-3.0 | AutoAnchor, ThunderCrystal, PistonAura, Blocker, HoleSnap, BowPop, FastLatency |
-| [**Baritone**](https://github.com/cabaletta/baritone) ([Meteor fork](https://github.com/MeteorDevelopment/baritone)) | leijurv, Brady & contributors | LGPL-3.0 | Pathfinding, mining, following, building (`nether-pathfinder` replaced by GPL-3.0 implementation) |
+| [**Tungsten**](https://github.com/KaptainWutax/Tungsten) ([1.21 fork](https://github.com/Hackerokuz/Tungsten)) | KaptainWutax, Hackerokuz & contributors | CC0-1.0 | Physics-accurate tick simulation & pathfinder foundation powering the active Baritone movement layer |
+| [**UnionClef**](https://github.com/3ndetz/unionclef) ([AltoClef](https://github.com/gaucho-matrero/altoclef)) | 3ndetz & AltoClef contributors | GPL-3.0 / MIT | Ported Tungsten 1.21.11 physics, hazard, break/place & fast-planner rules (`native/src/tungsten`) and adapted MCP server design (`McpInteropServer`) |
+| [**Baritone**](https://github.com/cabaletta/baritone) ([Meteor fork](https://github.com/MeteorDevelopment/baritone)) | leijurv, Brady & contributors | LGPL-3.0 | Bundled `.b` / `#` commands, task discovery (`mine`/`build`/`farm`/`explore`), waypoints, `IBaritone` API & fallback pathing (`nether-pathfinder` replaced by GPL-3.0 implementation) |
 | [**Dear ImGui**](https://github.com/ocornut/imgui) | Omar Cornut | MIT | Optional native performance telemetry HUD |
 | [**Fabric**](https://fabricmc.net) | FabricMC | Apache-2.0 | Fabric Loader, Fabric API, Fabric Language Kotlin |
 

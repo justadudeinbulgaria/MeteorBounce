@@ -5,7 +5,7 @@
 - **[Quick Start & Controls](Quick-Start-and-Controls)**
 - **[ClickGUI, HUD & Audio](ClickGUI-and-HUD)**
 - **[Interconnect & Smart Layer](Interconnect-and-Smart-Layer)**
-- **[Baritone & Autopilot](Baritone-and-Autopilot)**
+- **[Baritone, Tungsten & Autopilot](Baritone-and-Autopilot)**
 - **[Signed Auto-Updater & Verification](Signed-Auto-Updater-and-Verification)**
 - **[Building from Source](Building-from-Source)**
 - **[Credits & Licenses](Credits-and-Licenses)**

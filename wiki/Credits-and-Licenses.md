@@ -13,7 +13,9 @@ MeteorBounce is distributed under the **GNU General Public License v3.0 (GPL-3.0
 | **Wurst Client** | Wurst-Imperium & contributors | GPL-3.0 | [Wurst-Imperium/Wurst7](https://github.com/Wurst-Imperium/Wurst7) | Wurst hacks (via Wurst7-CevAPI), bridged across all 33 Wurst event types |
 | **Wurst7-CevAPI** | cev & contributors | GPL-3.0 | [cev-api/Wurst7-CevAPI](https://github.com/cev-api/Wurst7-CevAPI) | Extended Wurst hacks, world map, opponent inspector, UI-Utils |
 | **ThunderHack-Recode** | Pan4ur & contributors | GPL-3.0 | [Pan4ur/ThunderHack-Recode](https://github.com/Pan4ur/ThunderHack-Recode) | 7 ported combat modules: AutoAnchor, ThunderCrystal, PistonAura, Blocker, HoleSnap, BowPop, FastLatency |
-| **Baritone** (Meteor 26.2 fork) | leijurv, Brady & contributors | LGPL-3.0 | [cabaletta/baritone](https://github.com/cabaletta/baritone) / [MeteorDevelopment/baritone](https://github.com/MeteorDevelopment/baritone) | Built-in pathfinding, mining, following, building (`nether-pathfinder` omitted and replaced by GPL-3.0 MeteorBounce implementation) |
+| **Tungsten** | KaptainWutax, Hackerokuz & contributors | CC0-1.0 | [KaptainWutax/Tungsten](https://github.com/KaptainWutax/Tungsten) / [Hackerokuz/Tungsten](https://github.com/Hackerokuz/Tungsten) | Physics-accurate tick simulation & pathfinder foundation powering active Baritone movement (`frankenstein/tungsten`, `native/src/tungsten`) |
+| **UnionClef** (Tungsten & AltoClef) | 3ndetz & AltoClef contributors | GPL-3.0 / MIT | [3ndetz/unionclef](https://github.com/3ndetz/unionclef) / [gaucho-matrero/altoclef](https://github.com/gaucho-matrero/altoclef) | Source reference for ported Tungsten 1.21.11 physics, hazard, break/place & fast-planner rules (`PlayerPhysics.cpp`, `RouteHazards.hpp`, `MacroPlanner.cpp`) and adapted MCP server design (`McpInteropServer.kt`) |
+| **Baritone** (Meteor 26.2 fork) | leijurv, Brady & contributors | LGPL-3.0 | [cabaletta/baritone](https://github.com/cabaletta/baritone) / [MeteorDevelopment/baritone](https://github.com/MeteorDevelopment/baritone) | Bundled `.b` / `#` commands, task discovery (`mine`/`build`/`farm`/`explore`), waypoints, `IBaritone` API & fallback pathing (`nether-pathfinder` omitted and replaced by GPL-3.0 MeteorBounce implementation) |
 | **Dear ImGui** | Omar Cornut & contributors | MIT | [ocornut/imgui](https://github.com/ocornut/imgui) | Vendored in `native/` for optional native performance telemetry HUD |
 | **Fabric** | FabricMC | Apache-2.0 | [fabricmc.net](https://fabricmc.net) | Fabric Loader, Fabric API, Fabric Language Kotlin |
 
@@ -24,6 +26,6 @@ MeteorBounce is distributed under the **GNU General Public License v3.0 (GPL-3.0
 - Cosmic Console obsidian-violet theme overhaul (Pass 1 & Pass 2) and 42 custom geometric cosmic SVGs
 - Real-time generative dark-cosmic ambient menu synthesizer (`CosmicAmbientSynth`)
 - Ed25519 cryptographically signed auto-updater (`ReleaseVerifier`, `UpdateInstaller`, `tools/ReleaseSigner.java`)
-- C++20 SIMD native acceleration library (`native/` — target solver, chunk packer/scanner, elytra pathfinder, performance telemetry)
+- Native C++20 SIMD + Apple Metal acceleration library (`native/` — Unified Tungsten MPPI controller, trajectory/macro planners, zero-copy `TungstenWorldMirror`, target solver, chunk packer/scanner, elytra pathfinder, performance telemetry)
 
 Exact pinned upstream commit hashes are tracked in [`UPSTREAM.md`](https://github.com/justadudeinbulgaria/MeteorBounce/blob/main/UPSTREAM.md) and [`LiquidBounce/CREDITS.md`](https://github.com/justadudeinbulgaria/MeteorBounce/blob/main/LiquidBounce/CREDITS.md).
