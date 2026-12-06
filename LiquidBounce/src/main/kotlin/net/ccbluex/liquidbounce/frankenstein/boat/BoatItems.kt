@@ -32,6 +32,7 @@ import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.item.BoatItem
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.phys.EntityHitResult
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -41,6 +42,7 @@ internal object BoatItems {
     private const val MAIN_INVENTORY_SIZE = 36
     private const val HOTBAR_SIZE = 9
     private const val DROP_SCAN_RADIUS = 10.0
+    internal const val MAX_VERTICAL_REACH = 2.5
 
     fun isBoatItem(stack: ItemStack): Boolean =
         !stack.isEmpty && (stack.`is`(ItemTags.BOATS) || stack.item is BoatItem)
@@ -100,15 +102,28 @@ internal object BoatItems {
             }
     }
 
-    fun findBoatById(player: LocalPlayer, id: Int, radius: Double = 64.0): AbstractBoat? {
+    fun findBoatById(
+        player: LocalPlayer,
+        id: Int,
+        radius: Double = 64.0,
+        maxVertical: Double = MAX_VERTICAL_REACH,
+    ): AbstractBoat? {
         val entity = player.level().getEntity(id)
         if (entity is AbstractBoat && entity.isAlive) {
-            return entity
+            return entity.takeIf { withinBoatDistance(player, it, radius, maxVertical) }
         }
-        val box = player.boundingBox.inflate(radius)
-        return player.level().getEntitiesOfClass(AbstractBoat::class.java, box) { it.id == id && it.isAlive }
-            .firstOrNull()
+        val box = player.boundingBox.inflate(radius, maxVertical, radius)
+        return player.level().getEntitiesOfClass(AbstractBoat::class.java, box) {
+            it.id == id && it.isAlive && withinBoatDistance(player, it, radius, maxVertical)
+        }.firstOrNull()
     }
+
+    private fun withinBoatDistance(
+        player: LocalPlayer,
+        boat: AbstractBoat,
+        maxHoriz: Double,
+        maxVert: Double,
+    ): Boolean = hypot(boat.x - player.x, boat.z - player.z) <= maxHoriz && abs(boat.y - player.y) <= maxVert
 
     fun findDroppedBoatPos(player: LocalPlayer): PathPoint? {
         val box = player.boundingBox.inflate(DROP_SCAN_RADIUS)

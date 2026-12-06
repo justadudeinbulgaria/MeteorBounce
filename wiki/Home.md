@@ -4,16 +4,17 @@
 
 # Welcome to the MeteorBounce Wiki
 
-**MeteorBounce** is an open-source Fabric client for **Minecraft 26.2** (Fabric Loader 0.18.4+, Java 25) that merges **LiquidBounce**, **Meteor Client**, **Wurst / Wurst7-CevAPI**, seven ported **ThunderHack-Recode** combat modules, **Baritone**, and a native **Tungsten** physics pathfinding engine (ported from **UnionClef / Tungsten**) into a single unified client.
+**MeteorBounce** is an open-source Fabric client for **Minecraft 26.2** (Fabric Loader 0.18.4+, Java 25) that merges **LiquidBounce**, **Meteor Client**, **Wurst / Wurst7-CevAPI**, seven ported **ThunderHack-Recode** combat modules, 19 ported **Anubis 0.9.9** modules, **Baritone**, and a native **Tungsten** physics pathfinding engine (ported from **UnionClef / Tungsten**) into a single unified client.
 
 ## What Makes MeteorBounce Unique
 
 | Pillar | Highlights |
 | :--- | :--- |
-| **Multi-Engine Core** | **714 built-in modules in 22 categories**: 258 LiquidBounce (incl. 7 ThunderHack-Recode ports), 137 Meteor Client, and 319 Wurst / Wurst7-CevAPI modules bridged cleanly in one ClickGUI. |
+| **Multi-Engine Core** | **730+ built-in modules in 22 categories**: LiquidBounce (incl. 7 ThunderHack-Recode ports), 137 Meteor Client, 319 Wurst / Wurst7-CevAPI, and 19 Anubis 0.9.9 modules bridged cleanly in one ClickGUI. |
 | **Cosmic Console UI** | Obsidian-violet translucent glass HUD cards, live OpenGL HUD blur, full bundled Inter typography (`300–800`), 42 redrawn geometric cosmic SVGs, and non-overlapping default HUD anchors. |
 | **Generative Dark-Cosmic Audio** | Real-time JVM synthesizer (`CosmicAmbientSynth`, ~0.5% CPU) generating dissonance-free cosmic ambient music on menus with smooth `380 Hz` low-pass ducking in submenus. |
-| **Ed25519-Signed Auto-Updater** | Cryptographically verifies every official GitHub release against a pinned Ed25519 public key before downloading or installing into `mods/`. |
+| **Ed25519-Signed Auto-Updater & Companion Mods** | Cryptographically verifies every official GitHub release and curated companion mod catalog against a pinned Ed25519 public key before downloading or installing into `mods/`. |
+| **AI Agent & MCP Operability** | Opt-in, default-OFF local MCP server (`-Dmeteorbounce.mcp=...`) with 4 permission tiers, 38 tools, zero-config stdio bridge, persistent status pills, and Global Settings live controls. |
 | **Interconnect & Smart Layer** | **97 interconnect families** (exclusive or multi-deploy with safe option sync), `SmartUtility`, `SmartVisuals`, `SmartProfiles`, and cross-engine conflict detection. |
 | **Tungsten, Baritone & Native SIMD** | **Unified Tungsten Physics Engine** (native C++20 SIMD + Apple Metal `20 Hz` MPPI & macro A* ported from **UnionClef / Tungsten**) driving built-in `.b` / `#` Baritone movement by default, Rules & Safe mode, custom GPL-3.0 Nether Elytra Pilot, Boat Pilot, Cruise Mode, and bundled natives for macOS, Linux, and Windows. |
 
@@ -29,7 +30,7 @@ See **[Signed Auto-Updater & Verification](Signed-Auto-Updater-and-Verification)
 ## Quick Links
 
 - Ready to play? Start with **[Installation](Installation)** and **[Quick Start & Controls](Quick-Start-and-Controls)**.
-- Exploring automation? Read **[Baritone & Autopilot](Baritone-and-Autopilot)** and **[Interconnect & Smart Layer](Interconnect-and-Smart-Layer)**.
+- Exploring automation? Read **[Baritone & Autopilot](Baritone-and-Autopilot)**, **[Interconnect & Smart Layer](Interconnect-and-Smart-Layer)**, and **[AI Agent & MCP Operability](AI-Agent-MCP)**.
 - Compiling yourself? Follow **[Building from Source](Building-from-Source)**.
 - Attribution & GPL-3.0 compliance: see **[Credits & Licenses](Credits-and-Licenses)**.
 

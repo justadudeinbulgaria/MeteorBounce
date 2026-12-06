@@ -25,11 +25,13 @@ import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.inventory.Slots
 import net.ccbluex.liquidbounce.utils.inventory.useHotbarSlotOrOffhand
 import net.minecraft.client.player.LocalPlayer
+import net.minecraft.core.component.DataComponents
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.projectile.FireworkRocketEntity
 import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.Fireworks
 
 /** Fireworks and elytras for the pilot (game thread only) */
 internal object PilotItems {
@@ -40,20 +42,24 @@ internal object PilotItems {
     private const val ROCKET_SEARCH = 3.0
     private const val HOTBAR = 9
 
+    /** Plain flight firework rocket with no explosive stars (safe for elytra boost without self-damage). */
+    fun isSafeBoostFirework(stack: ItemStack): Boolean =
+        isSafeBoostFireworkData(stack.`is`(Items.FIREWORK_ROCKET), stack.get(DataComponents.FIREWORKS))
+
     /** Fireworks the pilot can use: in the hotbar or the off hand (what its decisions count) */
     fun fireworks(player: LocalPlayer): Int =
-        (0 until HOTBAR).sumOf { slot -> player.inventory.getItem(slot).takeIf { it.`is`(Items.FIREWORK_ROCKET) }?.count ?: 0 } +
-            (player.offhandItem.takeIf { it.`is`(Items.FIREWORK_ROCKET) }?.count ?: 0)
+        (0 until HOTBAR).sumOf { slot -> player.inventory.getItem(slot).takeIf(::isSafeBoostFirework)?.count ?: 0 } +
+            (player.offhandItem.takeIf(::isSafeBoostFirework)?.count ?: 0)
 
     /** Every firework the player carries, wherever it is */
     fun allFireworks(player: LocalPlayer): Int =
         (0 until player.inventory.containerSize).sumOf { slot ->
-            player.inventory.getItem(slot).takeIf { it.`is`(Items.FIREWORK_ROCKET) }?.count ?: 0
+            player.inventory.getItem(slot).takeIf(::isSafeBoostFirework)?.count ?: 0
         }
 
     /** Uses a firework from the hotbar or off hand for [requester]; false when there is none there */
     fun useFirework(requester: EventListener): Boolean {
-        val slot = Slots.OffhandWithHotbar.findSlot(Items.FIREWORK_ROCKET) ?: return false
+        val slot = Slots.OffhandWithHotbar.findSlot(::isSafeBoostFirework) ?: return false
         with(requester) { useHotbarSlotOrOffhand(slot, 1) }
         CruiseCounters.rockets.incrementAndGet()
         return true
@@ -94,10 +100,13 @@ internal object PilotItems {
         gameMode.handleContainerInput(id, menuSlot, 0, ContainerInput.PICKUP, player)
     }
 
-    /** Inventory index → inventory menu slot: the hotbar (0–8) sits at 36–44, the rest (9–35) at 9–35 */
-    private fun menuSlot(index: Int) = if (index < 9) index + 36 else index
-
     private object Inventory {
         const val MAIN_SIZE = 36
     }
 }
+
+/** Inventory index → inventory menu slot: the hotbar (0–8) sits at 36–44, the rest (9–35) at 9–35 */
+private fun menuSlot(index: Int) = if (index < 9) index + 36 else index
+
+internal fun isSafeBoostFireworkData(isFireworkRocket: Boolean, fireworks: Fireworks?): Boolean =
+    isFireworkRocket && fireworks?.explosions().isNullOrEmpty()

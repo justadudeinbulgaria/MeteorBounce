@@ -61,23 +61,29 @@ internal class ElytraRoute(
 
     /** Replans from [from] to [to] (world blocks); [then] runs on the worker with whether a route was found */
     fun request(from: BlockPos, to: BlockPos, zones: DoubleArray, then: (Boolean) -> Unit) {
+        if (closed) return
         val mine = generation.incrementAndGet()
         maxPending = maxOf(maxPending, pending.incrementAndGet())
-        worker.execute {
-            try {
-                // A newer request replaced this one before it started: skip the search
-                if (mine != generation.get() || closed) return@execute
-                val found = runCatching { plan(from, to, zones) { mine != generation.get() || closed } }
-                    .onFailure { logger.warn("[Elytra] route failed", it) }.getOrNull()
-                if (mine != generation.get()) return@execute
-                if (found != null) {
-                    current = found.first
-                    margin = found.second
+        val submitted = runCatching {
+            worker.execute {
+                try {
+                    // A newer request replaced this one before it started: skip the search
+                    if (mine != generation.get() || closed) return@execute
+                    val found = runCatching { plan(from, to, zones) { mine != generation.get() || closed } }
+                        .onFailure { logger.warn("[Elytra] route failed", it) }.getOrNull()
+                    if (mine != generation.get()) return@execute
+                    if (found != null) {
+                        current = found.first
+                        margin = found.second
+                    }
+                    then(found != null)
+                } finally {
+                    pending.decrementAndGet()
                 }
-                then(found != null)
-            } finally {
-                pending.decrementAndGet()
             }
+        }.isSuccess
+        if (!submitted) {
+            pending.decrementAndGet()
         }
     }
 
@@ -86,19 +92,29 @@ internal class ElytraRoute(
         generation.incrementAndGet()
     }
 
-    /**
-     * Stops searching for good: cancels the context's searches (the native flag is permanent) and
-     * waits for the worker, so the context can be freed afterwards without a search still using it.
-     */
-    /** Returns whether the worker stopped: when it did not, the context must not be freed */
-    fun close(): Boolean {
+    /** Game-thread half of shutdown: marks closed, cancels active searches, and shuts down the executor without blocking. */
+    fun beginClose() {
         closed = true
         cancel()
         ElytraNative.cancel(feed.ctx)
         worker.shutdown()
+    }
+
+    /** Background half of shutdown: waits for the worker to finish so the native context can be freed safely. */
+    fun awaitClose(): Boolean {
         val stopped = worker.awaitTermination(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS)
         if (!stopped) logger.warn("[Elytra] route search did not stop in time; its native context is left allocated")
         return stopped
+    }
+
+    /**
+     * Stops searching for good: cancels the context's searches (the native flag is permanent) and
+     * waits for the worker, so the context can be freed afterwards without a search still using it.
+     * Returns whether the worker stopped: when it did not, the context must not be freed.
+     */
+    fun close(): Boolean {
+        beginClose()
+        return awaitClose()
     }
 
     private fun plan(from: BlockPos, to: BlockPos, zones: DoubleArray, superseded: () -> Boolean): Pair<List<V3>, Int>? {

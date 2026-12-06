@@ -223,6 +223,9 @@
                     {#if $moduleEngines.get(member.name) === "thunder"}
                         <span class="thunder-chip-badge">THUNDER</span>
                     {/if}
+                    {#if $moduleEngines.get(member.name) === "anubis"}
+                        <span class="anubis-chip-badge">ANUBIS</span>
+                    {/if}
                     <span class="sibling-name">{member.name}</span>
                     <span class="status-indicator" class:on={member.enabled}>
                         {member.enabled ? "ON" : "OFF"}
@@ -521,6 +524,17 @@
     background: rgba(234, 179, 8, 0.25);
     border: 1px solid rgba(234, 179, 8, 0.7);
     color: #fde047;
+    margin-left: 2px;
+  }
+
+  .anubis-chip-badge {
+    font-size: 8px;
+    font-weight: 800;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--engine-anubis-color) 25%, transparent);
+    border: 1px solid color-mix(in srgb, var(--engine-anubis-color) 70%, transparent);
+    color: color-mix(in srgb, var(--engine-anubis-color) 65%, white);
     margin-left: 2px;
   }
 

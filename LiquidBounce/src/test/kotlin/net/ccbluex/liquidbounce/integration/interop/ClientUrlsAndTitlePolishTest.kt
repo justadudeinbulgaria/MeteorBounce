@@ -26,6 +26,7 @@ import net.ccbluex.liquidbounce.integration.screen.impl.CustomSharedMinecraftScr
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.charset.StandardCharsets
@@ -62,6 +63,7 @@ internal class ClientUrlsAndTitlePolishTest {
             "CREDIT_WURST" to "https://github.com/Wurst-Imperium/Wurst7",
             "CREDIT_WURST_CEVAPI" to "https://github.com/cev-api/Wurst7-CevAPI",
             "CREDIT_THUNDERHACK" to "https://github.com/Pan4ur/ThunderHack-Recode",
+            "CREDIT_ANUBIS" to "https://github.com/4ldenz/Anubis-client",
             "CREDIT_BARITONE" to "https://github.com/cabaletta/baritone",
             "CREDIT_TUNGSTEN" to "https://github.com/KaptainWutax/Tungsten",
             "CREDIT_UNIONCLEF" to "https://github.com/3ndetz/unionclef",
@@ -126,5 +128,58 @@ internal class ClientUrlsAndTitlePolishTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `CustomSharedMinecraftScreen handleClose restores non-client parent like Mod Menu without dropping to super`() {
+        val modMenuScreen = Any()
+
+        var closedVirtual = 0
+        var grabbedMouse = 0
+        var calledSuper = 0
+        var restoredScreen: Any? = null
+
+        // Non-client parent (e.g., Mod Menu ModsScreen): closes virtual overlay AND restores parent
+        CustomSharedMinecraftScreen.handleClose(
+            parentScreen = modMenuScreen,
+            closeVirtualScreen = { closedVirtual++ },
+            setScreen = { restoredScreen = it },
+            grabMouse = { grabbedMouse++ },
+            superClose = { calledSuper++ },
+        )
+        assertEquals(1, closedVirtual)
+        assertSame(modMenuScreen, restoredScreen)
+        assertEquals(0, grabbedMouse)
+        assertEquals(0, calledSuper)
+
+        // Client parent (CustomSharedMinecraftScreen): restores parent directly without closing virtual screen
+        closedVirtual = 0
+        restoredScreen = null
+        CustomSharedMinecraftScreen.handleClose(
+            parentScreen = modMenuScreen,
+            closeVirtualScreen = { closedVirtual++ },
+            setScreen = { restoredScreen = it },
+            grabMouse = { grabbedMouse++ },
+            superClose = { calledSuper++ },
+            isClientParent = { true },
+        )
+        assertEquals(0, closedVirtual)
+        assertSame(modMenuScreen, restoredScreen)
+        assertEquals(0, grabbedMouse)
+        assertEquals(0, calledSuper)
+
+        // Null parent (in-game ClickGUI): closes virtual screen, grabs mouse, and calls super.onClose()
+        restoredScreen = modMenuScreen
+        CustomSharedMinecraftScreen.handleClose<Any>(
+            parentScreen = null,
+            closeVirtualScreen = { closedVirtual++ },
+            setScreen = { restoredScreen = it },
+            grabMouse = { grabbedMouse++ },
+            superClose = { calledSuper++ },
+        )
+        assertEquals(1, closedVirtual)
+        assertSame(modMenuScreen, restoredScreen)
+        assertEquals(1, grabbedMouse)
+        assertEquals(1, calledSuper)
     }
 }

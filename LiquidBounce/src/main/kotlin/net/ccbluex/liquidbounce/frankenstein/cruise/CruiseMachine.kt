@@ -64,6 +64,7 @@ internal data class CruiseInputs(
     val legPending: Boolean,
     val disengage: Boolean,
     val phaseMs: Long,
+    val newTaskStarted: Boolean = false,
 )
 
 /** The cruise phase machine. Pure: it decides, the controller acts. */
@@ -76,7 +77,7 @@ internal object CruiseMachine {
         !i.enabled || i.blockedBy != null -> CruisePhase.OFF
         i.disengage && phase != CruisePhase.OFF -> if (i.elytraActive) CruisePhase.LANDING else CruisePhase.STOPPED
         phase == CruisePhase.LANDING -> landing(i)
-        phase == CruisePhase.STOPPED && i.driving && i.phaseMs <= HOLD_MS -> CruisePhase.STOPPED
+        phase == CruisePhase.STOPPED && i.driving && i.phaseMs <= HOLD_MS && !i.newTaskStarted -> CruisePhase.STOPPED
         else -> following(phase, i)
     }
 
@@ -87,12 +88,21 @@ internal object CruiseMachine {
     /**
      * Whether cruise takes the trip on this tick: the user still has it, and [next] will take it when it runs.
      * That is a task while cruise is off, and a stopped task that has outlived the cap ([phaseMs] is the
-     * value [next] gets). The eat pause is decided earlier in the tick than the phase, so without this a
-     * task that starts or is taken back in the middle of a bite is paused for a tick.
+     * value [next] gets) or been replaced by a brand-new task ([newTaskStarted]). The eat pause is decided
+     * earlier in the tick than the phase, so without this a task that starts or is taken back in the middle
+     * of a bite is paused for a tick.
      */
-    fun engagesThisTick(enabled: Boolean, blocked: Boolean, driving: Boolean, phase: CruisePhase, phaseMs: Long): Boolean =
-        enabled && !blocked && driving &&
-            (phase == CruisePhase.OFF || phase == CruisePhase.STOPPED && phaseMs > HOLD_MS)
+    fun engagesThisTick(
+        enabled: Boolean,
+        blocked: Boolean,
+        driving: Boolean,
+        phase: CruisePhase,
+        phaseMs: Long,
+        newTaskStarted: Boolean = false,
+    ): Boolean {
+        if (!enabled || blocked || !driving) return false
+        return phase == CruisePhase.OFF || (phase == CruisePhase.STOPPED && (phaseMs > HOLD_MS || newTaskStarted))
+    }
 
     /**
      * Whether a hand-back may write the cruise angles into the body: only when the user gets the controls.

@@ -38,6 +38,7 @@ import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention
 import net.ccbluex.liquidbounce.utils.kotlin.Priority
 import net.ccbluex.liquidbounce.utils.movement.DirectionalInput
 import net.minecraft.client.player.LocalPlayer
+import net.minecraft.core.BlockPos
 import net.minecraft.world.entity.vehicle.boat.AbstractBoat
 import kotlin.math.atan2
 import kotlin.math.floor
@@ -51,14 +52,59 @@ internal object BoatPilot : EventListener {
     private const val SPAN_ENGAGE_MAX_DIST = 5.0
     private const val RACECAR_SCAN_STEPS = 48
     private const val ACTION_COOLDOWN_TICKS = 3
+    private const val SPAN_RETRY_COOLDOWN_TICKS = 60
+
+    /**
+     * Suppresses [BoatConfig.racecarMode] after `.b stop` / Cruise disengage until racecar mode is
+     * toggled off and back on, the user exits and re-enters a boat, or a new navigation task starts.
+     */
+    internal class RacecarLatch {
+        @Volatile
+        var disengaged: Boolean = false
+            private set
+
+        private var wasInBoat = false
+
+        fun onStop(racecarSettingOn: Boolean, inBoat: Boolean) {
+            if (racecarSettingOn) {
+                disengaged = true
+                wasInBoat = inBoat
+            }
+        }
+
+        fun onNewTask() {
+            disengaged = false
+            wasInBoat = false
+        }
+
+        fun isRacecarAllowed(racecarSettingOn: Boolean, inBoat: Boolean): Boolean {
+            if (!racecarSettingOn) {
+                disengaged = false
+                wasInBoat = false
+                return false
+            }
+            if (disengaged) {
+                if (wasInBoat && !inBoat) {
+                    wasInBoat = false
+                } else if (!wasInBoat && inBoat) {
+                    disengaged = false
+                }
+            }
+            return !disengaged
+        }
+    }
 
     private val machine = BoatMachine()
+    private val racecarLatch = RacecarLatch()
     private var lastStep = BoatMachineStep(BoatPhase.IDLE)
     private var activeSpan: BoatSpan? = null
+    private var activeSpanGoal: BlockPos? = null
     private var walkTowardTarget: PathPoint? = null
     private var forceDismount = false
+    private var dismountSneakTicks = 0
     private var ticks = 0
     private var lastActionTick = -ACTION_COOLDOWN_TICKS
+    private var spanRetryCooldownUntilTick = 0
     private var prevBoatYaw: Float? = null
     private var lastTrackYaw: Float? = null
     private var pendingGoal: Pair<Int, Int>? = null
@@ -99,12 +145,23 @@ internal object BoatPilot : EventListener {
         // Touches the object so its EventListener handlers and bridge provider are registered
     }
 
+    fun clearRacecarDisengage() {
+        racecarLatch.onNewTask()
+    }
+
     fun stop() {
+        val racecarOn = runCatching { ModuleBaritone.BoatPilotSettings.racecarMode }.getOrDefault(false)
+        val inBoat = runCatching { mc.player?.vehicle is AbstractBoat }.getOrDefault(false)
+        racecarLatch.onStop(racecarOn, inBoat)
+        runCatching { (mc.player?.vehicle as? AbstractBoat)?.setInput(false, false, false, false) }
         machine.reset()
         lastStep = BoatMachineStep(BoatPhase.IDLE)
         activeSpan = null
+        activeSpanGoal = null
         walkTowardTarget = null
         forceDismount = false
+        dismountSneakTicks = 0
+        spanRetryCooldownUntilTick = 0
         currentDriveInput = null
         desiredYaw = null
         desiredPitch = null
@@ -188,6 +245,14 @@ internal object BoatPilot : EventListener {
         if (isGamePaused) return
         val step = machine.step(inputs)
         lastStep = step
+        if (inputs.paused) {
+            walkTowardTarget = null
+            forceDismount = false
+            currentDriveInput = null
+            desiredYaw = null
+            desiredPitch = null
+            return
+        }
         walkTowardTarget = step.walkTarget
         forceDismount = step.dismount
         val aimPt = step.walkTarget ?: step.placeTarget ?: inputs.targetBoatPos
@@ -205,6 +270,9 @@ internal object BoatPilot : EventListener {
         }
     }
 
+    internal fun shouldInvalidateSpan(hasActiveSpan: Boolean, spanGoal: BlockPos?, currentGoal: BlockPos?): Boolean =
+        hasActiveSpan && spanGoal != currentGoal
+
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent>(
         priority = (EventPriorityConvention.FIRST_PRIORITY + 20).toShort(),
@@ -216,11 +284,14 @@ internal object BoatPilot : EventListener {
         if (player.isDeadOrDying || !ModuleBaritone.running) {
             return@handler stop()
         }
-        val config = ModuleBaritone.BoatPilotSettings.toConfig()
-        if (!config.enabled) {
+        val rawConfig = ModuleBaritone.BoatPilotSettings.toConfig()
+        if (!rawConfig.enabled || BaritoneService.isWalkOnlyActive) {
             if (active) stop()
+            BoatBaritoneBridge.setCostContext(null)
             return@handler
         }
+        val racecarAllowed = racecarLatch.isRacecarAllowed(rawConfig.racecarMode, player.vehicle is AbstractBoat)
+        val config = if (racecarAllowed) rawConfig else rawConfig.copy(racecarMode = false)
 
         val refY = floor(((player.vehicle as? AbstractBoat)?.y ?: player.y) + 0.55).toInt()
         val worldView = BoatWorldView(level, refY)
@@ -233,16 +304,21 @@ internal object BoatPilot : EventListener {
         lastStep = step
         if (prevPhase != BoatPhase.IDLE && step.phase == BoatPhase.IDLE) {
             activeSpan = null
+            activeSpanGoal = null
+            if (step.timedOut) {
+                spanRetryCooldownUntilTick = ticks + SPAN_RETRY_COOLDOWN_TICKS
+            }
         }
         executeStep(player, worldView, config, step)
     }
 
     fun prepareSearch(goalX: Int, goalZ: Int) {
+        racecarLatch.onNewTask()
         val player = mc.player ?: return
         val level = mc.level ?: return
         if (!ModuleBaritone.running) return
         val config = ModuleBaritone.BoatPilotSettings.toConfig()
-        if (!config.enabled) {
+        if (!config.enabled || BaritoneService.isWalkOnlyActive) {
             pendingGoal = null
             BoatBaritoneBridge.setCostContext(null)
             return
@@ -291,16 +367,25 @@ internal object BoatPilot : EventListener {
 
     private fun updateActiveSpan(player: LocalPlayer, worldView: BoatWorldView, config: BoatConfig) {
         if (config.racecarMode) return
+        val currentGoal = BaritoneService.status.goal
+        if (shouldInvalidateSpan(activeSpan != null, activeSpanGoal, currentGoal)) {
+            activeSpan = null
+            activeSpanGoal = null
+        }
         val upcoming = BaritoneService.upcomingPath(UPCOMING_PATH_SCAN_LIMIT)
         if (upcoming.isEmpty()) {
-            if (machine.phase == BoatPhase.IDLE) activeSpan = null
+            if (machine.phase == BoatPhase.IDLE) {
+                activeSpan = null
+                activeSpanGoal = null
+            }
             return
         }
         if (machine.phase != BoatPhase.IDLE && activeSpan != null) {
             return
         }
+        if (ticks < spanRetryCooldownUntilTick) return
         val points = upcoming.map { PathPoint(it.x, it.y, it.z) }
-        val goalPt = BaritoneService.status.goal?.let { PathPoint(it.x, it.y, it.z) } ?: points.last()
+        val goalPt = currentGoal?.let { PathPoint(it.x, it.y, it.z) } ?: points.last()
         val first = BoatSpanScanner.findNextSpan(points, 0, goalPt, config, worldView)
         if (first != null) {
             val startPt = first.waypoints.first()
@@ -309,6 +394,7 @@ internal object BoatPilot : EventListener {
             val canEngageHere = BoatSpanScanner.canEngageSpanAtPlayer(player.y, playerSurf, startPt.y)
             if (canEngageHere && (first.startIndex <= SPAN_ENGAGE_MAX_INDEX || dist <= SPAN_ENGAGE_MAX_DIST)) {
                 activeSpan = first
+                activeSpanGoal = currentGoal
             }
         }
     }
@@ -348,8 +434,19 @@ internal object BoatPilot : EventListener {
         config: BoatConfig,
         step: BoatMachineStep
     ) {
+        if (BaritonePauseArbiter.isPaused) {
+            walkTowardTarget = null
+            forceDismount = false
+            dismountSneakTicks = 0
+            currentDriveInput = null
+            desiredYaw = null
+            desiredPitch = null
+            (player.vehicle as? AbstractBoat)?.setInput(false, false, false, false)
+            return
+        }
         walkTowardTarget = step.walkTarget
         forceDismount = step.dismount
+        if (!forceDismount) dismountSneakTicks = 0
         desiredYaw = null
         desiredPitch = null
         if (step.phase != BoatPhase.RIDE) {
@@ -467,7 +564,14 @@ internal object BoatPilot : EventListener {
             return upcoming.map { PathPoint(it.x, it.y, it.z) }
         }
         val scanYaw = lastTrackYaw ?: yaw
-        return TrackScanner.scanCorridor(boat.x, boat.z, scanYaw, worldView, RACECAR_SCAN_STEPS).also { pts ->
+        return TrackScanner.scanCorridor(
+            x = boat.x,
+            z = boat.z,
+            headingYaw = scanYaw,
+            world = worldView,
+            maxRange = RACECAR_SCAN_STEPS,
+            floorY = floor(boat.y).toInt(),
+        ).also { pts ->
             if (pts.size >= 2) {
                 val dx = (pts[1].x + 0.5) - boat.x
                 val dz = (pts[1].z + 0.5) - boat.z
@@ -498,6 +602,7 @@ internal object BoatPilot : EventListener {
 
     @Suppress("unused")
     private val rotationHandler = handler<RotationUpdateEvent> {
+        if (BaritonePauseArbiter.isPaused) return@handler
         val yaw = desiredYaw ?: return@handler
         val pitch = desiredPitch ?: 0f
         RotationManager.setRotationTarget(
@@ -514,14 +619,23 @@ internal object BoatPilot : EventListener {
 
     @Suppress("unused")
     private val movementInputHandler = handler<MovementInputEvent> { event ->
+        if (BaritonePauseArbiter.isPaused) {
+            (mc.player?.vehicle as? AbstractBoat)?.setInput(false, false, false, false)
+            return@handler
+        }
         if (forceDismount) {
             event.directionalInput = DirectionalInput.NONE
             event.sneak = true
             event.jump = false
             (mc.player?.vehicle as? AbstractBoat)?.setInput(false, false, false, false)
-            mc.player?.stopRiding()
+            dismountSneakTicks++
+            // Send sneak = true for 1 full tick so the server receives the dismount input before local stopRiding()
+            if (dismountSneakTicks >= 2) {
+                mc.player?.stopRiding()
+            }
             return@handler
         }
+        dismountSneakTicks = 0
         val drive = currentDriveInput
         if (phase == BoatPhase.RIDE && drive != null) {
             event.directionalInput = DirectionalInput(

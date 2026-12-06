@@ -6,7 +6,7 @@
 
 # MeteorBounce
 
-**A unified Fabric client for Minecraft 26.2 merging LiquidBounce, Meteor Client, Wurst7-CevAPI, ThunderHack-Recode, Baritone, and a native Tungsten physics pathfinding engine — with a Cosmic Console Glass UI, real-time generative dark-cosmic menu music, C++20 SIMD / Metal acceleration, and Ed25519-signed auto-updates.**
+**A unified Fabric client for Minecraft 26.2 merging LiquidBounce, Meteor Client, Wurst7-CevAPI, ThunderHack-Recode, Anubis 0.9.9, Baritone, and a native Tungsten physics pathfinding engine — with a Cosmic Console Glass UI, real-time generative dark-cosmic menu music, C++20 SIMD / Metal acceleration, and Ed25519-signed auto-updates.**
 
 <p>
   <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><img src="https://img.shields.io/github/v/release/justadudeinbulgaria/MeteorBounce?style=for-the-badge&color=a855f7&label=Release" alt="Latest Release" /></a>
@@ -18,11 +18,12 @@
 </p>
 
 <p>
-  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.40.1</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.41.0</strong></a> &nbsp;·&nbsp;
   <a href="#visual-showcase"><strong>Showcase</strong></a> &nbsp;·&nbsp;
   <a href="#quick-install"><strong>Quick Install</strong></a> &nbsp;·&nbsp;
   <a href="#genuine-release-verification-ed25519"><strong>Verify Signature</strong></a> &nbsp;·&nbsp;
   <a href="#building-from-source"><strong>Build</strong></a> &nbsp;·&nbsp;
+  <a href="#ai-agent--mcp-operability"><strong>AI Agent &amp; MCP</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki"><strong>Wiki &amp; Docs</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/justadudeinbulgaria/MeteorBounce/issues"><strong>Issues</strong></a>
 </p>
@@ -43,7 +44,7 @@
     </td>
     <td align="center" width="50%">
       <img src="docs/media/screenshot-clickgui.png" alt="MeteorBounce Unified Multi-Engine ClickGUI" />
-      <br /><sub><strong>Unified Multi-Engine ClickGUI</strong> — 715+ modules across LiquidBounce, Meteor, Wurst, CEV, and Thunder with instant filters, search, Interconnect Hub, and HUD Editor</sub>
+      <br /><sub><strong>Unified Multi-Engine ClickGUI</strong> — 730+ modules across LiquidBounce, Meteor, Wurst, CEV, Thunder, and Anubis with instant filters, search, Interconnect Hub, and HUD Editor</sub>
     </td>
   </tr>
 </table>
@@ -63,13 +64,14 @@
 
 | Pillar | What It Brings |
 | :--- | :--- |
-| **Multi-Engine Core** | **LiquidBounce** base + headless sandboxed **Meteor Client** (137 modules) & **Wurst7-CevAPI** (319 hacks bridged across all 33 Wurst event types) + **ThunderHack-Recode** combat ports + bundled **Baritone** — all inside one ClickGUI with persistent settings. |
+| **Multi-Engine Core** | **LiquidBounce** base + headless sandboxed **Meteor Client** (137 modules) & **Wurst7-CevAPI** (319 hacks bridged across all 33 Wurst event types) + **ThunderHack-Recode** combat ports + **Anubis 0.9.9** (19 ported visuals, PvP utilities, AntiVanish & chunk finders) + bundled **Baritone** — all inside one ClickGUI with persistent settings. |
 | **Cosmic Console Glass UI** | Obsidian-violet translucent HUD cards with live OpenGL HUD blur, full bundled Inter font scale (`300–800`), 42 redrawn geometric cosmic SVGs, animated boot loader & GLSL shader background, and non-overlapping default HUD anchors. |
 | **Generative Dark-Cosmic Audio** | Synthesized live on the JVM (`CosmicAmbientSynth`, ~0.5% CPU): 3 Cosmic Realms, 12 consonant open voicings, dissonance-free 4-voice voice leading, harmony-synchronized releases, and `380 Hz` submenu low-pass ducking — zero copyrighted audio files. |
 | **Ed25519-Signed Auto-Updater** | Checks official releases over an isolated non-caching HTTPS client with per-hop GitHub host validation, verifies Ed25519 manifest signatures against a pinned key before parsing, enforces MC `26.2` compatibility & JAR SHA-256 integrity, and installs safely into `mods/`. |
 | **Interconnect & Smart Layer** | **97 Interconnect families** (exclusive or multi-deploy with safe option sync), `SmartVisuals`, `SmartUtility`, `SmartProfiles`, and live cross-engine conflict detection for aim, movement, hotbar, timer, and keybinds. |
 | **Tungsten, Baritone & Autopilot** | **Unified Tungsten Physics Engine** (ported from **UnionClef / Tungsten** into native C++20 SIMD + Apple Metal `20 Hz` MPPI & macro A*, on by default) driving Baritone `.b` / `#` movement, Rules & Safe mode, area hazard evaluation, custom GPL-3.0 **Nether Elytra Pilot**, **Boat Pilot**, **Cruise Mode**, and native chunk caching. |
-| **Native C++20 SIMD & Metal** | Cross-compiled libraries bundled for **macOS (arm64 + x86_64 + Metal)**, **Linux (x86_64 & arm64)**, and **Windows (x86_64)** via Java 25 FFM (248/248 native tests passing), with automatic Kotlin fallbacks everywhere else. |
+| **Companion Mod Downloader** | Ed25519-verified curated catalog (23 performance/QoL Fabric mods) + live Modrinth search in the Cosmic Console UI and `.mb mods`, with SHA-512 verification, JAR collision guards, Windows locked-JAR staging, and Mod Menu / ViaFabricPlus / Dynamic FPS integration. |
+| **Native C++20 SIMD & Metal** | Cross-compiled libraries bundled for **macOS (arm64 + x86_64 + Metal)**, **Linux (x86_64 & arm64)**, and **Windows (x86_64)** via Java 25 FFM (267/267 native tests passing), with automatic Kotlin fallbacks everywhere else. |
 
 ---
 
@@ -82,7 +84,7 @@
 
 ### Steps
 1. Create a **Minecraft 26.2** Fabric profile configured to run on **Java 25**.
-2. Download `meteorbounce-0.40.1.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
+2. Download `meteorbounce-0.41.0.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
 3. Drop the JAR into your `mods` folder and launch:
 
 | Platform | Default `mods` Folder |
@@ -109,7 +111,7 @@ java tools/ReleaseSigner.java verify \
   --pubkey "MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=" \
   --manifest release-manifest.json \
   --sig release-manifest.json.sig \
-  --jar meteorbounce-0.40.1.jar
+  --jar meteorbounce-0.41.0.jar
 ```
 
 On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Windows (when the active JAR is file-locked), it stages the verified JAR safely inside `mods/meteorbounce-updates/` to prevent duplicate-mod-ID crashes. Pass `-Dmeteorbounce.disableUpdater=true` to disable update checks completely. See [Signed Auto-Updater & Verification](https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Signed-Auto-Updater-and-Verification) for full security details.
@@ -124,8 +126,20 @@ On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Wind
 | <kbd>Tab</kbd> *(in ClickGUI)* | Switch between ClickGUI, Interconnect Hub, Smart, HUD Editor, and Settings |
 | <kbd>G</kbd> | Open interactive MeteorBounce Guide & Quick Presets |
 | `.help` / `.mb` | List commands / show multi-engine & native acceleration status |
-| `.mb smart` / `.mb perf` | Inspect Smart Layer context / profile bridge tick timings |
+| `.mb smart` / `.mb perf` / `.mb mcp` | Inspect Smart Layer context / bridge timings / live AI Agent MCP permissions |
 | `.b goto` / `.b mine` / `.b tungsten` / `.b elytra` / `.b gui` | Drive built-in Baritone & Tungsten physics pathfinder, Rules & Safe mode, and Nether Elytra Pilot |
+
+---
+
+## AI Agent & MCP Operability
+
+MeteorBounce includes a **flag-gated, visually transparent Model Context Protocol (MCP) server** (`POST /mcp` on `127.0.0.1`) and a **zero-config Python 3 stdio bridge** (`~/.frankenstein/meteorbounce_mcp_bridge.py` / [`scripts/meteorbounce_mcp_bridge.py`](scripts/meteorbounce_mcp_bridge.py)) for **Claude Desktop**, **Claude Code**, **Cursor**, **Antigravity**, **Windsurf**, and **Codex**:
+
+- **Default-OFF Security:** Normal launches reject `/mcp` with `403 Forbidden` and write no discovery beacons. Enable explicitly with `-Dmeteorbounce.mcp=observe|survival|assisted|full` (JVM arg), `./launch_test.sh --mcp survival`, or `./launch_agentic.sh` (Full Agentic mode).
+- **Scoped Tiers & Live Kill Switch:** **4 tiers** (`OBSERVE`, `SURVIVAL`, `ASSISTED`, `FULL`) and **7 toggleable scopes**, protected 10-module denylist + always-on credential redaction, persistent Title/HUD status pills (with native fallback), **Global Settings → AI Agent / MCP Bridge** (including a session-only red **`Enable All (No Denylist) — This Session`** override), and `.mb mcp` controls.
+- **38 MCP Tools:** World/block/entity/inventory/chat perception, multimodal `takeScreenshot(includeImage=true)`, 2×2 & 3×3 `craftItem`, multi-tick Survival `mineBlock` & `placeBlock`, batched `buildBlueprint`, `gotoXYZ`, `smartGoto`, `executeBaritone`, `setSmartAutomation`, and all 6 module engines (`lb`, `meteor`, `wurst`, `cev`, `thunder`, `anubis`).
+
+Read the full plug-in configs, safety model, tool reference, and Survival building loop in [`docs/AGENT_MCP_GUIDE.md`](docs/AGENT_MCP_GUIDE.md) and the wiki page [`wiki/AI-Agent-MCP.md`](wiki/AI-Agent-MCP.md).
 
 ---
 
@@ -140,7 +154,7 @@ cd LiquidBounce
 ls -lh build/libs/meteorbounce-*.jar
 ```
 
-Or run the complete release pipeline (native build + 248 native tests, Svelte tests + typecheck + build, clean Gradle build, checksums, and GPL-3.0 corresponding source archive):
+Or run the complete release pipeline (native build + 267 native tests, Svelte tests + typecheck + build, clean Gradle build, checksums, and GPL-3.0 corresponding source archive):
 
 ```sh
 # Community source build (no private signing key required)
@@ -181,6 +195,7 @@ MeteorBounce is built on the work of these open-source projects and their contri
 | [**Meteor Client**](https://github.com/MeteorDevelopment/meteor-client) | Meteor Development | GPL-3.0 | 137 sandboxed modules & utilities bridged via `EventTransmuter` |
 | [**Wurst**](https://github.com/Wurst-Imperium/Wurst7) & [**Wurst7-CevAPI**](https://github.com/cev-api/Wurst7-CevAPI) | Wurst-Imperium, cev | GPL-3.0 | 319 sandboxed hacks, world map, opponent inspector, UI-Utils |
 | [**ThunderHack-Recode**](https://github.com/Pan4ur/ThunderHack-Recode) | Pan4ur & contributors | GPL-3.0 | AutoAnchor, ThunderCrystal, PistonAura, Blocker, HoleSnap, BowPop, FastLatency |
+| [**Anubis 0.9.9**](https://github.com/4ldenz/Anubis-client) *(archived; `Anubis-0.9.9-source.zip`)* | 4ldenz | GPL-3.0-only | 19 native ports: TargetEsp, FloatingRelics, RelicParticles, WeaponInspect, ShieldBreaker, CrystalOptimizer, HoverTotem, AutoInvTotem, KeyThrow, FriendGuard, MaceSwap, SpearSwap, AntiVanish, PlayerDetection, SpawnerNametags, NetheriteFinder, PrimeChunkFinder, CoordSnapper, AntiTrap |
 | [**Tungsten**](https://github.com/KaptainWutax/Tungsten) ([1.21 fork](https://github.com/Hackerokuz/Tungsten)) | KaptainWutax, Hackerokuz & contributors | CC0-1.0 | Physics-accurate tick simulation & pathfinder foundation powering the active Baritone movement layer |
 | [**UnionClef**](https://github.com/3ndetz/unionclef) ([AltoClef](https://github.com/gaucho-matrero/altoclef)) | 3ndetz & AltoClef contributors | GPL-3.0 / MIT | Ported Tungsten 1.21.11 physics, hazard, break/place & fast-planner rules (`native/src/tungsten`) and adapted MCP server design (`McpInteropServer`) |
 | [**Baritone**](https://github.com/cabaletta/baritone) ([Meteor fork](https://github.com/MeteorDevelopment/baritone)) | leijurv, Brady & contributors | LGPL-3.0 | Bundled `.b` / `#` commands, task discovery (`mine`/`build`/`farm`/`explore`), waypoints, `IBaritone` API & fallback pathing (`nether-pathfinder` replaced by GPL-3.0 implementation) |

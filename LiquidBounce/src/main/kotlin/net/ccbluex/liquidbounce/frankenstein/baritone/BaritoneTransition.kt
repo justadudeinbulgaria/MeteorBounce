@@ -44,6 +44,7 @@ fun transitions(old: BaritoneStatus, new: BaritoneStatus): List<BaritoneTransiti
 }
 
 private fun finishOf(old: BaritoneStatus, new: BaritoneStatus): BaritoneTransition {
+    if (new.explicitlyStopped) return BaritoneTransition.CANCELLED
     if (new.lastFailure != null) return BaritoneTransition.FAILED
 
     val nearGoal = old.distance?.let { it <= REACHED_DISTANCE } == true

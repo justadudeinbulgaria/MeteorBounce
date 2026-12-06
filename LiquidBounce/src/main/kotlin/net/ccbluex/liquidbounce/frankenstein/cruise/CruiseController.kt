@@ -65,6 +65,10 @@ internal object CruiseController : EventListener {
     @Volatile
     private var disengagePending = false
 
+    /** [BaritoneService.taskEpoch] observed when the user disengaged; a newer epoch breaks out of STOPPED immediately. */
+    @Volatile
+    private var stoppedAtTaskEpoch: Long = -1L
+
     /** The view left a holding phase and waits to be written into the body, or dropped. */
     @Volatile
     private var handBackPending = false
@@ -86,6 +90,11 @@ internal object CruiseController : EventListener {
     val viewHeld: Boolean
         get() = phase.holdsView || handBackPending
 
+    private val isNewTaskSinceStop: Boolean
+        get() = phase == CruisePhase.STOPPED &&
+            stoppedAtTaskEpoch >= 0L &&
+            BaritoneService.taskEpoch != stoppedAtTaskEpoch
+
     /**
      * True while eating must not pause the trip, from the tick on which cruise takes it.
      * False with Cruise off, so the eat pauses work as before.
@@ -93,12 +102,18 @@ internal object CruiseController : EventListener {
     val suppressesEatPause: Boolean
         get() = CruiseMachine.suppressesEatPause(CruiseDrive.enabled, phase) ||
             CruiseMachine.engagesThisTick(
-                CruiseDrive.enabled, CruiseDrive.blocker != null, CruiseDrive.driving, phase, phaseMs
+                enabled = CruiseDrive.enabled,
+                blocked = CruiseDrive.blocker != null,
+                driving = CruiseDrive.driving,
+                phase = phase,
+                phaseMs = phaseMs,
+                newTaskStarted = isNewTaskSinceStop,
             )
 
     /** Ends the trip as `.b stop` does. [source] names what asked: the key, the button or a movement key. */
     fun requestDisengage(source: String) {
         if (phase == CruisePhase.OFF || phase == CruisePhase.STOPPED) return
+        stoppedAtTaskEpoch = BaritoneService.taskEpoch
         BaritoneService.queue.stop()
         BaritoneService.stop(BaritoneService.OWNER_USER)
         disengagePending = true
@@ -112,7 +127,7 @@ internal object CruiseController : EventListener {
     private val tickHandler = handler<GameTickEvent> {
         val player = mc.player ?: return@handler
         val now = System.currentTimeMillis()
-        val inputs = CruiseDrive.read(disengagePending, phaseMs)
+        val inputs = CruiseDrive.read(disengagePending, phaseMs, isNewTaskSinceStop)
         disengagePending = false
         blockedBy = inputs.blockedBy.takeIf { inputs.enabled }
 
@@ -171,6 +186,7 @@ internal object CruiseController : EventListener {
         phase = CruisePhase.OFF
         handBackPending = false
         disengagePending = false
+        stoppedAtTaskEpoch = -1L
         blockedBy = null
         chaseHeading.reset()
     }
@@ -185,7 +201,7 @@ internal object CruiseController : EventListener {
         if (event.origin != TransferOrigin.OUTGOING || !phase.holdsView) return@handler
         when (val packet = event.packet) {
             is ServerboundUseItemOnPacket ->
-                if (mc.player?.mainHandItem?.item is BlockItem) CruiseCounters.blocksPlaced.incrementAndGet()
+                if (mc.player?.getItemInHand(packet.hand)?.item is BlockItem) CruiseCounters.blocksPlaced.incrementAndGet()
 
             is ServerboundPlayerActionPacket ->
                 if (packet.action == ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK) {
@@ -222,7 +238,16 @@ internal object CruiseController : EventListener {
         val held = phase.holdsView
         when {
             phase == CruisePhase.OFF -> newTrip = !tripTracker.begin(BaritoneService.status.owner, now)
+            phase == CruisePhase.STOPPED && next == CruisePhase.ENGAGED -> {
+                tripTracker.end(now, final = true)
+                newTrip = !tripTracker.begin(BaritoneService.status.owner, now)
+            }
             next == CruisePhase.OFF -> tripTracker.end(now, final = CruiseMachine.endsTrip(phase))
+        }
+        if (next == CruisePhase.STOPPED && stoppedAtTaskEpoch < 0L) {
+            stoppedAtTaskEpoch = BaritoneService.taskEpoch
+        } else if (next != CruisePhase.STOPPED && next != CruisePhase.LANDING) {
+            stoppedAtTaskEpoch = -1L
         }
         phase = next
         phaseSince = now

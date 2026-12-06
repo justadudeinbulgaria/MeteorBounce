@@ -38,6 +38,7 @@ import net.ccbluex.liquidbounce.features.module.modules.misc.antibot.ModuleAntiB
 import net.ccbluex.liquidbounce.lang.LanguageManager
 import net.ccbluex.liquidbounce.lang.translation
 import net.ccbluex.liquidbounce.features.addon.AddonApi
+import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.clientLogger
 import net.ccbluex.liquidbounce.utils.text.asPlainText
 import net.ccbluex.liquidbounce.utils.client.inGame
@@ -83,6 +84,9 @@ open class ClientModule @JvmOverloads constructor(
 
     open val isThunder: Boolean
         get() = this is net.ccbluex.liquidbounce.frankenstein.thunder.ThunderModule
+
+    open val isAnubis: Boolean
+        get() = this is net.ccbluex.liquidbounce.frankenstein.anubis.AnubisModule
 
     /**
      * If a module is running or not is separated from the enabled state. A module can be paused even when
@@ -183,7 +187,7 @@ open class ClientModule @JvmOverloads constructor(
                 value.doNotIncludeAlways()
             }
         }.notAnOption().onChanged { newState ->
-            if (newState) {
+            if (newState && NullableBypass.mc() != null) {
                 eventListenerScope.launch { enabledEffect() }
             }
         }

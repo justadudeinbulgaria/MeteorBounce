@@ -28,7 +28,6 @@ import net.ccbluex.liquidbounce.frankenstein.elytra.PilotWorld
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartContext
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartActions
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartFeature
-import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenNative
 import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.minecraft.client.player.LocalPlayer
@@ -153,6 +152,8 @@ internal fun finalWalkHandoffRecent(handoffAtMs: Long, nowMs: Long): Boolean =
  */
 internal object SmartTravelCoordinator : EventListener {
 
+    internal const val OWNER = "smart"
+
     private const val TAKEOFF_HEADROOM_MIN = 4
     private const val TAKEOFF_SEARCH_RADIUS = 32
     private const val EXACT_CENTER_TOLERANCE = 0.6
@@ -195,6 +196,10 @@ internal object SmartTravelCoordinator : EventListener {
         finalWalkHandoffAtMs = 0L
     }
 
+    internal fun setPendingForTest(goal: BaritoneGoal, owner: String = BaritoneService.OWNER_USER) {
+        pending = PendingFinalWalk(goal, owner)
+    }
+
     /** [report]: the gated goto upgrade asked, so a launch goes to the action feed; a typed `.b smart` does not */
     fun travel(goal: BaritoneGoal, owner: String = BaritoneService.OWNER_USER, report: Boolean = false): Boolean {
         pending = null
@@ -216,7 +221,7 @@ internal object SmartTravelCoordinator : EventListener {
         val ctx = TravelContext(
             horizontalDistance = horizDist,
             elytraMinDistance = settings.elytraMinDistance,
-            elytraNativeAvailable = ElytraNative.available || TungstenNative.isAvailable,
+            elytraNativeAvailable = ElytraNative.available,
             baritoneModuleEnabled = ModuleBaritone.enabled,
             wornElytraPercent = PilotItems.wornPercent(player),
             bestSpareElytraPercent = bestSparePercent(player),
@@ -318,7 +323,7 @@ internal object SmartTravelCoordinator : EventListener {
         val gameMode = mc.gameMode ?: return 0
         val inventory = player.inventory
         val srcIndex = (HOTBAR_SLOTS until MAIN_INV_SLOTS)
-            .filter { inventory.getItem(it).`is`(Items.FIREWORK_ROCKET) }
+            .filter { PilotItems.isSafeBoostFirework(inventory.getItem(it)) }
             .maxByOrNull { inventory.getItem(it).count } ?: return 0
         val staged = inventory.getItem(srcIndex).count
         val dstHotbar = (0 until HOTBAR_SLOTS).firstOrNull { inventory.getItem(it).isEmpty }

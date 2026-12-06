@@ -172,6 +172,7 @@ private val POSSIBLE_URL_TARGETS: Map<String, URI> = Properties().apply {
 internal fun Route.clientRoutes() {
     getClientInfo()
     updateRoutes()
+    companionModRoutes()
     postExit()
     putHudEditorState()
     getWindowInfo()

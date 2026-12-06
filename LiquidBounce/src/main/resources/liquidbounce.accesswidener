@@ -221,3 +221,8 @@ accessible field net/minecraft/client/renderer/ItemInHandRenderer mainHandHeight
 accessible field net/minecraft/client/renderer/ItemInHandRenderer oMainHandHeight F
 accessible field net/minecraft/client/gui/screens/inventory/AbstractSignEditScreen messages [Ljava/lang/String;
 accessible method net/minecraft/client/gui/screens/inventory/AbstractSignEditScreen onDone ()V
+
+# Anubis ports (MC 26.2)
+accessible field net/minecraft/client/gui/screens/inventory/AbstractContainerScreen hoveredSlot Lnet/minecraft/world/inventory/Slot;
+accessible field net/minecraft/world/level/BaseSpawner nextSpawnData Lnet/minecraft/world/level/SpawnData;
+accessible field net/minecraft/world/level/BaseSpawner requiredPlayerRange I

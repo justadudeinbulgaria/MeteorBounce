@@ -311,4 +311,92 @@ class BoatMachineTest {
         assertEquals(BoatPhase.PLACE, placeStep.phase)
         assertFalse(placeStep.yieldToBaritoneWalk)
     }
+
+    @Test
+    fun `boats more than 2_5 blocks vertically away are ignored for stealing and mounting`() {
+        val machine = BoatMachine()
+        // Horizontally right next to player (x = 1.0), but 4 blocks above (y = 67.0 vs posY = 63.0)
+        val highBoat = BoatCandidate(id = 301, x = 1.0, y = 67.0, z = 0.0, occupied = false)
+        val lowBoat = BoatCandidate(id = 302, x = 1.0, y = 59.0, z = 0.0, occupied = false)
+
+        val step = machine.step(
+            baseInputs(
+                posX = 0.0,
+                nearbyBoats = listOf(highBoat, lowBoat),
+                hasBoatInInventory = false,
+            ),
+        )
+        assertEquals(BoatPhase.IDLE, step.phase)
+        assertNull(step.targetBoatId)
+
+        // A boat within 2.5 blocks vertically IS accepted
+        val reachableBoat = BoatCandidate(id = 303, x = 1.0, y = 65.0, z = 0.0, occupied = false)
+        val mountStep = machine.step(
+            baseInputs(
+                posX = 0.0,
+                nearbyBoats = listOf(highBoat, reachableBoat),
+                hasBoatInInventory = false,
+            ),
+        )
+        assertEquals(BoatPhase.MOUNT, mountStep.phase)
+        assertEquals(303, mountStep.targetBoatId)
+    }
+
+    @Test
+    fun `obstructed PLACE MOUNT and BREAK phases time out cleanly to IDLE yielding to Baritone walk`() {
+        // 1. PLACE timeout (40 ticks)
+        val placeMachine = BoatMachine()
+        val placeInputs = baseInputs(posX = 0.0, nearbyBoats = emptyList(), hasBoatInInventory = true)
+        assertEquals(BoatPhase.PLACE, placeMachine.step(placeInputs).phase)
+        var lastPlace = BoatMachineStep(BoatPhase.PLACE)
+        repeat(BoatMachine.PLACE_TIMEOUT_TICKS) {
+            lastPlace = placeMachine.step(placeInputs)
+        }
+        assertEquals(BoatPhase.IDLE, lastPlace.phase)
+        assertTrue(lastPlace.yieldToBaritoneWalk)
+        assertTrue(lastPlace.timedOut)
+
+        // 2. MOUNT timeout (40 ticks)
+        val mountMachine = BoatMachine()
+        val stubbornBoat = BoatCandidate(id = 50, x = 1.0, y = 63.0, z = 0.0, occupied = false)
+        val mountInputs = baseInputs(posX = 0.0, nearbyBoats = listOf(stubbornBoat), hasBoatInInventory = false)
+        assertEquals(BoatPhase.MOUNT, mountMachine.step(mountInputs).phase)
+        var lastMount = BoatMachineStep(BoatPhase.MOUNT)
+        repeat(BoatMachine.MOUNT_TIMEOUT_TICKS) {
+            lastMount = mountMachine.step(mountInputs)
+        }
+        assertEquals(BoatPhase.IDLE, lastMount.phase)
+        assertTrue(lastMount.yieldToBaritoneWalk)
+        assertTrue(lastMount.timedOut)
+
+        // 3. BREAK timeout (60 ticks)
+        val breakMachine = BoatMachine()
+        breakMachine.step(baseInputs(posX = 1.0, nearbyBoats = listOf(stubbornBoat)))
+        breakMachine.step(baseInputs(posX = 1.0, inBoat = true, currentBoatId = 50, targetBoatAlive = true))
+        breakMachine.step(
+            baseInputs(
+                posX = 159.5,
+                inBoat = true,
+                currentBoatId = 50,
+                targetBoatAlive = true,
+                targetBoatPos = PathPoint(159, 63, 0),
+            ),
+        )
+        val breakInputs = baseInputs(
+            posX = 159.5,
+            inBoat = false,
+            hasBoatInInventory = false,
+            targetBoatAlive = true,
+            targetBoatPos = PathPoint(159, 63, 0),
+        )
+        // First step after dismount transitions into BREAK (increments phaseTicks to 1)
+        var lastBreak = breakMachine.step(breakInputs)
+        assertEquals(BoatPhase.BREAK, lastBreak.phase)
+        repeat(BoatMachine.BREAK_TIMEOUT_TICKS - 1) {
+            lastBreak = breakMachine.step(breakInputs)
+        }
+        assertEquals(BoatPhase.IDLE, lastBreak.phase)
+        assertTrue(lastBreak.yieldToBaritoneWalk)
+        assertTrue(lastBreak.timedOut)
+    }
 }

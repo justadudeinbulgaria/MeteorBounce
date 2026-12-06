@@ -14,6 +14,7 @@
     const TITLES: Record<string, string> = {
         cev: "Wurst7-CevAPI hack by cev",
         thunder: "ThunderHack-Recode port by Pan4ur",
+        anubis: "Anubis 0.9.9 port by 4ldenz",
     };
 
     let base = $derived(engine ? baseEngine(engine) : undefined);
@@ -22,8 +23,8 @@
 {#if base && base !== panelEngine}
     <span class="engine-badge {base}">{LABELS[base]}</span>
 {/if}
-{#if engine === "cev" || engine === "thunder"}
-    <span class="engine-badge {engine}" title={TITLES[engine]}>{engine === "cev" ? "CEV" : "Thunder"}</span>
+{#if engine === "cev" || engine === "thunder" || engine === "anubis"}
+    <span class="engine-badge {engine}" title={TITLES[engine]}>{engine === "cev" ? "CEV" : engine === "thunder" ? "Thunder" : "ANUBIS"}</span>
 {/if}
 
 <style lang="scss">
@@ -55,6 +56,10 @@
 
     &.thunder {
       --badge-color: var(--engine-thunder-color);
+    }
+
+    &.anubis {
+      --badge-color: var(--engine-anubis-color);
     }
   }
 </style>

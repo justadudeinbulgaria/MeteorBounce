@@ -200,4 +200,18 @@ class TriggersTest {
         e.evaluate(listOf(t.copy(enabled = false)), low, 400, true)
         assertEquals(1, e.evaluate(listOf(t), low, 500, true).fired.size)
     }
+
+    @Test
+    fun `two Condition Times sharing a singleton inner condition count edges independently`() {
+        val t1 = trigger("fire-a", Condition.Times(Condition.OnFire, 2, 10_000), Action.Notify, cooldownMs = 0)
+        val t2 = trigger("fire-b", Condition.Times(Condition.OnFire, 2, 10_000), Action.Notify, cooldownMs = 0)
+        val e = TriggerEvaluator()
+        val burning = ctx(self(onFire = true))
+        val safe = ctx(self(onFire = false))
+
+        assertTrue(e.evaluate(listOf(t1, t2), burning, 0, true).fired.isEmpty())
+        assertTrue(e.evaluate(listOf(t1, t2), safe, 500, true).fired.isEmpty())
+        val second = e.evaluate(listOf(t1, t2), burning, 1_000, true).fired.map { it.trigger }
+        assertEquals(listOf("fire-a", "fire-b"), second)
+    }
 }

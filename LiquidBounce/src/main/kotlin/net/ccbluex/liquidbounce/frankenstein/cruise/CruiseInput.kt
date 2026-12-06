@@ -24,12 +24,14 @@ import net.ccbluex.liquidbounce.event.events.KeyboardKeyEvent
 import net.ccbluex.liquidbounce.event.events.MouseButtonEvent
 import net.ccbluex.liquidbounce.event.events.MouseRotationEvent
 import net.ccbluex.liquidbounce.event.events.MovementInputEvent
+import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone.CruiseSettings
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.input.InputBind
 import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention
 import net.ccbluex.liquidbounce.utils.movement.DirectionalInput
+import net.minecraft.client.Minecraft
 
 /** The movement key bound to [pressed], or null. An unbound key matches nothing. */
 internal fun cruiseKeyFor(bound: Map<CruiseKey, InputConstants.Key>, pressed: InputConstants.Key): CruiseKey? {
@@ -58,6 +60,9 @@ internal object CruiseInput : EventListener {
     private val detector = CruiseTapDetector()
     private var wasHolding = false
 
+    internal val suppressedKey: CruiseKey?
+        get() = detector.suppressed
+
     @Suppress("unused")
     private val mouseHandler = handler<MouseRotationEvent>(PRIORITY) { event ->
         if (CruiseController.viewHeld) {
@@ -67,7 +72,11 @@ internal object CruiseInput : EventListener {
 
     @Suppress("unused")
     private val movementHandler = handler<MovementInputEvent>(PRIORITY) { event ->
-        val holding = CruiseController.phase.holdsView
+        val screenOpen = (Minecraft.getInstance() as Minecraft?)?.gui?.screen() != null
+        applyMovement(event, holding = CruiseController.viewHeld, screenOpen = screenOpen)
+    }
+
+    internal fun applyMovement(event: MovementInputEvent, holding: Boolean, screenOpen: Boolean) {
         // A hold that ended in any way but a movement key forgets a half-done double tap
         if (wasHolding && !holding && detector.suppressed == null) {
             detector.reset()
@@ -78,9 +87,19 @@ internal object CruiseInput : EventListener {
             event.directionalInput = DirectionalInput.NONE
             event.jump = false
             event.sneak = false
-        } else {
-            detector.suppressed?.let { withhold(event, it) }
+            return
         }
+        if (screenOpen && detector.suppressed != null) {
+            detector.reset()
+            return
+        }
+        detector.suppressed?.let { withhold(event, it) }
+    }
+
+    @Suppress("unused")
+    private val worldChangeHandler = handler<WorldChangeEvent> {
+        detector.reset()
+        wasHolding = false
     }
 
     @Suppress("unused")
@@ -113,7 +132,14 @@ internal object CruiseInput : EventListener {
      * One event of a movement key; a repeat has neither flag. A press counts only while the view is
      * held and no screen is open, and not during a landing (the trip is already ending).
      */
-    fun onMovementKey(key: CruiseKey, pressed: Boolean, released: Boolean, screenOpen: Boolean) {
+    fun onMovementKey(
+        key: CruiseKey,
+        pressed: Boolean,
+        released: Boolean,
+        screenOpen: Boolean,
+        mode: MovementKeyDisengage = CruiseSettings.movementKeyDisengage,
+        doubleTapWindowMs: Int = CruiseSettings.doubleTapWindowMs,
+    ) {
         if (released) {
             detector.onRelease(key)
             return
@@ -121,9 +147,7 @@ internal object CruiseInput : EventListener {
         val phase = CruiseController.phase
         if (!pressed || screenOpen || !phase.holdsView || phase == CruisePhase.LANDING) return
 
-        val ends = detector.onKey(
-            key, true, System.currentTimeMillis(), CruiseSettings.movementKeyDisengage, CruiseSettings.doubleTapWindowMs
-        )
+        val ends = detector.onKey(key, true, System.currentTimeMillis(), mode, doubleTapWindowMs)
         if (ends) {
             CruiseController.requestDisengage("movement key")
         }

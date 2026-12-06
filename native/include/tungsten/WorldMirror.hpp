@@ -62,7 +62,7 @@ struct WorldViewPod {
         const uint32_t slabIdx = globalSlot >> 6;
         const uint32_t slot = globalSlot & 63u;
         if (slabIdx >= slabCount) return 0;
-        const int32_t voxel = ((wy & 15) << 8) | ((wz & 15) << 4) | (wx & 15);
+        const int32_t voxel = (((wy - minY) & 15) << 8) | ((wz & 15) << 4) | (wx & 15);
         return slabPointers[slabIdx][static_cast<size_t>(slot) * TUNGSTEN_SECTION_VOXELS + static_cast<size_t>(voxel)];
     }
 
@@ -133,6 +133,8 @@ private:
 
     uint32_t allocateSlotLocked();
     void freeSlotLocked(uint32_t handle);
+    void trimTrailingEmptySlabsLocked();
+    void compactHighSlabsLocked(uint32_t maxSlabs = 256u);
     uint16_t* slotPtrLocked(uint32_t handle) noexcept;
     const uint16_t* slotPtrLocked(uint32_t handle) const noexcept;
 
@@ -142,6 +144,7 @@ private:
 
     mutable std::shared_mutex mutex_;
     std::vector<uint16_t*> slabs_;
+    std::vector<uint32_t> slabLiveCounts_;
     std::vector<uint32_t> freeHandles_;
     uint32_t nextSlotInBackSlab_{0};
     std::unordered_map<int64_t, ChunkEntry> chunks_;

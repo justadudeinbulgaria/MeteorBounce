@@ -5,9 +5,12 @@
  */
 package net.ccbluex.liquidbounce.injection.mixins.minecraft.gui.custom;
 
+import net.ccbluex.liquidbounce.LiquidBounce;
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct;
 import net.ccbluex.liquidbounce.frankenstein.screens.FrankensteinGuideScreen;
 import net.ccbluex.liquidbounce.injection.mixins.minecraft.gui.MixinScreen;
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpNativeIndicator;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
@@ -72,5 +75,19 @@ public abstract class MixinTitleScreen extends MixinScreen {
         .build();
 
         addRenderableWidget(frankensteinGuideButton);
+    }
+
+    @Inject(method = "extractRenderState", at = @At("TAIL"))
+    private void renderMcpTitleFallback(
+        GuiGraphicsExtractor context,
+        int mouseX,
+        int mouseY,
+        float delta,
+        CallbackInfo ci
+    ) {
+        if (SelfDestruct.INSTANCE.isDestructed() || !LiquidBounce.INSTANCE.isInitialized()) {
+            return;
+        }
+        McpNativeIndicator.renderTitleFallback(context);
     }
 }

@@ -3,6 +3,7 @@
 #include <cstring>
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <mutex>
 
 #if defined(_WIN32)
@@ -73,8 +74,11 @@ uint32_t WorldMirror::archetypeCount() const noexcept {
 
 uint32_t WorldMirror::allocateSlotLocked() {
     if (!freeHandles_.empty()) {
+        std::pop_heap(freeHandles_.begin(), freeHandles_.end(), std::greater<uint32_t>{});
         const uint32_t handle = freeHandles_.back();
         freeHandles_.pop_back();
+        const uint32_t slabIdx = (handle - 1u) >> 6;
+        ++slabLiveCounts_[slabIdx];
         uint16_t* dst = slotPtrLocked(handle);
         std::memset(dst, 0, TUNGSTEN_SECTION_BYTES);
         return handle;
@@ -83,17 +87,70 @@ uint32_t WorldMirror::allocateSlotLocked() {
         uint16_t* slab = allocAlignedSlab();
         if (!slab) return 0;
         slabs_.push_back(slab);
+        slabLiveCounts_.push_back(0u);
         nextSlotInBackSlab_ = 0;
     }
     const uint32_t slabIdx = static_cast<uint32_t>(slabs_.size() - 1);
     const uint32_t slot = nextSlotInBackSlab_++;
+    ++slabLiveCounts_[slabIdx];
     const uint32_t globalSlot = (slabIdx << 6) | slot;
     return globalSlot + 1u;
 }
 
 void WorldMirror::freeSlotLocked(uint32_t handle) {
     if (handle == 0) return;
+    const uint32_t slabIdx = (handle - 1u) >> 6;
+    if (slabIdx < slabLiveCounts_.size() && slabLiveCounts_[slabIdx] > 0u) {
+        --slabLiveCounts_[slabIdx];
+    }
     freeHandles_.push_back(handle);
+    std::push_heap(freeHandles_.begin(), freeHandles_.end(), std::greater<uint32_t>{});
+}
+
+void WorldMirror::trimTrailingEmptySlabsLocked() {
+    bool freedAny = false;
+    while (!slabs_.empty() && slabLiveCounts_.back() == 0u) {
+        freeAlignedSlab(slabs_.back());
+        slabs_.pop_back();
+        slabLiveCounts_.pop_back();
+        freedAny = true;
+    }
+    if (!freedAny) return;
+    const uint32_t remainingSlabs = static_cast<uint32_t>(slabs_.size());
+    nextSlotInBackSlab_ = (remainingSlabs == 0u) ? 0u : static_cast<uint32_t>(TUNGSTEN_SECTIONS_PER_SLAB);
+    freeHandles_.erase(
+        std::remove_if(freeHandles_.begin(), freeHandles_.end(),
+                       [remainingSlabs](uint32_t h) { return ((h - 1u) >> 6) >= remainingSlabs; }),
+        freeHandles_.end());
+    std::make_heap(freeHandles_.begin(), freeHandles_.end(), std::greater<uint32_t>{});
+    mirrorEpoch_ = gNextMirrorEpoch.fetch_add(1, std::memory_order_relaxed);
+}
+
+void WorldMirror::compactHighSlabsLocked(uint32_t maxSlabs) {
+    trimTrailingEmptySlabsLocked();
+    if (slabs_.size() <= maxSlabs) return;
+    if (freeHandles_.empty() || ((freeHandles_.front() - 1u) >> 6) >= maxSlabs) return;
+
+    for (auto& kv : chunks_) {
+        for (int32_t s = 0; s < sectionsPerChunk_; ++s) {
+            uint32_t& h = kv.second.sectionHandles[static_cast<size_t>(s)];
+            if (h == 0u) continue;
+            if (((h - 1u) >> 6) < maxSlabs) continue;
+            if (freeHandles_.empty() || ((freeHandles_.front() - 1u) >> 6) >= maxSlabs) {
+                trimTrailingEmptySlabsLocked();
+                return;
+            }
+            std::pop_heap(freeHandles_.begin(), freeHandles_.end(), std::greater<uint32_t>{});
+            const uint32_t dstH = freeHandles_.back();
+            freeHandles_.pop_back();
+            ++slabLiveCounts_[(dstH - 1u) >> 6];
+            std::memcpy(slotPtrLocked(dstH), slotPtrLocked(h), TUNGSTEN_SECTION_BYTES);
+            const uint32_t oldH = h;
+            h = dstH;
+            freeSlotLocked(oldH);
+        }
+    }
+    trimTrailingEmptySlabsLocked();
 }
 
 uint16_t* WorldMirror::slotPtrLocked(uint32_t handle) noexcept {
@@ -132,6 +189,7 @@ void WorldMirror::putSection(int32_t chunkX, int32_t chunkZ, int32_t sectionInde
         if (handle != 0) {
             freeSlotLocked(handle);
             handle = 0;
+            compactHighSlabsLocked();
         }
         return;
     }
@@ -148,7 +206,7 @@ void WorldMirror::setBlock(int32_t x, int32_t y, int32_t z, uint16_t id) {
     const int32_t cx = x >> 4;
     const int32_t cz = z >> 4;
     const int32_t sec = (y - minY_) >> 4;
-    const size_t voxel = static_cast<size_t>(((y & 15) << 8) | ((z & 15) << 4) | (x & 15));
+    const size_t voxel = static_cast<size_t>((((y - minY_) & 15) << 8) | ((z & 15) << 4) | (x & 15));
 
     std::unique_lock<std::shared_mutex> lock(mutex_);
     recordEditLocked(x, y, z, x, y, z);
@@ -172,6 +230,7 @@ void WorldMirror::unloadChunk(int32_t chunkX, int32_t chunkZ) {
         if (h != 0) freeSlotLocked(h);
     }
     chunks_.erase(it);
+    compactHighSlabsLocked();
 }
 
 void WorldMirror::clear() {
@@ -183,6 +242,7 @@ void WorldMirror::clear() {
         freeAlignedSlab(slab);
     }
     slabs_.clear();
+    slabLiveCounts_.clear();
     nextSlotInBackSlab_ = 0;
     mirrorEpoch_ = gNextMirrorEpoch.fetch_add(1, std::memory_order_relaxed);
 }
@@ -192,7 +252,7 @@ uint16_t WorldMirror::getArchetype(int32_t x, int32_t y, int32_t z) const {
     const int32_t cx = x >> 4;
     const int32_t cz = z >> 4;
     const int32_t sec = (y - minY_) >> 4;
-    const size_t voxel = static_cast<size_t>(((y & 15) << 8) | ((z & 15) << 4) | (x & 15));
+    const size_t voxel = static_cast<size_t>((((y - minY_) & 15) << 8) | ((z & 15) << 4) | (x & 15));
 
     std::shared_lock<std::shared_mutex> lock(mutex_);
     auto it = chunks_.find(chunkKey(cx, cz));
@@ -208,7 +268,7 @@ VoxelPhysicsProps WorldMirror::getProps(int32_t x, int32_t y, int32_t z) const {
     const int32_t cx = x >> 4;
     const int32_t cz = z >> 4;
     const int32_t sec = (y - minY_) >> 4;
-    const size_t voxel = static_cast<size_t>(((y & 15) << 8) | ((z & 15) << 4) | (x & 15));
+    const size_t voxel = static_cast<size_t>((((y - minY_) & 15) << 8) | ((z & 15) << 4) | (x & 15));
 
     uint16_t id = 0;
     auto it = chunks_.find(chunkKey(cx, cz));

@@ -414,6 +414,9 @@
                                         {#if $moduleEngines.get(member.name) === "thunder"}
                                             <span class="badge-th">THUNDER</span>
                                         {/if}
+                                        {#if $moduleEngines.get(member.name) === "anubis"}
+                                            <span class="badge-anubis">ANUBIS</span>
+                                        {/if}
                                         <!-- The engine tag already says which engine it is -->
                                         <span class="member-module-name">{member.name.replace(/ - (Meteor|Wurst)$/, "")}</span>
                                         <span class="toggle-status-dot" class:on={member.enabled}></span>
@@ -950,6 +953,18 @@
     background: rgba(234, 179, 8, 0.25);
     border: 1px solid rgba(234, 179, 8, 0.7);
     color: #fde047;
+    margin-left: 4px;
+    flex-shrink: 0;
+  }
+
+  .badge-anubis {
+    font-size: 7.5px;
+    font-weight: 800;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--engine-anubis-color) 25%, transparent);
+    border: 1px solid color-mix(in srgb, var(--engine-anubis-color) 70%, transparent);
+    color: color-mix(in srgb, var(--engine-anubis-color) 65%, white);
     margin-left: 4px;
     flex-shrink: 0;
   }

@@ -840,6 +840,7 @@ public class net/ccbluex/liquidbounce/features/module/ClientModule : net/ccbluex
 	public fun getRunning ()Z
 	public fun getSettings ()Ljava/util/Map;
 	public fun getTag ()Ljava/lang/String;
+	public fun isAnubis ()Z
 	public fun isThunder ()Z
 	public final fun message (Ljava/lang/String;[Ljava/lang/Object;)Lnet/minecraft/network/chat/MutableComponent;
 	public final fun onEnabledValueRegistration (Lnet/ccbluex/liquidbounce/config/types/Value;)Lnet/ccbluex/liquidbounce/config/types/Value;
@@ -974,6 +975,14 @@ public final class net/ccbluex/liquidbounce/frankenstein/FrankensteinBridge : ne
 }
 
 public final class net/ccbluex/liquidbounce/frankenstein/WurstBridge : net/ccbluex/liquidbounce/event/EventListener {
+	public fun after (ILjava/lang/Runnable;)Ljava/lang/AutoCloseable;
+	public fun every (ILjava/lang/Runnable;)Ljava/lang/AutoCloseable;
+	public fun on (Ljava/lang/Class;Ljava/util/function/Consumer;)Ljava/lang/AutoCloseable;
+	public fun on (Ljava/lang/Class;SLjava/util/function/Consumer;)Ljava/lang/AutoCloseable;
+	public fun onTick (Ljava/lang/Runnable;)Ljava/lang/AutoCloseable;
+}
+
+public final class net/ccbluex/liquidbounce/frankenstein/anubis/AnubisCombatTarget : net/ccbluex/liquidbounce/event/EventListener {
 	public fun after (ILjava/lang/Runnable;)Ljava/lang/AutoCloseable;
 	public fun every (ILjava/lang/Runnable;)Ljava/lang/AutoCloseable;
 	public fun on (Ljava/lang/Class;Ljava/util/function/Consumer;)Ljava/lang/AutoCloseable;

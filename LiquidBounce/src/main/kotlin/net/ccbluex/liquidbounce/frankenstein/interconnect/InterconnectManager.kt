@@ -16,6 +16,7 @@ import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleManager
+import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.config.autoconfig.AutoConfig
 import java.util.concurrent.ConcurrentHashMap
@@ -132,7 +133,7 @@ object InterconnectManager : EventListener {
         registerFamily(
             "autototem",
             "AutoTotem",
-            setOf("AutoTotem", "AutoTotem - Wurst", "Offhand - Meteor", "Auto Totem - Meteor")
+            setOf("AutoTotem", "AutoTotem - Wurst", "Offhand - Meteor", "Auto Totem - Meteor", "AutoInvTotem")
         )
         registerFamily(
             "jesus",
@@ -204,6 +205,21 @@ object InterconnectManager : EventListener {
             "StorageESP",
             setOf("StorageESP", "ChestESP - Wurst", "ItemESP - Wurst", "Storage ESP - Meteor")
         )
+        registerFamily(
+            "mace",
+            "Mace",
+            setOf("MaceKill", "MaceSwap", "AutoMace - Wurst", "MaceDMG - Wurst")
+        )
+        registerFamily(
+            "spear",
+            "Spear",
+            setOf("SpearKill", "SpearSwap", "SpearAssist - Wurst")
+        )
+        registerFamily(
+            "chunkfinder",
+            "ChunkFinder",
+            setOf("NewChunks", "PrimeChunkFinder", "NewChunks - Wurst", "NewerNewChunks - Wurst")
+        )
     }
 
     private fun registerFamily(id: String, displayName: String, members: Set<String>) {
@@ -226,6 +242,8 @@ object InterconnectManager : EventListener {
      * Optimized O(N) single-pass algorithm with cached result.
      */
     fun discoverFamilies() {
+        // Unit tests inspect built-in families before Minecraft/ConfigSystem initializes ModuleManager.
+        if (NullableBypass.mc() == null) return
         // Check before copying: this runs on every toggle and value change
         if (familiesDiscovered && ModuleManager.size == lastDiscoveredModuleCount) return
         val currentModules = ModuleManager.toList()

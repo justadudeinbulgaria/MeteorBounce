@@ -28,6 +28,7 @@ import net.ccbluex.liquidbounce.event.events.GameTickEvent
 import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.misc.FriendManager
+import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RuleSnapshots
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RulesService
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.Shape
 import net.ccbluex.liquidbounce.utils.client.mc
@@ -40,12 +41,48 @@ import net.minecraft.world.entity.player.Player
 import net.minecraft.world.entity.projectile.Projectile
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow
 import net.minecraft.world.level.chunk.LevelChunk
+import net.minecraft.world.level.chunk.LevelChunkSection
+import net.minecraft.world.phys.Vec3
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.lang.ref.SoftReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Tracks per-chunk monotonic modification generations so async `ChunkLoadEvent` / `seedNearbyLoadedChunks`
+ * packs never overwrite fresher live `BlockChangeEvent` / `ChunkDeltaUpdateEvent` / `syncImmediateNeighborhood`
+ * writes in `WorldMirror`.
+ */
+internal class ChunkGenerationTracker {
+    private val generations = ConcurrentHashMap<Long, AtomicLong>()
+
+    fun current(chunkKey: Long): Long = generations[chunkKey]?.get() ?: 0L
+
+    fun bump(chunkKey: Long): Long =
+        generations.computeIfAbsent(chunkKey) { AtomicLong(0L) }.incrementAndGet()
+
+    fun isStillCurrent(chunkKey: Long, expectedGeneration: Long): Boolean =
+        current(chunkKey) == expectedGeneration
+
+    fun clear() {
+        generations.clear()
+    }
+}
+
+private fun fillSectionArchetypes(section: LevelChunkSection, archetypes: VoxelArchetypeRegistry, ids: ShortArray) {
+    if (section.hasOnlyAir()) {
+        ids.fill(0)
+        return
+    }
+    // idx = ly * 256 + lz * 16 + lx
+    for (idx in 0 until 4096) {
+        val state = section.getBlockState(idx and 15, idx shr 8, (idx shr 4) and 15)
+        ids[idx] = archetypes.registeredArchetypeIdOf(state).toShort()
+    }
+}
 
 /**
  * Keeps the native Unified Tungsten `WorldMirror`, `SceneSnapshot` and `DangerSnapshot` synchronized with
@@ -117,6 +154,17 @@ internal object TungstenWorldSync : EventListener {
     /** Chunks whose sections have been packed into the current native context. */
     private val mirroredChunks: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
+    /** Chunks explicitly unloaded in the current context; prevents retried packs from reviving them. */
+    private val unloadedChunks: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /** Per-chunk generation counter preventing stale async packs from clobbering live block deltas. */
+    internal val chunkGenerations = ChunkGenerationTracker()
+
+    /** Serializes short native `putSection`/`setBlock`/`unloadChunk` commits against context retirement. */
+    private val nativeWriteLock = Any()
+
+    private const val MAX_ASYNC_PACK_RETRIES = 2
+
     @Volatile
     private var lastImmediateSyncKey: Long = Long.MIN_VALUE
 
@@ -168,11 +216,16 @@ internal object TungstenWorldSync : EventListener {
      */
     @Synchronized
     fun resetContext() {
-        val old = live
-        live = null
+        val old: ContextTicket?
+        synchronized(nativeWriteLock) {
+            old = live
+            live = null
+            chunkGenerations.clear()
+        }
         syncedDimensionKey = ""
         activeProjectileCount = 0
         mirroredChunks.clear()
+        unloadedChunks.clear()
         lastImmediateSyncKey = Long.MIN_VALUE
         lastSceneTelemetry = SceneTelemetry(alwaysOnSync = false)
         if (old != null) {
@@ -212,7 +265,10 @@ internal object TungstenWorldSync : EventListener {
             for (cz in (centerChunkZ - radiusChunks)..(centerChunkZ + radiusChunks)) {
                 val chunk = level.chunkSource.getChunk(cx, cz, false) ?: continue
                 if (!chunk.isEmpty) {
-                    packChunkToNative(ticket, chunk)
+                    val key = chunkKey(cx, cz)
+                    unloadedChunks.remove(key)
+                    chunkGenerations.bump(key)
+                    packChunkToNative(ticket, chunk, expectedGen = null)
                 }
             }
         }
@@ -220,39 +276,54 @@ internal object TungstenWorldSync : EventListener {
 
     private fun queueChunk(chunk: LevelChunk) {
         val ticket = live ?: return
+        val key = chunkKey(chunk.pos.x(), chunk.pos.z())
+        unloadedChunks.remove(key)
+        val expectedGen = chunkGenerations.current(key)
         val ref = SoftReference(chunk)
         writer.execute {
             val c = ref.get() ?: return@execute
-            if (ticket.isLive()) packChunkToNative(ticket, c)
+            if (!ticket.isLive()) return@execute
+            var targetGen = expectedGen
+            repeat(MAX_ASYNC_PACK_RETRIES + 1) {
+                if (packChunkToNative(ticket, c, targetGen)) return@execute
+                // Already mirrored or unloaded: never overwrite live edits with an older async pack
+                if (!ticket.isLive() || key in unloadedChunks || key in mirroredChunks) return@execute
+                // Un-mirrored initial chunk load raced with a live edit: repack from the updated chunk
+                targetGen = chunkGenerations.current(key)
+            }
         }
     }
 
-    private fun packChunkToNative(ticket: ContextTicket, chunk: LevelChunk) {
+    @Suppress("CognitiveComplexMethod", "ReturnCount")
+    private fun packChunkToNative(ticket: ContextTicket, chunk: LevelChunk, expectedGen: Long?): Boolean {
         // Once per chunk; the per-block lookup below is lock-free
         archetypes.ensureAllRegistered()
         val sections = chunk.sections
         val ids = ShortArray(4096)
         val chunkX = chunk.pos.x()
         val chunkZ = chunk.pos.z()
+        val key = chunkKey(chunkX, chunkZ)
         val maxSec = ticket.sectionCount.coerceAtMost(sections.size)
         for (secIdx in 0 until maxSec) {
-            val section = sections[secIdx] ?: continue
-            if (section.hasOnlyAir()) {
-                ids.fill(0)
-            } else {
-                // idx = ly * 256 + lz * 16 + lx
-                for (idx in 0 until 4096) {
-                    val state = section.getBlockState(idx and 15, idx shr 8, (idx shr 4) and 15)
-                    ids[idx] = archetypes.registeredArchetypeIdOf(state).toShort()
+            if (expectedGen != null && !chunkGenerations.isStillCurrent(key, expectedGen)) return false
+            val section = sections[secIdx]
+            if (section != null) {
+                fillSectionArchetypes(section, archetypes, ids)
+                synchronized(nativeWriteLock) {
+                    if (!ticket.isLive() || (expectedGen != null && !chunkGenerations.isStillCurrent(key, expectedGen))) {
+                        return false
+                    }
+                    TungstenNative.putSection(ticket.ctx, chunkX, chunkZ, secIdx, ids)
                 }
             }
-            if (!ticket.isLive()) return
-            TungstenNative.putSection(ticket.ctx, chunkX, chunkZ, secIdx, ids)
         }
         // Same monitor as resetContext: a retire cannot clear between the check and the add
         synchronized(this) {
-            if (ticket.isLive()) mirroredChunks.add(chunkKey(chunkX, chunkZ))
+            if (!ticket.isLive()) return false
+            if (expectedGen != null && !chunkGenerations.isStillCurrent(key, expectedGen)) return false
+            mirroredChunks.add(key)
         }
+        return true
     }
 
     /**
@@ -274,6 +345,7 @@ internal object TungstenWorldSync : EventListener {
         val dimName = level.dimension().identifier().toString()
         // The same rules Baritone's danger field uses: evaluated, marked and awareness zones included
         val activeRules = RulesService.effectiveRules ?: RulesService.groups.apply(RulesService.activeProfile.rules)
+        val includeMobs = RulesService.planning().includeMobs
         val sx = self.blockX
         val sy = self.blockY
         val sz = self.blockZ
@@ -292,7 +364,7 @@ internal object TungstenWorldSync : EventListener {
                 entity is Player && activeRules.players.enabled && !FriendManager.isFriend(entity) -> {
                     if (players.size < MAX_DANGER_ENTITIES) players.add(entity)
                 }
-                entity is Enemy && activeRules.mobs.enabled -> {
+                entity is Enemy && activeRules.mobs.enabled && includeMobs -> {
                     if (mobs.size < MAX_DANGER_ENTITIES) mobs.add(entity)
                 }
                 entity is Projectile -> {
@@ -338,7 +410,9 @@ internal object TungstenWorldSync : EventListener {
         }
 
         for (p in players) {
-            val v = p.deltaMovement
+            // Remote player deltaMovement is zero on multiplayer; derive observed velocity from position delta
+            val v = Vec3(p.x - p.xo, p.y - p.yo, p.z - p.zo)
+            val threat = RuleSnapshots.quickThreatLevel(p, self, friend = false)
             dangerBuf.asSlice(cursor, ENTITY_BYTES).fill(0)
             dangerBuf.set(ValueLayout.JAVA_DOUBLE, cursor + 0L, p.x)
             dangerBuf.set(ValueLayout.JAVA_DOUBLE, cursor + 8L, p.y)
@@ -346,14 +420,14 @@ internal object TungstenWorldSync : EventListener {
             dangerBuf.set(ValueLayout.JAVA_DOUBLE, cursor + 24L, v.x)
             dangerBuf.set(ValueLayout.JAVA_DOUBLE, cursor + 32L, v.y)
             dangerBuf.set(ValueLayout.JAVA_DOUBLE, cursor + 40L, v.z)
-            dangerBuf.set(ValueLayout.JAVA_INT, cursor + 48L, 2)
+            dangerBuf.set(ValueLayout.JAVA_INT, cursor + 48L, threat)
             dangerBuf.set(ValueLayout.JAVA_BYTE, cursor + 52L, 1)
             dangerBuf.set(ValueLayout.JAVA_BYTE, cursor + 53L, 0)
             cursor += ENTITY_BYTES
         }
 
         for (m in mobs) {
-            val v = m.deltaMovement
+            val v = Vec3(m.x - m.xo, m.y - m.yo, m.z - m.zo)
             dangerBuf.asSlice(cursor, ENTITY_BYTES).fill(0)
             dangerBuf.set(ValueLayout.JAVA_DOUBLE, cursor + 0L, m.x)
             dangerBuf.set(ValueLayout.JAVA_DOUBLE, cursor + 8L, m.y)
@@ -424,12 +498,18 @@ internal object TungstenWorldSync : EventListener {
         val ticket = live ?: return@handler
         val cx = event.pos.x()
         val cz = event.pos.z()
+        val key = chunkKey(cx, cz)
+        unloadedChunks.add(key)
+        val unloadGen = chunkGenerations.bump(key)
         writer.execute {
-            if (ticket.isLive()) {
+            synchronized(nativeWriteLock) {
+                if (!ticket.isLive() || !chunkGenerations.isStillCurrent(key, unloadGen)) return@execute
                 // Same thread as queued packs, so a pack queued before this unload cannot re-mark it afterwards
                 TungstenNative.unloadChunk(ticket.ctx, cx, cz)
-                synchronized(this@TungstenWorldSync) {
-                    if (ticket.isLive()) mirroredChunks.remove(chunkKey(cx, cz))
+            }
+            synchronized(this@TungstenWorldSync) {
+                if (ticket.isLive() && chunkGenerations.isStillCurrent(key, unloadGen)) {
+                    mirroredChunks.remove(key)
                 }
             }
         }
@@ -439,11 +519,12 @@ internal object TungstenWorldSync : EventListener {
     private val blockChangeHandler = handler<BlockChangeEvent> { event ->
         val ticket = live ?: return@handler
         val pos = event.blockPos
+        val key = chunkKey(pos.x shr 4, pos.z shr 4)
         val id = archetypes.archetypeIdOf(event.newState)
-        writer.execute {
-            if (ticket.isLive()) {
-                TungstenNative.setBlock(ticket.ctx, pos.x, pos.y, pos.z, id)
-            }
+        synchronized(nativeWriteLock) {
+            if (!ticket.isLive()) return@handler
+            chunkGenerations.bump(key)
+            TungstenNative.setBlock(ticket.ctx, pos.x, pos.y, pos.z, id)
         }
     }
 
@@ -456,16 +537,14 @@ internal object TungstenWorldSync : EventListener {
             updates.add(pos.asLong() to archetypes.registeredArchetypeIdOf(state))
         }
         if (updates.isEmpty()) return@handler
-        writer.execute {
+        synchronized(nativeWriteLock) {
+            if (!ticket.isLive()) return@handler
             for ((packed, id) in updates) {
-                if (!ticket.isLive()) return@execute
-                TungstenNative.setBlock(
-                    ticket.ctx,
-                    net.minecraft.core.BlockPos.getX(packed),
-                    net.minecraft.core.BlockPos.getY(packed),
-                    net.minecraft.core.BlockPos.getZ(packed),
-                    id,
-                )
+                val bx = BlockPos.getX(packed)
+                val by = BlockPos.getY(packed)
+                val bz = BlockPos.getZ(packed)
+                chunkGenerations.bump(chunkKey(bx shr 4, bz shr 4))
+                TungstenNative.setBlock(ticket.ctx, bx, by, bz, id)
             }
         }
     }

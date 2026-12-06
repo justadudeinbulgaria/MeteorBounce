@@ -114,7 +114,7 @@ struct ControlInput {
 };
 
 struct SlabAddressTable {
-    device const ushort* slabs[256];
+    device const ushort* slabs[2048];
 };
 
 struct GpuWorldUniforms {
@@ -145,6 +145,7 @@ struct GpuWorldUniforms {
     float wArrow;
     float wControl;
     float wTerminal;
+    float wBackward;
 
     uint refCount;
     uint zoneCount;
@@ -160,7 +161,6 @@ struct GpuWorldUniforms {
     uint sceneFluidCellCount;
     uint scenePushEntityCount;
     uint sceneProjectileCount;
-    uint padScene0;
     float borderMinX;
     float borderMaxX;
     float borderMinZ;
@@ -294,8 +294,8 @@ inline VoxelPhysicsProps getPropsWorldM(
     uint globalSlot = handle - 1u;
     uint slabIdx = globalSlot >> 6u;
     uint slot = globalSlot & 63u;
-    if (slabIdx >= uni.slabCount || slabIdx >= 256u) return archetypes[0];
-    uint voxel = (uint(wy & 15) << 8u) | (uint(wz & 15) << 4u) | uint(wx & 15);
+    if (slabIdx >= uni.slabCount || slabIdx >= 2048u) return archetypes[0];
+    uint voxel = (uint((wy - uni.minY) & 15) << 8u) | (uint(wz & 15) << 4u) | uint(wx & 15);
     ushort id = slabTable.slabs[slabIdx][slot * 4096u + voxel];
     if (uint(id) >= uni.archetypeCount) id = 0;
     return archetypes[id];
@@ -874,8 +874,9 @@ inline void stepPlayerM(
         s.flags &= ~PSF_GLIDING;
     }
     if ((s.flags & PSF_GLIDING) != 0u) {
-        ElytraSimState es = {s.x, s.y, s.z, s.vx, s.vy, s.vz, s.yaw, s.pitch, 0u, 0u, 0u, 0u, {0}};
+        ElytraSimState es = {s.x, s.y, s.z, s.vx, s.vy, s.vz, s.yaw, s.pitch, s.boostTicks, 0u, 0u, 0u, {0}};
         stepElytraM(es, u, float(uni.minY - 64), uni, sectionHandles, slabTable, archetypes, sc);
+        s.boostTicks = es.boostTicks;
         float prevY = s.y;
         s.x = es.x; s.y = es.y; s.z = es.z;
         s.vx = es.vx; s.vy = es.vy; s.vz = es.vz;
@@ -1231,7 +1232,8 @@ inline void stepElytraM(
 
     mx *= 0.99f; my *= 0.98f; mz *= 0.99f;
 
-    SimBox box = {s.x - 0.3f, s.y, s.z - 0.3f, s.x + 0.3f, s.y + 0.6f, s.z + 0.6f - 0.3f};
+    float prevX = s.x, prevY = s.y, prevZ = s.z;
+    SimBox box = {s.x - 0.3f, s.y, s.z - 0.3f, s.x + 0.3f, s.y + 0.6f, s.z + 0.3f};
     float ajuX = 0.0f, ajuY = 0.0f, ajuZ = 0.0f;
     sweepAABBM(box, mx, my, mz, false, uni, sectionHandles, slabTable, archetypes, sc, 0, ajuX, ajuY, ajuZ);
 
@@ -1242,8 +1244,16 @@ inline void stepElytraM(
     s.vz = fabs(mz - ajuZ) > 1e-5f ? 0.0f : mz;
 
     if (s.y < minSafeY) s.belowMinY = 1u;
+    const uint elytraHazardFlags = VF_WATER | VF_LAVA | VF_HAZARD_LETHAL;
     VoxelPhysicsProps cp = getPropsWorldM(fastFloorM(s.x), fastFloorM(s.y), fastFloorM(s.z), uni, sectionHandles, slabTable, archetypes);
-    if ((cp.flags & (VF_LAVA | VF_HAZARD_LETHAL)) != 0u) s.collided = 1u;
+    if ((cp.flags & elytraHazardFlags) != 0u) s.collided = 1u;
+    if (s.collided == 0u && (ajuX * ajuX + ajuY * ajuY + ajuZ * ajuZ) > (0.75f * 0.75f)) {
+        float midX = 0.5f * (prevX + s.x);
+        float midY = 0.5f * (prevY + s.y);
+        float midZ = 0.5f * (prevZ + s.z);
+        VoxelPhysicsProps mp = getPropsWorldM(fastFloorM(midX), fastFloorM(midY), fastFloorM(midZ), uni, sectionHandles, slabTable, archetypes);
+        if ((mp.flags & elytraHazardFlags) != 0u || mp.shapeType == 1u) s.collided = 1u;
+    }
 }
 
 inline float scanCapsulesM(float px, float py, float pz, device const GpuDangerCapsule* caps, uint cnt) {
@@ -1335,6 +1345,30 @@ inline float evalArrowM(
     return penalty;
 }
 
+inline bool segmentHitsBoxM(
+    float ax, float ay, float az, float dx, float dy, float dz,
+    float minX, float minY, float minZ, float maxX, float maxY, float maxZ
+) {
+    float t0 = 0.0f, t1 = 1.0f;
+    float o[3]  = {ax, ay, az};
+    float d[3]  = {dx, dy, dz};
+    float mn[3] = {minX, minY, minZ};
+    float mx[3] = {maxX, maxY, maxZ};
+    for (int i = 0; i < 3; ++i) {
+        if (fabs(d[i]) < 1e-8f) {
+            if (o[i] < mn[i] || o[i] > mx[i]) return false;
+            continue;
+        }
+        float ta = (mn[i] - o[i]) / d[i];
+        float tb = (mx[i] - o[i]) / d[i];
+        if (ta > tb) { float tmp = ta; ta = tb; tb = tmp; }
+        t0 = max(t0, ta);
+        t1 = min(t1, tb);
+        if (t0 > t1) return false;
+    }
+    return true;
+}
+
 inline float evalSceneProjM(
     float bx, float by, float bz, int tick,
     constant GpuWorldUniforms& uni,
@@ -1352,6 +1386,11 @@ inline float evalSceneProjM(
         float ax = p.posXYZ[t0 * 3 + 0], ay = p.posXYZ[t0 * 3 + 1], az = p.posXYZ[t0 * 3 + 2];
         float ex = p.posXYZ[t1 * 3 + 0], ey = p.posXYZ[t1 * 3 + 1], ez = p.posXYZ[t1 * 3 + 2];
         float sx = ex - ax, sy = ey - ay, sz = ez - az;
+        if (segmentHitsBoxM(ax, ay, az, sx, sy, sz,
+                            bx - halfW - p.radius, minY - p.radius, bz - halfW - p.radius,
+                            bx + halfW + p.radius, maxY + p.radius, bz + halfW + p.radius)) {
+            return 500.0f;
+        }
         float lSq = sx * sx + sy * sy + sz * sz;
         float midY = by + 0.9f;
         float u = (lSq > 1e-8f) ? clamp(((bx - ax) * sx + (midY - ay) * sy + (bz - az) * sz) / lSq, 0.0f, 1.0f) : 0.0f;
@@ -1459,7 +1498,8 @@ kernel void tungstenEvaluateRollouts(
             float jerkYaw = u.yawDelta - prevYawDelta;
             prevYawDelta = u.yawDelta;
             float ctrlC = u.yawDelta * u.yawDelta + u.pitchDelta * u.pitchDelta + 0.15f * jerkYaw * jerkYaw;
-            totalCost += uni.wTrack * trackSq - uni.wProgress * dProg + uni.wDanger * (dFac - 1.0f) + uni.wArrow * arrowC + uni.wControl * ctrlC;
+            float backwardC = uni.wBackward * (((u.forward < 0) ? 1.0f : 0.0f) + ((u.strafe != 0) ? 0.5f : 0.0f));
+            totalCost += uni.wTrack * trackSq - uni.wProgress * dProg + uni.wDanger * (dFac - 1.0f) + uni.wArrow * arrowC + uni.wControl * ctrlC + backwardC;
         }
 
         if (!lethal && uni.settleTicks > 0u) {
@@ -1537,7 +1577,7 @@ kernel void tungstenEvaluateRollouts(
             float trackSq = computeRibbonTrackSqM(uni, s.x, s.y, s.z, curArc);
             float dProg = curArc - prevArc;
             prevArc = curArc;
-            float ctrlC = u.yawDelta * u.yawDelta + u.pitchDelta * u.pitchDelta + (((u.flags & CI_BOOST) != 0u) ? 18.0f : 0.0f);
+            float ctrlC = u.yawDelta * u.yawDelta + u.pitchDelta * u.pitchDelta + (((u.flags & CI_BOOST) != 0u) ? 65.0f : 0.0f);
             totalCost += uni.wTrack * trackSq - uni.wProgress * dProg + uni.wDanger * (dFac - 1.0f) + uni.wControl * ctrlC;
         }
         if (!lethal) {

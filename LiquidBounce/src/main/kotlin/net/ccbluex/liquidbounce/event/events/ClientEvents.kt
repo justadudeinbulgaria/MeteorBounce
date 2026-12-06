@@ -33,6 +33,7 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneStatusView
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneTransition
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartAutomationView
 import net.ccbluex.liquidbounce.integration.interop.protocol.event.WebSocketEvent
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.McpStatusView
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.PlayerData
 import net.ccbluex.liquidbounce.integration.screen.CustomScreenType
 import net.ccbluex.liquidbounce.integration.theme.component.HudComponent
@@ -53,6 +54,22 @@ class BaritoneStatusEvent(val status: BaritoneStatusView) : Event(), WebSocketEv
 /** Sent to the web UI when the Smart Automation state changed, at most four times a second */
 @Tag("smartAutomation")
 internal class SmartAutomationEvent(val state: SmartAutomationView) : Event(), WebSocketEvent
+
+/** Sent to the web UI when the MCP access policy, pause state, or audit feed changes */
+@Tag("mcpStateChange")
+internal class McpStateChangeEvent(val status: McpStatusView) : Event(), WebSocketEvent
+
+/** Sent to the web UI while companion Fabric mods are being resolved, downloaded, or installed */
+@Tag("companionModsProgress")
+@Suppress("LongParameterList")
+class CompanionModsProgressEvent(
+    val phase: String,
+    val currentMod: String?,
+    val completedCount: Int,
+    val totalCount: Int,
+    val bytesDownloaded: Long,
+    val totalBytes: Long,
+) : Event(), WebSocketEvent
 
 /** A Baritone task started, finished, failed, was paused or resumed */
 @Tag("baritoneTask")

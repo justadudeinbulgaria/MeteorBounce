@@ -23,7 +23,10 @@ def check(name, ok, detail=""):
     print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f": {detail}" if detail else ""))
 
 
-def theme_url():
+def theme_url(client=None):
+    c = client or MCBridgeClient.auto_detect()
+    if c and getattr(c, "base_url", None) and getattr(c, "auth_code", None):
+        return f"{c.base_url}/resource/liquidbounce/?lb_code={c.auth_code}"
     found = re.findall(r"(http://127\.0\.0\.1:\d+/resource/liquidbounce/\?lb_code=[A-Za-z0-9_-]+)", LOG.read_text(errors="replace"))
     return found[-1]
 
@@ -56,7 +59,7 @@ class Gui:
         if storage:
             self.page.add_init_script(
                 "const items = %s; for (const [k, v] of Object.entries(items)) localStorage.setItem(k, v);" % json.dumps(storage))
-        self.page.goto(theme_url().replace("#/", "") + "#/clickgui?static")
+        self.page.goto(theme_url(self.client).replace("#/", "") + "#/clickgui?static")
         self.page.wait_for_selector(".panel", timeout=30000)
         time.sleep(1.5)
 

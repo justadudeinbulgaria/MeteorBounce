@@ -42,6 +42,7 @@ import net.ccbluex.liquidbounce.integration.backend.browser.BrowserState
 import net.ccbluex.liquidbounce.integration.backend.browser.GlobalBrowserSettings
 import net.ccbluex.liquidbounce.integration.backend.browser.IntegrationBrowserSettings
 import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
+import net.ccbluex.liquidbounce.integration.interop.mcp.redactAuthCodeInUrl
 import net.ccbluex.liquidbounce.integration.screen.impl.CustomSharedMinecraftScreen
 import net.ccbluex.liquidbounce.integration.screen.impl.CustomStandaloneMinecraftScreen
 import net.ccbluex.liquidbounce.integration.screen.impl.InternetExplorerScreen
@@ -132,19 +133,25 @@ object ScreenManager : EventListener {
             }
             // Try ONCE MORE.
             is BrowserState.Failure if (allowTryOnceMore) -> {
-                logger.warn("Failed to initialize integration browser. " +
-                    "(code='${state.errorCode}', text='${state.errorText}', url='${state.failedUrl}')")
+                val redactedUrl = redactAuthCodeInUrl(state.failedUrl)
+                logger.warn(
+                    "Failed to initialize integration browser. " +
+                        "(code='${state.errorCode}', text='${state.errorText}', url='$redactedUrl')",
+                )
                 browser.url = state.failedUrl
                 waitUntilInitialized(browser)
                 validateBrowserState(browser, false)
             }
-            is BrowserState.Failure -> ErrorHandler.fatal(
-                error = IllegalStateException(
-                    "Failed to initialize integration browser. " +
-                        "(code='${state.errorCode}', text='${state.errorText}', url='${state.failedUrl}')"
-                ),
-                quickFix = QuickFix.BROWSER_FAILED_TO_LOAD_UI
-            )
+            is BrowserState.Failure -> {
+                val redactedUrl = redactAuthCodeInUrl(state.failedUrl)
+                ErrorHandler.fatal(
+                    error = IllegalStateException(
+                        "Failed to initialize integration browser. " +
+                            "(code='${state.errorCode}', text='${state.errorText}', url='$redactedUrl')",
+                    ),
+                    quickFix = QuickFix.BROWSER_FAILED_TO_LOAD_UI,
+                )
+            }
             else -> ErrorHandler.fatal(
                 error = IllegalStateException("Invalid browser state past wait"),
                 quickFix = QuickFix.BROWSER_IS_NOT_RESPONDING
@@ -224,7 +231,10 @@ object ScreenManager : EventListener {
     fun update() {
         val browser = mainBrowser ?: return
         val location = ThemeManager.getScreenLocation(screen?.type)
-        logger.info("Reloading integration browser ${browser.javaClass.simpleName} to $location")
+        logger.info(
+            "Reloading integration browser ${browser.javaClass.simpleName} to " +
+                redactAuthCodeInUrl(location.toString()),
+        )
         theme = location.theme
         browser.url = location.url
     }

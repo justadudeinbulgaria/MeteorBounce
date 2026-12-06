@@ -57,6 +57,7 @@ import net.ccbluex.liquidbounce.event.events.ClientPlayerInventoryEvent
 import net.ccbluex.liquidbounce.event.events.ClientShutdownEvent
 import net.ccbluex.liquidbounce.event.events.ClientStartEvent
 import net.ccbluex.liquidbounce.event.events.ClosedCaptionsEvent
+import net.ccbluex.liquidbounce.event.events.CompanionModsProgressEvent
 import net.ccbluex.liquidbounce.event.events.ComponentsUpdateEvent
 import net.ccbluex.liquidbounce.event.events.DeathEvent
 import net.ccbluex.liquidbounce.event.events.DisconnectEvent
@@ -80,6 +81,7 @@ import net.ccbluex.liquidbounce.event.events.KeybindChangeEvent
 import net.ccbluex.liquidbounce.event.events.KeybindIsPressedEvent
 import net.ccbluex.liquidbounce.event.events.KeyboardCharEvent
 import net.ccbluex.liquidbounce.event.events.KeyboardKeyEvent
+import net.ccbluex.liquidbounce.event.events.McpStateChangeEvent
 import net.ccbluex.liquidbounce.event.events.ModuleActivationEvent
 import net.ccbluex.liquidbounce.event.events.FriendChangeEvent
 import net.ccbluex.liquidbounce.event.events.ModuleToggleEvent
@@ -280,6 +282,8 @@ internal val ALL_EVENT_CLASSES: Array<Class<out Event>> = arrayOf(
     UserLoggedInEvent::class.java,
     UserLoggedOutEvent::class.java,
     LoadingStateEvent::class.java,
+    CompanionModsProgressEvent::class.java,
+    McpStateChangeEvent::class.java,
 )
 
 inline fun <reified E : Event> eventFlow(): SharedFlow<E> =

@@ -40,6 +40,7 @@ struct GpuWorldUniformsHost {
     float wArrow;
     float wControl;
     float wTerminal;
+    float wBackward;
 
     uint32_t refCount;
     uint32_t zoneCount;
@@ -55,7 +56,6 @@ struct GpuWorldUniformsHost {
     uint32_t sceneFluidCellCount;
     uint32_t scenePushEntityCount;
     uint32_t sceneProjectileCount;
-    uint32_t padScene0;
     float borderMinX;
     float borderMaxX;
     float borderMinZ;
@@ -63,6 +63,7 @@ struct GpuWorldUniformsHost {
 
     float refXYZ[64][4];
 };
+static_assert(offsetof(GpuWorldUniformsHost, refXYZ) == 176, "GpuWorldUniformsHost must match GpuWorldUniforms MSL layout");
 
 struct GpuDangerZoneHost {
     int32_t minX, minY, minZ;
@@ -215,6 +216,7 @@ bool TungstenMetalBackend::evaluateBatch(
         uni.wArrow = ref.wArrow;
         uni.wControl = ref.wControl;
         uni.wTerminal = ref.wTerminal;
+        uni.wBackward = ref.wBackward;
 
         uni.refCount = std::min(ref.refCount, MAX_REF_POLYLINE_POINTS);
         uni.zoneCount = dangerPod.zoneCount;
@@ -260,15 +262,27 @@ bool TungstenMetalBackend::evaluateBatch(
         id<MTLBuffer> bArch = impl_->ensureSharedBuffer(impl_->bufArchetypes, archBytes);
         std::memcpy([bArch contents], world.archetypeTablePtr(), archBytes);
 
-        // 3. Map 16KB-aligned 512KB WorldMirror slabs zero-copy via newBufferWithBytesNoCopy
+        // 3. Map only 16KB-aligned 512KB WorldMirror slabs referenced by the active local window zero-copy
         if (impl_->cachedMirrorEpoch != worldPod.mirrorEpoch) {
             impl_->zeroCopySlabCache.clear();
             impl_->cachedMirrorEpoch = worldPod.mirrorEpoch;
         }
         SlabAddressTableHost slabTable{};
+        std::vector<uint8_t> slabUsed(worldPod.slabCount, 0u);
+        if (secCount > 0 && worldPod.windowSectionHandles != nullptr) {
+            for (size_t i = 0; i < secCount; ++i) {
+                const uint32_t h = worldPod.windowSectionHandles[i];
+                if (h == 0u) continue;
+                const uint32_t sIdx = (h - 1u) >> 6u;
+                if (sIdx < worldPod.slabCount) {
+                    slabUsed[sIdx] = 1u;
+                }
+            }
+        }
         std::vector<id<MTLBuffer>> activeSlabBufs;
-        activeSlabBufs.reserve(worldPod.slabCount);
+        activeSlabBufs.reserve(64);
         for (uint32_t s = 0; s < worldPod.slabCount; ++s) {
+            if (!slabUsed[s]) continue;
             const uint16_t* ptr = worldPod.slabPointers[s];
             id<MTLBuffer> sBuf = nil;
             auto it = impl_->zeroCopySlabCache.find(ptr);
@@ -396,8 +410,10 @@ bool TungstenMetalBackend::evaluateBatch(
         [enc setBuffer:bScPush  offset:0 atIndex:16];
         [enc setBuffer:bScProj  offset:0 atIndex:17];
 
-        for (id<MTLBuffer> sb : activeSlabBufs) {
-            [enc useResource:sb usage:MTLResourceUsageRead];
+        if (!activeSlabBufs.empty()) {
+            [enc useResources:activeSlabBufs.data()
+                        count:activeSlabBufs.size()
+                        usage:MTLResourceUsageRead];
         }
 
         const NSUInteger tgWidth = std::min<NSUInteger>([impl_->pipeline maxTotalThreadsPerThreadgroup], 128u);

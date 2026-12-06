@@ -44,13 +44,13 @@ class CustomSharedMinecraftScreen(
 
     override fun onClose() {
         isTyping = false
-        if (parentScreen is CustomSharedMinecraftScreen) {
-            mc.gui.setScreen(parentScreen)
-        } else {
-            ScreenManager.closeScreen()
-            mc.mouseHandler.grabMouse()
-            super.onClose()
-        }
+        handleClose(
+            parentScreen = parentScreen,
+            closeVirtualScreen = ScreenManager::closeScreen,
+            setScreen = { mc.gui.setScreen(it) },
+            grabMouse = { mc.mouseHandler.grabMouse() },
+            superClose = { super.onClose() },
+        )
     }
 
     override fun keyPressed(input: net.minecraft.client.input.KeyEvent): Boolean {
@@ -78,6 +78,28 @@ class CustomSharedMinecraftScreen(
 
     companion object {
         fun allowsEscapeClose(screenType: CustomScreenType): Boolean = screenType != CustomScreenType.TITLE
+
+        internal fun <T : Any> handleClose(
+            parentScreen: T?,
+            closeVirtualScreen: () -> Unit,
+            setScreen: (T?) -> Unit,
+            grabMouse: () -> Unit,
+            superClose: () -> Unit,
+            isClientParent: (T?) -> Boolean = { it is CustomSharedMinecraftScreen },
+        ) {
+            when {
+                isClientParent(parentScreen) -> setScreen(parentScreen)
+                parentScreen != null -> {
+                    closeVirtualScreen()
+                    setScreen(parentScreen)
+                }
+                else -> {
+                    closeVirtualScreen()
+                    grabMouse()
+                    superClose()
+                }
+            }
+        }
     }
 
 }

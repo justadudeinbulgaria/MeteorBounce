@@ -88,7 +88,7 @@
     });
 
     let engineCounts = $derived.by(() => {
-        const filters: EngineFilter[] = ["all", "lb", "meteor", "wurst", "cev", "thunder"];
+        const filters: EngineFilter[] = ["all", "lb", "meteor", "wurst", "cev", "thunder", "anubis"];
         return Object.fromEntries(filters.map(f => [f, modules.filter(m => matchesEngineFilter(m.engine, f)).length])) as Record<EngineFilter, number>;
     });
 

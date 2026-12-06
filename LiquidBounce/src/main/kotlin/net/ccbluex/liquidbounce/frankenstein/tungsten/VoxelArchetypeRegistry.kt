@@ -18,33 +18,46 @@
  */
 package net.ccbluex.liquidbounce.frankenstein.tungsten
 
+import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.tags.BlockTags
 import net.minecraft.tags.FluidTags
 import net.minecraft.tags.TagKey
 import net.minecraft.world.level.EmptyBlockGetter
+import net.minecraft.world.level.block.AbstractFurnaceBlock
+import net.minecraft.world.level.block.BarrelBlock
 import net.minecraft.world.level.block.BaseFireBlock
 import net.minecraft.world.level.block.BasePressurePlateBlock
+import net.minecraft.world.level.block.BeaconBlock
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.BrewingStandBlock
 import net.minecraft.world.level.block.CampfireBlock
 import net.minecraft.world.level.block.CarpetBlock
 import net.minecraft.world.level.block.CaveVinesBlock
 import net.minecraft.world.level.block.CaveVinesPlantBlock
+import net.minecraft.world.level.block.ChestBlock
+import net.minecraft.world.level.block.DispenserBlock
+import net.minecraft.world.level.block.DoorBlock
+import net.minecraft.world.level.block.EnderChestBlock
 import net.minecraft.world.level.block.FallingBlock
 import net.minecraft.world.level.block.FenceBlock
 import net.minecraft.world.level.block.FenceGateBlock
 import net.minecraft.world.level.block.HoneyBlock
+import net.minecraft.world.level.block.HopperBlock
 import net.minecraft.world.level.block.LadderBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.MossyCarpetBlock
 import net.minecraft.world.level.block.PowderSnowBlock
 import net.minecraft.world.level.block.ScaffoldingBlock
+import net.minecraft.world.level.block.ShulkerBoxBlock
 import net.minecraft.world.level.block.SlabBlock
 import net.minecraft.world.level.block.SlimeBlock
 import net.minecraft.world.level.block.SnowLayerBlock
 import net.minecraft.world.level.block.SoulSandBlock
+import net.minecraft.world.level.block.SpawnerBlock
 import net.minecraft.world.level.block.StairBlock
 import net.minecraft.world.level.block.TrapDoorBlock
 import net.minecraft.world.level.block.TwistingVinesBlock
@@ -63,6 +76,7 @@ import net.minecraft.world.level.material.Fluids
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class VoxelShapeKind(val id: Int) {
@@ -145,7 +159,11 @@ class VoxelArchetypeRegistry {
 
     @Volatile
     private var uploadedCount = 0
+    @Volatile
+    private var needsUpload = false
     private var registeredWithBoundTags = false
+    private var disallowedBreakIds: Set<String> = emptySet()
+    private var disallowedInitialized = false
 
     val archetypeCount: Int
         @Synchronized get() = profiles.size
@@ -154,10 +172,21 @@ class VoxelArchetypeRegistry {
         resetProfilesToAirOnly()
     }
 
+    companion object {
+        internal fun parseDisallowedBreakIds(setting: String?): Set<String> = setting
+            ?.split(',')
+            ?.asSequence()
+            ?.map { it.trim().removePrefix("minecraft:").lowercase(Locale.ENGLISH) }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            .orEmpty()
+    }
+
     private fun resetProfilesToAirOnly() {
         profiles.clear()
         profileToId.clear()
         uploadedCount = 0
+        needsUpload = false
         // Archetype 0 is unconditionally pure replaceable AIR
         registerProfile(
             VoxelArchetypeProfile(
@@ -181,6 +210,12 @@ class VoxelArchetypeRegistry {
         if (stateIdToArchetype.size >= totalStates && totalStates > 0 && (registeredWithBoundTags || !tagsNowBound)) {
             return
         }
+        if (!disallowedInitialized) {
+            disallowedBreakIds = runCatching {
+                parseDisallowedBreakIds(BaritoneService.getSetting("blocksToDisallowBreaking"))
+            }.getOrDefault(emptySet())
+            disallowedInitialized = true
+        }
         if (stateIdToArchetype.isNotEmpty() && tagsNowBound && !registeredWithBoundTags) {
             resetProfilesToAirOnly()
         }
@@ -193,6 +228,40 @@ class VoxelArchetypeRegistry {
         }
         stateIdToArchetype = map
         registeredWithBoundTags = tagsNowBound
+        needsUpload = true
+    }
+
+    /**
+     * Reconciles user-protected blocks from Baritone's `blocksToDisallowBreaking` without
+     * renumbering existing archetype IDs. Returns `true` when any block state mapping changed.
+     */
+    @Synchronized
+    fun syncDisallowedBreakBlocks(setting: String?): Boolean {
+        val parsed = parseDisallowedBreakIds(setting)
+        disallowedInitialized = true
+        if (parsed == disallowedBreakIds) return false
+        val changedIds = (disallowedBreakIds - parsed) + (parsed - disallowedBreakIds)
+        disallowedBreakIds = parsed
+        if (stateIdToArchetype.isEmpty()) return true
+        val totalStates = Block.BLOCK_STATE_REGISTRY.size()
+        val tagsNowBound = registeredWithBoundTags
+        val updated = stateIdToArchetype.copyOf()
+        var anyStateChanged = false
+        for (rawId in 0 until minOf(totalStates, updated.size)) {
+            val state = Block.BLOCK_STATE_REGISTRY.byId(rawId) ?: continue
+            val path = BuiltInRegistries.BLOCK.getKey(state.block).path.lowercase(Locale.ENGLISH)
+            if (path !in changedIds) continue
+            val newId = registerProfile(classifyBlockState(state, tagsNowBound)).toShort()
+            if (updated[rawId] != newId) {
+                updated[rawId] = newId
+                anyStateChanged = true
+            }
+        }
+        if (anyStateChanged) {
+            stateIdToArchetype = updated
+            needsUpload = true
+        }
+        return anyStateChanged
     }
 
     fun archetypeIdOf(state: BlockState): Int {
@@ -225,6 +294,7 @@ class VoxelArchetypeRegistry {
         if (ctx == 0L || profiles.isEmpty()) return
         TungstenNative.setArchetypes(ctx, nativeTable, profiles.size)
         uploadedCount = profiles.size
+        needsUpload = false
     }
 
     /** The registered `VoxelPhysicsProps` table exactly as [uploadToNative] sends it (prediction traces). */
@@ -236,7 +306,7 @@ class VoxelArchetypeRegistry {
 
     @Synchronized
     fun uploadIfDirty(ctx: Long) {
-        if (uploadedCount != profiles.size) {
+        if (needsUpload || uploadedCount != profiles.size) {
             uploadToNative(ctx)
         }
     }
@@ -384,13 +454,33 @@ class VoxelArchetypeRegistry {
             block === Blocks.NETHER_PORTAL ||
             block === Blocks.END_PORTAL
 
+    private fun isProtectedContainerOrSpawner(block: Block): Boolean =
+        block is ChestBlock ||
+            block is BarrelBlock ||
+            block is ShulkerBoxBlock ||
+            block is SpawnerBlock ||
+            block is AbstractFurnaceBlock ||
+            block is HopperBlock ||
+            block is DispenserBlock ||
+            block is BrewingStandBlock ||
+            block is BeaconBlock ||
+            block is EnderChestBlock
+
+    private fun isDisallowedToBreak(block: Block): Boolean {
+        if (disallowedBreakIds.isEmpty()) return false
+        val path = BuiltInRegistries.BLOCK.getKey(block).path.lowercase(Locale.ENGLISH)
+        return path in disallowedBreakIds
+    }
+
     private fun quantizeBreakTicks(state: BlockState, block: Block, destroySpeed: Float): Float {
         if (destroySpeed < 0f ||
             block === Blocks.BEDROCK ||
             block === Blocks.BARRIER ||
             block === Blocks.END_PORTAL_FRAME ||
             block === Blocks.REINFORCED_DEEPSLATE ||
-            block is LiquidBlock
+            block is LiquidBlock ||
+            isProtectedContainerOrSpawner(block) ||
+            isDisallowedToBreak(block)
         ) {
             return Float.POSITIVE_INFINITY
         }
@@ -520,7 +610,32 @@ class VoxelArchetypeRegistry {
                 breakTicks = breakTicks,
             )
         }
-        if (block is FenceBlock || block is WallBlock || (block is FenceGateBlock && !state.getValue(FenceGateBlock.OPEN))) {
+        if (block is DoorBlock && (state.getValue(DoorBlock.OPEN) || block.type().canOpenByHand())) {
+            // Open doors are walkable; closed hand-openable doors (wooden/copper) are passable to the
+            // planner and auto-opened by TungstenEngine on approach, while closed iron doors stay solid.
+            return VoxelArchetypeProfile(
+                shapeKind = VoxelShapeKind.EMPTY,
+                fluidLevel = fluidLevel,
+                flags = flags,
+                slipperiness = slip,
+                velMulXZ = velXZ,
+                velMulY = velY,
+                breakTicks = breakTicks,
+            )
+        }
+        if (block is FenceGateBlock) {
+            // Fence gates are always hand-openable in vanilla; TungstenEngine opens closed gates on approach.
+            return VoxelArchetypeProfile(
+                shapeKind = VoxelShapeKind.EMPTY,
+                fluidLevel = fluidLevel,
+                flags = flags,
+                slipperiness = slip,
+                velMulXZ = velXZ,
+                velMulY = velY,
+                breakTicks = breakTicks,
+            )
+        }
+        if (block is FenceBlock || block is WallBlock) {
             return VoxelArchetypeProfile(
                 shapeKind = VoxelShapeKind.FENCE_WALL_1_5,
                 fluidLevel = fluidLevel,

@@ -34,5 +34,7 @@ On unsupported architectures or if the native library cannot load, MeteorBounce 
 
 ## Optional Companion Mods
 
+MeteorBounce includes an **Ed25519-verified Companion Mod Downloader** (accessible from the Title Screen, Global Settings, first-run prompt, or `.mb mods`) with 23 curated Fabric performance/QoL mods plus live Modrinth search, SHA-512 verification, and local JAR collision guards:
+
 - **ViaFabricPlus 4.6.1+**: Connect to servers running other Minecraft versions (older ViaFabricPlus versions are blocked by `fabric.mod.json` `breaks` to prevent crashes).
-- **Sodium / Iris**: Fully compatible with MeteorBounce's HUD and render hooks for higher FPS and shader packs.
+- **Sodium / Iris / Lithium / ImmediatelyFast / Mod Menu**: Fully compatible with MeteorBounce's HUD and render hooks for higher FPS, shader packs, and mod management.

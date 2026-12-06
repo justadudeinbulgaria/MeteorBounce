@@ -1,5 +1,8 @@
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -19,9 +22,11 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -35,10 +40,18 @@ import java.util.regex.Pattern;
  *       --mc <mcVer> --repo <owner/repo> --out-dir <dir> [--notes <text>]
  *   java tools/ReleaseSigner.java verify --pubkey <spkiBase64> --manifest <manifestPath>
  *       --sig <sigPath> [--jar <jarPath>]
+ *   java tools/ReleaseSigner.java sign-catalog --key <privateKeyPath> --catalog <catalogPath>
+ *       [--sig <sigOut>] [--repo <owner/repo>]
+ *   java tools/ReleaseSigner.java verify-catalog --pubkey <spkiBase64> --catalog <catalogPath>
+ *       --sig <sigPath> [--repo <owner/repo>]
  */
 public final class ReleaseSigner {
 
     private static final int ED25519_SIGNATURE_BYTES = 64;
+    private static final String DEFAULT_REPO_SLUG = "justadudeinbulgaria/MeteorBounce";
+    private static final String CATALOG_SCHEMA = "meteorbounce.companion-catalog.v1";
+    private static final Set<String> SIGN_CATALOG_OPTIONS = Set.of("--key", "--catalog", "--sig", "--repo");
+    private static final Set<String> VERIFY_CATALOG_OPTIONS = Set.of("--pubkey", "--catalog", "--sig", "--repo");
     private static final Pattern REPO_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$");
     private static final Pattern VERSION_PATTERN = Pattern.compile("^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$");
     private static final Pattern MC_PATTERN = Pattern.compile("^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$");
@@ -59,6 +72,8 @@ public final class ReleaseSigner {
                 case "keygen" -> runKeygen(args);
                 case "sign" -> runSign(args);
                 case "verify" -> runVerify(args);
+                case "sign-catalog" -> runSignCatalog(args);
+                case "verify-catalog" -> runVerifyCatalog(args);
                 default -> {
                     System.err.println("Unknown subcommand: " + args[0]);
                     printUsage();
@@ -75,10 +90,12 @@ public final class ReleaseSigner {
         System.out.println("""
             MeteorBounce Ed25519 Release Signer (JDK 25)
             Subcommands:
-              keygen <privateKeyPath> [--force]
-              sign   --key <privateKeyPath> --jar <jarPath> --version <ver> --mc <mcVer> \\
-                     --repo <owner/repo> --out-dir <dir> [--notes <text>]
-              verify --pubkey <spkiBase64> --manifest <manifestPath> --sig <sigPath> [--jar <jarPath>]
+              keygen         <privateKeyPath> [--force]
+              sign           --key <privateKeyPath> --jar <jarPath> --version <ver> --mc <mcVer> \\
+                             --repo <owner/repo> --out-dir <dir> [--notes <text>]
+              verify         --pubkey <spkiBase64> --manifest <manifestPath> --sig <sigPath> [--jar <jarPath>]
+              sign-catalog   --key <privateKeyPath> --catalog <catalogPath> [--sig <sigOut>] [--repo <owner/repo>]
+              verify-catalog --pubkey <spkiBase64> --catalog <catalogPath> --sig <sigPath> [--repo <owner/repo>]
             """);
     }
 
@@ -165,15 +182,7 @@ public final class ReleaseSigner {
             repo, version, mcVersion, jarName, jarSha256, jarSizeBytes, releaseUrl, releasedAt, notes
         );
         byte[] manifestBytes = manifestJson.getBytes(StandardCharsets.UTF_8);
-
-        Signature signer = Signature.getInstance("Ed25519");
-        signer.initSign(privateKey);
-        signer.update(manifestBytes);
-        byte[] sigBytes = signer.sign();
-        if (sigBytes.length != ED25519_SIGNATURE_BYTES) {
-            throw new GeneralSecurityException("Unexpected Ed25519 signature length: " + sigBytes.length);
-        }
-        String sigBase64 = Base64.getEncoder().encodeToString(sigBytes);
+        String sigBase64 = signEd25519(privateKey, manifestBytes);
 
         Files.createDirectories(outDir);
         Path manifestPath = outDir.resolve("release-manifest.json");
@@ -195,24 +204,9 @@ public final class ReleaseSigner {
         Path sigPath = Path.of(requireOption(opts, "--sig")).toAbsolutePath().normalize();
         String jarOpt = opts.get("--jar");
 
-        byte[] spkiBytes = Base64.getDecoder().decode(pubkeyBase64);
-        PublicKey publicKey = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(spkiBytes));
-
+        DecodedPublicKey decodedKey = decodePublicKey(pubkeyBase64);
         byte[] manifestBytes = Files.readAllBytes(manifestPath);
-        String sigBase64 = Files.readString(sigPath, StandardCharsets.UTF_8).trim();
-        byte[] sigBytes = Base64.getDecoder().decode(sigBase64);
-        if (sigBytes.length != ED25519_SIGNATURE_BYTES) {
-            throw new GeneralSecurityException(
-                "Invalid Ed25519 signature length: expected 64 bytes, got " + sigBytes.length
-            );
-        }
-
-        Signature verifier = Signature.getInstance("Ed25519");
-        verifier.initVerify(publicKey);
-        verifier.update(manifestBytes);
-        if (!verifier.verify(sigBytes)) {
-            throw new GeneralSecurityException("Ed25519 signature verification FAILED");
-        }
+        verifyEd25519(decodedKey.publicKey(), manifestBytes, sigPath);
 
         String manifestText = new String(manifestBytes, StandardCharsets.UTF_8);
         Map<String, Object> manifest = parseFlatJsonObject(manifestText);
@@ -249,10 +243,159 @@ public final class ReleaseSigner {
         }
 
         System.out.println("VERIFIED_OK=true");
-        System.out.println("KEY_FINGERPRINT_SHA256=SHA256:" + sha256Hex(spkiBytes));
+        System.out.println("KEY_FINGERPRINT_SHA256=SHA256:" + sha256Hex(decodedKey.spkiBytes()));
         System.out.println("VERSION=" + requireStringField(manifest, "version"));
         System.out.println("MINECRAFT_VERSION=" + requireStringField(manifest, "minecraftVersion"));
         System.out.println("JAR_NAME=" + jarName);
+    }
+
+    private static void runSignCatalog(String[] args) throws IOException, GeneralSecurityException {
+        Map<String, String> opts = parseOptions(args, 1);
+        validateAllowedOptions(opts, SIGN_CATALOG_OPTIONS);
+
+        Path keyPath = Path.of(requireOption(opts, "--key")).toAbsolutePath().normalize();
+        Path catalogPath = Path.of(requireOption(opts, "--catalog")).toAbsolutePath().normalize();
+        Path sigPath = opts.containsKey("--sig")
+            ? Path.of(requireOption(opts, "--sig")).toAbsolutePath().normalize()
+            : Path.of(catalogPath + ".sig");
+        String expectedRepo = resolveRepoOption(opts);
+
+        if (!Files.isRegularFile(catalogPath)) {
+            throw new IllegalArgumentException("Catalog file not found: " + catalogPath);
+        }
+
+        byte[] catalogBytes = Files.readAllBytes(catalogPath);
+        CatalogMetadata meta = validateCatalogBytes(catalogBytes, expectedRepo);
+        PrivateKey privateKey = loadPrivateKey(keyPath);
+        String sigBase64 = signEd25519(privateKey, catalogBytes);
+
+        Path sigParent = sigPath.getParent();
+        if (sigParent != null) {
+            Files.createDirectories(sigParent);
+        }
+        Files.writeString(sigPath, sigBase64 + "\n", StandardCharsets.UTF_8);
+
+        System.out.println("CATALOG_PATH=" + catalogPath);
+        System.out.println("SIGNATURE_PATH=" + sigPath);
+        System.out.println("REPO=" + meta.repo());
+        System.out.println("CATALOG_VERSION=" + meta.catalogVersion());
+        System.out.println("MOD_COUNT=" + meta.modCount());
+    }
+
+    private static void runVerifyCatalog(String[] args) throws IOException, GeneralSecurityException {
+        Map<String, String> opts = parseOptions(args, 1);
+        validateAllowedOptions(opts, VERIFY_CATALOG_OPTIONS);
+
+        String pubkeyBase64 = requireOption(opts, "--pubkey").trim();
+        Path catalogPath = Path.of(requireOption(opts, "--catalog")).toAbsolutePath().normalize();
+        Path sigPath = Path.of(requireOption(opts, "--sig")).toAbsolutePath().normalize();
+        String expectedRepo = resolveRepoOption(opts);
+
+        if (!Files.isRegularFile(catalogPath)) {
+            throw new IllegalArgumentException("Catalog file not found: " + catalogPath);
+        }
+        if (!Files.isRegularFile(sigPath)) {
+            throw new IllegalArgumentException("Signature file not found: " + sigPath);
+        }
+
+        DecodedPublicKey decodedKey = decodePublicKey(pubkeyBase64);
+        byte[] catalogBytes = Files.readAllBytes(catalogPath);
+
+        // Always verify the Ed25519 signature over the exact UTF-8 bytes before parsing JSON.
+        verifyEd25519(decodedKey.publicKey(), catalogBytes, sigPath);
+        CatalogMetadata meta = validateCatalogBytes(catalogBytes, expectedRepo);
+
+        System.out.println("VERIFIED_OK=true");
+        System.out.println("KEY_FINGERPRINT_SHA256=SHA256:" + sha256Hex(decodedKey.spkiBytes()));
+        System.out.println("REPO=" + meta.repo());
+        System.out.println("CATALOG_VERSION=" + meta.catalogVersion());
+        System.out.println("MOD_COUNT=" + meta.modCount());
+    }
+
+    private static String signEd25519(PrivateKey privateKey, byte[] payload) throws GeneralSecurityException {
+        Signature signer = Signature.getInstance("Ed25519");
+        signer.initSign(privateKey);
+        signer.update(payload);
+        byte[] sigBytes = signer.sign();
+        if (sigBytes.length != ED25519_SIGNATURE_BYTES) {
+            throw new GeneralSecurityException("Unexpected Ed25519 signature length: " + sigBytes.length);
+        }
+        return Base64.getEncoder().encodeToString(sigBytes);
+    }
+
+    private static DecodedPublicKey decodePublicKey(String pubkeyBase64) throws GeneralSecurityException {
+        byte[] spkiBytes = Base64.getDecoder().decode(pubkeyBase64);
+        PublicKey publicKey = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(spkiBytes));
+        return new DecodedPublicKey(spkiBytes, publicKey);
+    }
+
+    private static void verifyEd25519(PublicKey publicKey, byte[] payload, Path sigPath)
+        throws IOException, GeneralSecurityException {
+        String sigBase64 = Files.readString(sigPath, StandardCharsets.UTF_8).trim();
+        byte[] sigBytes = Base64.getDecoder().decode(sigBase64);
+        if (sigBytes.length != ED25519_SIGNATURE_BYTES) {
+            throw new GeneralSecurityException(
+                "Invalid Ed25519 signature length: expected 64 bytes, got " + sigBytes.length
+            );
+        }
+        Signature verifier = Signature.getInstance("Ed25519");
+        verifier.initVerify(publicKey);
+        verifier.update(payload);
+        if (!verifier.verify(sigBytes)) {
+            throw new GeneralSecurityException("Ed25519 signature verification FAILED");
+        }
+    }
+
+    private static String resolveRepoOption(Map<String, String> opts) {
+        String repo = opts.containsKey("--repo") ? requireOption(opts, "--repo").trim() : DEFAULT_REPO_SLUG;
+        if (!REPO_PATTERN.matcher(repo).matches()) {
+            throw new IllegalArgumentException("Invalid repo slug: " + repo);
+        }
+        return repo;
+    }
+
+    private static CatalogMetadata validateCatalogBytes(byte[] catalogBytes, String expectedRepo)
+        throws CharacterCodingException {
+        if (catalogBytes.length == 0) {
+            throw new IllegalArgumentException("Catalog file is empty");
+        }
+        String catalogText = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(catalogBytes))
+            .toString();
+
+        Map<String, Object> root = parseJsonObject(catalogText);
+        String schema = requireStringField(root, "schema");
+        if (!CATALOG_SCHEMA.equals(schema)) {
+            throw new IllegalArgumentException("Unsupported catalog schema: " + schema);
+        }
+        String repo = requireStringField(root, "repo");
+        if (!REPO_PATTERN.matcher(repo).matches() || !expectedRepo.equals(repo)) {
+            throw new IllegalArgumentException(
+                "Catalog repo mismatch: expected " + expectedRepo + ", got " + repo
+            );
+        }
+        long catalogVersion = requireLongField(root, "catalogVersion");
+        if (catalogVersion < 1L) {
+            throw new IllegalArgumentException("Catalog catalogVersion must be >= 1, got " + catalogVersion);
+        }
+        Object modsObj = root.get("mods");
+        if (!(modsObj instanceof List<?> mods)) {
+            throw new IllegalArgumentException("Missing or non-array catalog field: mods");
+        }
+        for (int i = 0; i < mods.size(); i++) {
+            if (!(mods.get(i) instanceof Map<?, ?>)) {
+                throw new IllegalArgumentException("Catalog mods[" + i + "] must be a JSON object");
+            }
+        }
+        return new CatalogMetadata(repo, catalogVersion, mods.size());
+    }
+
+    private record DecodedPublicKey(byte[] spkiBytes, PublicKey publicKey) {
+    }
+
+    private record CatalogMetadata(String repo, long catalogVersion, int modCount) {
     }
 
     private static PrivateKey loadPrivateKey(Path keyPath) throws IOException, GeneralSecurityException {
@@ -354,14 +497,18 @@ public final class ReleaseSigner {
     }
 
     private static Map<String, Object> parseFlatJsonObject(String json) {
+        return parseJsonObject(json);
+    }
+
+    private static Map<String, Object> parseJsonObject(String json) {
         JsonReader reader = new JsonReader(json);
-        return reader.parseObject();
+        return reader.parseRootObject();
     }
 
     private static String requireStringField(Map<String, Object> obj, String key) {
         Object value = obj.get(key);
         if (!(value instanceof String s) || s.isEmpty()) {
-            throw new IllegalArgumentException("Missing or non-string manifest field: " + key);
+            throw new IllegalArgumentException("Missing or non-string JSON field: " + key);
         }
         return s;
     }
@@ -369,7 +516,7 @@ public final class ReleaseSigner {
     private static long requireLongField(Map<String, Object> obj, String key) {
         Object value = obj.get(key);
         if (!(value instanceof Long l)) {
-            throw new IllegalArgumentException("Missing or non-integer manifest field: " + key);
+            throw new IllegalArgumentException("Missing or non-integer JSON field: " + key);
         }
         return l;
     }
@@ -386,6 +533,14 @@ public final class ReleaseSigner {
             i += 2;
         }
         return opts;
+    }
+
+    private static void validateAllowedOptions(Map<String, String> opts, Set<String> allowed) {
+        for (String key : opts.keySet()) {
+            if (!allowed.contains(key)) {
+                throw new IllegalArgumentException("Unknown option: " + key);
+            }
+        }
     }
 
     private static String requireOption(Map<String, String> opts, String key) {
@@ -441,47 +596,94 @@ public final class ReleaseSigner {
         return out;
     }
 
-    /** Minimal RFC 8259 JSON parser for flat release manifests (strings & 64-bit integers). */
+    /** Minimal RFC 8259 JSON parser (objects, arrays, strings, numbers, booleans, null). */
     private static final class JsonReader {
+        private static final int MAX_DEPTH = 64;
         private final String s;
         private int pos;
+        private int depth;
 
         JsonReader(String s) {
             this.s = s;
         }
 
-        Map<String, Object> parseObject() {
+        Map<String, Object> parseRootObject() {
             skipWhitespace();
-            expect('{');
-            Map<String, Object> map = new LinkedHashMap<>();
-            skipWhitespace();
-            if (peek('}')) {
-                pos++;
-                return map;
-            }
-            while (true) {
-                skipWhitespace();
-                String key = parseString();
-                skipWhitespace();
-                expect(':');
-                skipWhitespace();
-                Object value = parseValue();
-                map.put(key, value);
-                skipWhitespace();
-                if (peek(',')) {
-                    pos++;
-                } else if (peek('}')) {
-                    pos++;
-                    break;
-                } else {
-                    throw new IllegalArgumentException("Expected ',' or '}' at position " + pos);
-                }
-            }
+            Map<String, Object> root = parseObject();
             skipWhitespace();
             if (pos != s.length()) {
                 throw new IllegalArgumentException("Trailing content after JSON object at position " + pos);
             }
-            return map;
+            return root;
+        }
+
+        private Map<String, Object> parseObject() {
+            enterNesting();
+            try {
+                expect('{');
+                Map<String, Object> map = new LinkedHashMap<>();
+                skipWhitespace();
+                if (peek('}')) {
+                    pos++;
+                    return map;
+                }
+                while (true) {
+                    skipWhitespace();
+                    String key = parseString();
+                    skipWhitespace();
+                    expect(':');
+                    skipWhitespace();
+                    Object value = parseValue();
+                    map.put(key, value);
+                    skipWhitespace();
+                    if (peek(',')) {
+                        pos++;
+                    } else if (peek('}')) {
+                        pos++;
+                        break;
+                    } else {
+                        throw new IllegalArgumentException("Expected ',' or '}' at position " + pos);
+                    }
+                }
+                return map;
+            } finally {
+                depth--;
+            }
+        }
+
+        private List<Object> parseArray() {
+            enterNesting();
+            try {
+                expect('[');
+                List<Object> list = new ArrayList<>();
+                skipWhitespace();
+                if (peek(']')) {
+                    pos++;
+                    return list;
+                }
+                while (true) {
+                    skipWhitespace();
+                    list.add(parseValue());
+                    skipWhitespace();
+                    if (peek(',')) {
+                        pos++;
+                    } else if (peek(']')) {
+                        pos++;
+                        break;
+                    } else {
+                        throw new IllegalArgumentException("Expected ',' or ']' at position " + pos);
+                    }
+                }
+                return list;
+            } finally {
+                depth--;
+            }
+        }
+
+        private void enterNesting() {
+            if (++depth > MAX_DEPTH) {
+                throw new IllegalArgumentException("JSON nesting exceeds maximum depth " + MAX_DEPTH);
+            }
         }
 
         private Object parseValue() {
@@ -489,13 +691,28 @@ public final class ReleaseSigner {
                 throw new IllegalArgumentException("Unexpected end of JSON");
             }
             char c = s.charAt(pos);
-            if (c == '"') {
-                return parseString();
+            return switch (c) {
+                case '{' -> parseObject();
+                case '[' -> parseArray();
+                case '"' -> parseString();
+                case 't' -> parseLiteral("true", Boolean.TRUE);
+                case 'f' -> parseLiteral("false", Boolean.FALSE);
+                case 'n' -> parseLiteral("null", null);
+                default -> {
+                    if (c == '-' || (c >= '0' && c <= '9')) {
+                        yield parseNumber();
+                    }
+                    throw new IllegalArgumentException("Unsupported JSON value at position " + pos);
+                }
+            };
+        }
+
+        private Object parseLiteral(String literal, Object value) {
+            if (!s.startsWith(literal, pos)) {
+                throw new IllegalArgumentException("Invalid JSON literal at position " + pos);
             }
-            if (c == '-' || (c >= '0' && c <= '9')) {
-                return parseLong();
-            }
-            throw new IllegalArgumentException("Unsupported JSON value at position " + pos);
+            pos += literal.length();
+            return value;
         }
 
         private String parseString() {
@@ -537,15 +754,56 @@ public final class ReleaseSigner {
             throw new IllegalArgumentException("Unterminated JSON string");
         }
 
-        private Long parseLong() {
+        private Number parseNumber() {
             int start = pos;
-            if (s.charAt(pos) == '-') {
+            if (peek('-')) {
                 pos++;
             }
+            if (pos >= s.length()) {
+                throw new IllegalArgumentException("Invalid JSON number at position " + start);
+            }
+            if (s.charAt(pos) == '0') {
+                pos++;
+                if (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') {
+                    throw new IllegalArgumentException("Leading zero in JSON number at position " + start);
+                }
+            } else if (s.charAt(pos) >= '1' && s.charAt(pos) <= '9') {
+                consumeDigits();
+            } else {
+                throw new IllegalArgumentException("Invalid JSON number at position " + start);
+            }
+
+            boolean isFloat = false;
+            if (peek('.')) {
+                isFloat = true;
+                pos++;
+                if (!consumeDigits()) {
+                    throw new IllegalArgumentException("Missing fraction digits in JSON number at position " + start);
+                }
+            }
+            if (peek('e') || peek('E')) {
+                isFloat = true;
+                pos++;
+                if (peek('+') || peek('-')) {
+                    pos++;
+                }
+                if (!consumeDigits()) {
+                    throw new IllegalArgumentException("Missing exponent digits in JSON number at position " + start);
+                }
+            }
+            String raw = s.substring(start, pos);
+            if (isFloat) {
+                return Double.valueOf(Double.parseDouble(raw));
+            }
+            return Long.valueOf(Long.parseLong(raw));
+        }
+
+        private boolean consumeDigits() {
+            int start = pos;
             while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') {
                 pos++;
             }
-            return Long.parseLong(s.substring(start, pos));
+            return pos > start;
         }
 
         private void skipWhitespace() {

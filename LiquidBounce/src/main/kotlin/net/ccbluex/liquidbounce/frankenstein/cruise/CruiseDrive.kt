@@ -69,7 +69,7 @@ internal object CruiseDrive {
         }
 
     /** The inputs of the phase machine for this tick. */
-    fun read(disengage: Boolean, phaseMs: Long): CruiseInputs {
+    fun read(disengage: Boolean, phaseMs: Long, newTaskStarted: Boolean = false): CruiseInputs {
         val status = BaritoneService.status
         val driving = driving
         // The flight has ended and something drives: that is the final walk, so its hand-off is over
@@ -86,6 +86,7 @@ internal object CruiseDrive {
             legPending = SmartTravelCoordinator.hasPendingFinalWalk || BaritoneService.queue.isRunning,
             disengage = disengage,
             phaseMs = phaseMs,
+            newTaskStarted = newTaskStarted,
         )
     }
 

@@ -85,6 +85,9 @@ void stepElytraTick(
     my *= 0.98f;
     mz *= 0.99f;
 
+    const float prevX = s.x;
+    const float prevY = s.y;
+    const float prevZ = s.z;
     const SimBox box{
         s.x - GLIDE_HALF_WIDTH, s.y, s.z - GLIDE_HALF_WIDTH,
         s.x + GLIDE_HALF_WIDTH, s.y + GLIDE_HEIGHT, s.z + GLIDE_HALF_WIDTH
@@ -107,9 +110,20 @@ void stepElytraTick(
     if (s.y < minSafeY) {
         s.belowMinY = 1u;
     }
+    constexpr uint32_t ELYTRA_HAZARD_FLAGS = VF_WATER | VF_LAVA | VF_HAZARD_LETHAL;
     const VoxelPhysicsProps& curProps = world.getPropsWorld(detail::fastFloor(s.x), detail::fastFloor(s.y), detail::fastFloor(s.z));
-    if ((curProps.flags & (VF_LAVA | VF_HAZARD_LETHAL)) != 0u) {
+    if ((curProps.flags & ELYTRA_HAZARD_FLAGS) != 0u) {
         s.collided = 1u;
+    }
+    if (s.collided == 0u && (ajuX * ajuX + ajuY * ajuY + ajuZ * ajuZ) > (0.75f * 0.75f)) {
+        const float midX = 0.5f * (prevX + s.x);
+        const float midY = 0.5f * (prevY + s.y);
+        const float midZ = 0.5f * (prevZ + s.z);
+        const VoxelPhysicsProps& midProps = world.getPropsWorld(detail::fastFloor(midX), detail::fastFloor(midY), detail::fastFloor(midZ));
+        if ((midProps.flags & ELYTRA_HAZARD_FLAGS) != 0u ||
+            static_cast<VoxelShapeType>(midProps.shapeType) == VoxelShapeType::FULL_CUBE) {
+            s.collided = 1u;
+        }
     }
 }
 

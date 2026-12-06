@@ -18,10 +18,15 @@
  */
 package net.ccbluex.liquidbounce.integration.interop.middleware
 
+import io.ktor.http.ContentType
 import io.ktor.http.Cookie
+import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createApplicationPlugin
+import io.ktor.server.response.respondText
 import io.ktor.server.websocket.WebSocketServerSession
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpInteropServer
+import net.ccbluex.liquidbounce.integration.interop.mcp.redactAuthCodeInUrl
 import net.ccbluex.liquidbounce.integration.interop.unauthorized
 import net.ccbluex.liquidbounce.integration.theme.ThemeManager
 import net.ccbluex.liquidbounce.utils.client.logger
@@ -33,20 +38,38 @@ object AuthConfig {
 
 class AuthPluginConfig {
     var authCode: String? = null
+    var mcpAuthToken: String? = null
 }
 
 val AuthPlugin = createApplicationPlugin(name = "AuthPlugin", createConfiguration = ::AuthPluginConfig) {
 
     onCall { call ->
         val code = pluginConfig.authCode ?: return@onCall
+        val mcpToken = pluginConfig.mcpAuthToken?.takeIf { it.isNotBlank() }
 
         val codeParam = call.request.queryParameters[AuthConfig.AUTH_CODE_PARAM]
 
-        if (codeParam != null && codeParam == code || isAuthenticated(call, code) || isTrustedExternalThemeCall(call)) {
+        if (codeParam != null && codeParam == code ||
+            isAuthenticated(call, code) ||
+            isMcpTokenAuthenticated(call, mcpToken) ||
+            isTrustedExternalThemeCall(call)
+        ) {
             return@onCall
         }
 
-        logger.warn("[Interop] Unauthenticated request to ${call.request.local.method.value} ${call.request.local.uri}")
+        if (isMcpOnlyRoute(call.request.local.uri) && McpInteropServer.isEndpointDisabled()) {
+            call.respondText(
+                text = McpInteropServer.DISABLED_ERROR_JSON,
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.Forbidden,
+            )
+            return@onCall
+        }
+
+        logger.warn(
+            "[Interop] Unauthenticated request to ${call.request.local.method.value} " +
+                redactAuthCodeInUrl(call.request.local.uri),
+        )
         call.unauthorized("Authentication required")
     }
 
@@ -89,14 +112,36 @@ fun isWebSocketAuthenticated(session: WebSocketServerSession, authCode: String):
     return isAuthenticated(session.call, authCode) || isTrustedExternalThemeCall(session.call)
 }
 
+internal fun isMcpOnlyRoute(uri: String): Boolean =
+    uri.substringBefore('?').substringBefore('#').trimEnd('/').equals("/mcp", ignoreCase = true)
+
+private fun isMcpTokenAuthenticated(call: ApplicationCall, mcpToken: String?): Boolean {
+    if (mcpToken.isNullOrBlank() || !isMcpOnlyRoute(call.request.local.uri)) {
+        return false
+    }
+
+    val authHeader = call.request.headers["Authorization"]
+    if (authHeader != null &&
+        authHeader.startsWith("Bearer ", ignoreCase = true) &&
+        authHeader.substring(7).trim() == mcpToken
+    ) {
+        return true
+    }
+
+    val customHeader = call.request.headers["X-Auth-Code"]
+    return customHeader != null && customHeader == mcpToken
+}
+
 /**
  * Route segments never served without the auth code, even to the active remote theme: they run
  * client commands (and through `.script`, arbitrary code), open files, read the clipboard, expose or
- * change the account session, send chat as the player, or quit the game.
+ * change the account session, send chat as the player, install/remove companion mods or client
+ * updates, or quit the game.
  */
 private val SENSITIVE_SEGMENTS = setOf(
     "command", "exit", "browse", "browsepath", "filedialog", "clipboard",
-    "session", "login", "logout", "cracked", "chat", "mcp", "update"
+    "session", "login", "logout", "cracked", "chat", "mcp", "update",
+    "companions"
 )
 
 internal fun isSensitiveInteropUri(uri: String): Boolean {
@@ -143,9 +188,8 @@ private fun decodePercentSegment(segment: String): String? {
  * through while a remote theme was active, so any web page could drive the client.
  */
 private fun isTrustedExternalThemeCall(call: ApplicationCall): Boolean {
-    val themeOrigin = ThemeManager.externalThemeOrigin ?: return false
     val requestOrigin = call.request.headers["Origin"] ?: return false
-    if (!requestOrigin.equals(themeOrigin, ignoreCase = true)) return false
-
-    return !isSensitiveInteropUri(call.request.local.uri)
+    if (isSensitiveInteropUri(call.request.local.uri)) return false
+    val themeOrigin = ThemeManager.externalThemeOrigin ?: return false
+    return requestOrigin.equals(themeOrigin, ignoreCase = true)
 }

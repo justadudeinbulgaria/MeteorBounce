@@ -19,6 +19,7 @@
 
 package net.ccbluex.liquidbounce.frankenstein.baritone
 
+import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RuleOverrides
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.cruise.CruiseCounters
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
@@ -128,9 +129,14 @@ object BaritoneService : EventListener {
     @Volatile
     private var started: StartedTask? = null
 
-    /** The blocks the running mine task asked for (empty when not mining) */
+    /** The blocks the running mine task asked for (empty when not mining). */
     internal val miningBlocks: List<String>
-        get() = started?.takeIf { status.process == BaritoneProcess.MINE }?.mineBlocks.orEmpty()
+        get() = started?.takeIf { it.process == BaritoneProcess.MINE }?.mineBlocks.orEmpty()
+
+    /** Monotonically incremented each time a new task starts (used by Cruise to detect new tasks after disengage). */
+    @Volatile
+    internal var taskEpoch: Long = 0L
+        private set
 
     /** Why the current task failed (path calculation); shown in the status and drives FAILED transitions */
     @Volatile
@@ -141,12 +147,20 @@ object BaritoneService : EventListener {
     var lastActionError: String? = null
         private set
 
+    internal fun clearLastActionError() {
+        lastActionError = null
+    }
+
     @Volatile
     private var lastFailureAt = 0L
 
     /** Baritone sent AT_GOAL since the current task started */
     @Volatile
     private var reachedGoal = false
+
+    /** Explicitly stopped via [stop]; cleared when a new task starts or once observed on an IDLE snapshot */
+    @Volatile
+    private var explicitlyStopped = false
 
     /** Who holds a pause; filled in by [BaritonePauseArbiter]. */
     internal var pausedBy: () -> List<String> = { emptyList() }
@@ -159,11 +173,55 @@ object BaritoneService : EventListener {
         else -> BaritoneStatus.IDLE.copy(available = true, source = source)
     }
 
+    /** Temporarily forces allowBreak=false and allowPlace=false via the highest-priority RuleOverrides walkOnly layer. */
+    internal class WalkOnlyGuard(
+        private val applyLayer: (Map<String, (String) -> String>) -> Unit,
+    ) {
+        @Volatile
+        private var active = false
+
+        val isActive: Boolean
+            @Synchronized get() = active
+
+        @Synchronized
+        fun engage() {
+            active = true
+            applyLayer(WALK_ONLY_OVERRIDES)
+        }
+
+        @Synchronized
+        fun clear() {
+            if (!active) return
+            active = false
+            applyLayer(emptyMap())
+        }
+
+        internal companion object {
+            val WALK_ONLY_OVERRIDES: Map<String, (String) -> String> = mapOf(
+                "allowBreak" to { "false" },
+                "allowPlace" to { "false" },
+            )
+        }
+    }
+
+    private val walkOnlyGuard = WalkOnlyGuard { overrides ->
+        RuleOverrides.setLayer(RuleOverrides.WALK_ONLY_LAYER, overrides)
+        RuleOverrides.reconcile()
+    }
+
+    internal val isWalkOnlyActive: Boolean
+        get() = walkOnlyGuard.isActive
+
     // Actions ------------------------------------------------------------------------------------
 
-    fun goto(goal: BaritoneGoal, owner: String = OWNER_USER, allowSmartUpgrade: Boolean = true): Boolean {
-        if (allowSmartUpgrade && ModuleBaritone.SmartSettings.autoUpgradeGoto && owner in USER_OWNERS &&
-            SmartAutomation.allows(SmartFeature.SMART_TRAVEL)
+    fun goto(
+        goal: BaritoneGoal,
+        owner: String = OWNER_USER,
+        allowSmartUpgrade: Boolean = true,
+        walkOnly: Boolean = false,
+    ): Boolean {
+        if (!walkOnly && allowSmartUpgrade && ModuleBaritone.SmartSettings.autoUpgradeGoto &&
+            owner in USER_OWNERS && SmartAutomation.allows(SmartFeature.SMART_TRAVEL)
         ) {
             val started = SmartTravelCoordinator.travel(goal, owner, report = true)
             // travel() also returns true for its ground fallback: only a flight it launched is marked
@@ -172,11 +230,13 @@ object BaritoneService : EventListener {
             }
             return started
         }
-        return act("goto", BaritoneProcess.GOTO, goal.describe(), owner) {
-            when (goal) {
-                is BaritoneGoal.Block -> BoatPilot.prepareSearch(goal.x, goal.z)
-                is BaritoneGoal.XZ -> BoatPilot.prepareSearch(goal.x, goal.z)
-                is BaritoneGoal.Y -> Unit
+        return act("goto", BaritoneProcess.GOTO, goal.describe(), owner, walkOnly = walkOnly) {
+            if (!walkOnly) {
+                when (goal) {
+                    is BaritoneGoal.Block -> BoatPilot.prepareSearch(goal.x, goal.z)
+                    is BaritoneGoal.XZ -> BoatPilot.prepareSearch(goal.x, goal.z)
+                    is BaritoneGoal.Y -> Unit
+                }
             }
             Api.goto(goal)
         }
@@ -217,12 +277,20 @@ object BaritoneService : EventListener {
     fun elytra(x: Int, z: Int, owner: String = OWNER_USER, targetY: Int? = null): Boolean {
         lastActionError = null
         if (owner in USER_OWNERS) takeOver()
-        if (available) guarded("stop") { Api.stop() }
         ElytraPilot.start(x, z, owner, targetY)?.let { return fail("elytra", it) }
+        // Only once the flight has started: stop stale ground/boat/Tungsten/walkOnly state
+        walkOnlyGuard.clear()
+        started = null
+        TungstenEngine.onNewBaritoneTask()
+        BoatPilot.stop()
+        if (available) guarded("stop") { Api.stop() }
         // Every flight starts here: a new one never inherits the mark of the one before it. Only once
         // it has started: a refused start leaves the flight in the air, and its mark, as they were
         SmartTravelCoordinator.automationFlight = false
         lastFailure = null
+        reachedGoal = false
+        explicitlyStopped = false
+        taskEpoch++
         logger.info("[Baritone] {} {} {} (by {})", BaritoneProcess.ELYTRA.label, x, z, owner)
         return true
     }
@@ -235,12 +303,25 @@ object BaritoneService : EventListener {
         act("build", BaritoneProcess.BUILD, schematic.fileName.toString(), owner) { Api.build(schematic) }
 
     /**
+     * Stops stale pilots and Tungsten's standalone target before replacing the active task.
+     * Overridable in unit tests.
+     */
+    internal var prepareNewTask: (owner: String) -> Unit = { taskOwner ->
+        TungstenEngine.onNewBaritoneTask()
+        BoatPilot.stop()
+        if (taskOwner != ElytraPilot.OWNER && taskOwner != SmartTravelCoordinator.OWNER) {
+            SmartTravelCoordinator.cancel()
+            ElytraPilot.requestLand("replaced")
+        }
+    }
+
+    /**
      * Ends what drives beside Baritone's own pathing: the pending final walk, the elytra pilot (it lands; its
      * own stop is not turned back on it), the boat pilot and Tungsten. None of it needs Baritone. A property
      * so the unit tests, which have no client, can watch it.
      */
     internal var stopDrivers: (owner: String) -> Unit = { owner ->
-        SmartTravelCoordinator.cancel()
+        if (owner != ElytraPilot.OWNER) SmartTravelCoordinator.cancel()
         if (owner != ElytraPilot.OWNER) ElytraPilot.requestLand("stopped")
         BoatPilot.stop()
         TungstenEngine.onBaritoneStopped()
@@ -253,7 +334,12 @@ object BaritoneService : EventListener {
     fun stop(owner: String = OWNER_USER) {
         val baritone = available
         if (baritone && owner in USER_OWNERS) takeOver()
+        reachedGoal = false
+        lastFailure = null
+        explicitlyStopped = true
+        if (owner != ElytraPilot.OWNER) started = null
         stopDrivers(owner)
+        walkOnlyGuard.clear()
         if (!baritone) return
         guarded("stop") { Api.stop() }
         logger.info("[Baritone] Stopped by {}", owner)
@@ -300,6 +386,7 @@ object BaritoneService : EventListener {
         process: BaritoneProcess,
         goalText: String,
         owner: String,
+        walkOnly: Boolean = false,
         validate: () -> String? = { null },
         task: () -> StartedTask = { StartedTask(process, goalText, owner) },
         crossinline action: () -> Boolean
@@ -312,16 +399,25 @@ object BaritoneService : EventListener {
         if (owner in USER_OWNERS) takeOver()
 
         val next = task()
+        prepareNewTask(owner)
+        val wasWalkOnly = walkOnlyGuard.isActive
+        if (walkOnly) walkOnlyGuard.engage()
         // The first search of a task reads a danger field built for where the player stands now
         beforeTask(next.mineBlocks)
         val ok = guarded(name) { action() } ?: false
         if (ok) {
+            if (!walkOnly) walkOnlyGuard.clear()
             started = next
             lastFailure = null
             reachedGoal = false
+            explicitlyStopped = false
+            taskEpoch++
             logger.info("[Baritone] {} {} (by {})", process.label, goalText, owner)
-        } else if (lastActionError == null) {
-            fail(name, "Baritone rejected the task")
+        } else {
+            if (walkOnly && !wasWalkOnly) walkOnlyGuard.clear()
+            if (lastActionError == null) {
+                fail(name, "Baritone rejected the task")
+            }
         }
         return ok
     }
@@ -345,7 +441,7 @@ object BaritoneService : EventListener {
         return base.copy(
             available = true, process = BaritoneProcess.ELYTRA, goalText = "${pilot.goal.x} ${pilot.goal.z}", goal = pilot.goal,
             distance = pilot.distance, etaTicks = null, progress = null, owner = pilot.owner, pathLength = null,
-            phase = pilot.phase.label,
+            phase = pilot.phase.label, explicitlyStopped = false,
         )
     }
 
@@ -393,30 +489,60 @@ object BaritoneService : EventListener {
     }
 
     internal fun onAtGoal() {
+        lastFailure = null
         reachedGoal = true
+    }
+
+    internal fun overlayStandalone(
+        base: BaritoneStatus,
+        standaloneActive: Boolean,
+        goalText: String?,
+        goalPos: BlockPos?,
+        distance: Double?,
+        fallbackOwner: String?,
+    ): BaritoneStatus {
+        if (!standaloneActive || base.process != BaritoneProcess.IDLE) return base
+        return base.copy(
+            process = BaritoneProcess.GOTO,
+            goalText = goalText ?: base.goalText,
+            goal = goalPos,
+            distance = distance,
+            owner = fallbackOwner ?: OWNER_USER,
+            reachedGoal = false,
+            explicitlyStopped = false,
+        )
     }
 
     private fun snapshot(): BaritoneStatus {
         if (!available) return status
         val raw = guarded("status") { Api.read() } ?: return status
-        val task = started?.takeIf { it.process == raw.process }
-        if (raw.process == BaritoneProcess.IDLE) started = null
-
-        val failure = lastFailure?.takeIf {
-            raw.process != BaritoneProcess.IDLE || System.currentTimeMillis() - lastFailureAt < FAILURE_SHOWN_MS
+        val standaloneActive = raw.process == BaritoneProcess.IDLE && !ElytraPilot.active && TungstenEngine.isStandaloneActive
+        val isIdle = raw.process == BaritoneProcess.IDLE && !standaloneActive
+        val task = started?.takeIf { it.process == raw.process || standaloneActive }
+        var stopped = false
+        var arrived = false
+        if (isIdle) {
+            started = null
+            if (walkOnlyGuard.isActive) walkOnlyGuard.clear()
+            stopped = explicitlyStopped
+            explicitlyStopped = false
+            arrived = reachedGoal
+            reachedGoal = false
         }
 
+        val failure = lastFailure?.takeIf {
+            !isIdle || System.currentTimeMillis() - lastFailureAt < FAILURE_SHOWN_MS
+        }
         val progress = task?.takeIf { it.process == BaritoneProcess.MINE }?.let {
             BaritoneProgress((countDrops(it.mineBlocks) - it.mineBaseline).coerceAtLeast(0), it.mineTarget)
         }
-
         val owner = when {
             raw.process == BaritoneProcess.IDLE -> null
             task != null -> task.owner
             else -> externalOwner() ?: "Baritone"
         }
 
-        return BaritoneStatus(
+        val base = BaritoneStatus(
             available = true,
             unavailableReason = null,
             source = source,
@@ -430,8 +556,19 @@ object BaritoneService : EventListener {
             lastFailure = failure,
             owner = owner,
             pathLength = raw.pathLength,
-            reachedGoal = reachedGoal && raw.process == BaritoneProcess.IDLE
-        ).also { if (raw.process == BaritoneProcess.IDLE) reachedGoal = false }
+            reachedGoal = arrived,
+            explicitlyStopped = stopped,
+        )
+        if (!standaloneActive) return base
+        val standalonePos = TungstenEngine.standaloneGoalPos
+        return overlayStandalone(
+            base = base,
+            standaloneActive = true,
+            goalText = TungstenEngine.standaloneGoalText ?: task?.goalText,
+            goalPos = standalonePos,
+            distance = standalonePos?.let { distanceTo(it, false) },
+            fallbackOwner = task?.owner,
+        )
     }
 
     private fun distanceTo(goal: BlockPos, horizontalOnly: Boolean): Double? {
@@ -461,6 +598,9 @@ object BaritoneService : EventListener {
     private val worldChangeHandler = handler<WorldChangeEvent> {
         started = null
         lastFailure = null
+        reachedGoal = false
+        explicitlyStopped = false
+        walkOnlyGuard.clear()
         if (available) {
             guarded("stop") { Api.stop() }
             status = BaritoneStatus.IDLE.copy(available = true, source = source)
@@ -599,7 +739,7 @@ object BaritoneService : EventListener {
             (primary().pathingBehavior as? baritone.behavior.PathingBehavior)?.cancelSegmentIfSafe()
         }
 
-        fun setSetting(name: String, value: String) {
+        fun setSetting(name: String, value: String, save: Boolean = true) {
             val settings = BaritoneAPI.getSettings()
             val setting = requireNotNull(settings.byLowerName[name.lowercase()]) { "unknown setting $name" }
             require(!SettingsUtil.javaOnlySetting(setting)) { "$name can only be changed from code" }
@@ -611,7 +751,7 @@ object BaritoneService : EventListener {
                 // Baritone looks the name up in byLowerName
                 SettingsUtil.parseAndApply(settings, setting.name.lowercase(), value)
             }
-            SettingsUtil.save(settings)
+            if (save) SettingsUtil.save(settings)
         }
 
         fun read(): RawState {

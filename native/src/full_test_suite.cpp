@@ -4600,6 +4600,673 @@ static void testGroup24_PredictionBenchmark(TestStats& stats) {
     tungsten_destroy_context(ctx);
 }
 
+static void testGroup25_Wave1NativePhysicsFixes(TestStats& stats) {
+    using namespace frankenstein::tungsten;
+    std::cout << "\n=== [TEST GROUP 25] Wave 1 Native Physics & Metal Fixes ===\n";
+
+    // Palette:
+    // 0=AIR, 1=STONE, 2=WATER, 3=LAVA, 4=SLIME, 5=TRAPDOOR_OPEN, 6=TRAPDOOR_BOTTOM,
+    // 7=SNOW_3LAYERS, 8=BOTTOM_SLAB, 9=BEDROCK
+    VoxelPhysicsProps table[10]{};
+    table[0].shapeType = static_cast<uint8_t>(VoxelShapeType::EMPTY);
+    table[0].flags = VF_REPLACEABLE;
+    table[0].slipperiness = 0.6f; table[0].velMulXZ = 1.0f; table[0].velMulY = 1.0f;
+
+    table[1] = table[0];
+    table[1].shapeType = static_cast<uint8_t>(VoxelShapeType::FULL_CUBE);
+    table[1].flags = VF_CAN_PLACE_AGAINST;
+    table[1].breakTicks = 15.0f;
+
+    table[2] = table[0];
+    table[2].flags = VF_WATER | VF_REPLACEABLE;
+    table[2].fluidLevel = 8;
+
+    table[3] = table[0];
+    table[3].flags = VF_LAVA | VF_HAZARD_LETHAL | VF_REPLACEABLE;
+    table[3].fluidLevel = 8;
+
+    table[4] = table[1];
+    table[4].flags = VF_CAN_PLACE_AGAINST | VF_SLIME;
+    table[4].slipperiness = 0.8f;
+
+    table[5] = table[0];
+    table[5].shapeType = static_cast<uint8_t>(VoxelShapeType::TRAPDOOR_OPEN);
+    table[5].shapeMeta = 0;
+    table[5].flags = VF_NONE;
+    table[5].breakTicks = 15.0f;
+
+    table[6] = table[0];
+    table[6].shapeType = static_cast<uint8_t>(VoxelShapeType::TRAPDOOR_BOTTOM);
+    table[6].flags = VF_NONE;
+    table[6].breakTicks = 15.0f;
+
+    table[7] = table[0];
+    table[7].shapeType = static_cast<uint8_t>(VoxelShapeType::SNOW_LAYER);
+    table[7].shapeMeta = 3; // 3 layers -> collision height 0.25
+    table[7].flags = VF_NONE;
+    table[7].breakTicks = 4.0f;
+
+    table[8] = table[0];
+    table[8].shapeType = static_cast<uint8_t>(VoxelShapeType::BOTTOM_SLAB);
+    table[8].flags = VF_NONE;
+    table[8].breakTicks = 15.0f;
+
+    table[9] = table[1];
+    table[9].flags = VF_CAN_PLACE_AGAINST | VF_AVOID_BREAKING;
+    table[9].breakTicks = INFINITY;
+
+    DangerSnapshot noDanger;
+    PlaceRefusalTable noRefusals;
+
+    // 25.1 (C1): Ground MPPI 180-deg / large-angle reversal turns cleanly with zero moonwalking (CPU SIMD + Metal GPU)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        for (int x = -6; x <= 36; ++x)
+            for (int z = -5; z <= 5; ++z)
+                wm.setBlock(x, 63, z, 1);
+
+        std::vector<uint32_t> handles;
+        std::vector<const uint16_t*> slabs;
+        const WorldViewPod pod = wm.buildWindowPod(15, 64, 0, 4, handles, slabs);
+        TungstenComputeRouter router(4);
+
+        const float corridor[6] = {0.5f, 64.0f, 0.5f, 30.5f, 64.0f, 0.5f};
+        // Desired yaw toward +X is -90 deg. Test yawErr = 180, +179, -179, +150, -150 across H=16 (CPU) and H=20 (GPU)
+        const float startYaws[5] = {90.0f, 91.0f, 89.0f, 120.0f, 60.0f};
+        const uint32_t horizons[2] = {16u, 20u};
+        int trialsPassed = 0;
+        int totalMoonwalkTicks = 0;
+
+        for (int hi = 0; hi < 2; ++hi) {
+            for (int ti = 0; ti < 5; ++ti) {
+                TungstenMppiController mppi;
+                MppiConfig cfg{};
+                cfg.mode = RolloutMode::PLAYER;
+                cfg.numSamples = 256;
+                cfg.horizonTicks = horizons[hi];
+                cfg.lambda = 6.0f;
+                cfg.yawNoiseDeg = 12.0f;
+                cfg.pitchNoiseDeg = 0.0f;
+                cfg.gcdStepDeg = 0.15f;
+                cfg.minSafeY = 50.0f;
+                cfg.allowGpu = (hi == 1); // H=16 on CPU SIMD, H=20 on Metal GPU!
+                cfg.lockYaw = false;
+                cfg.allowJump = (ti % 2 == 0);
+                cfg.allowSprint = true;
+
+                PlayerSimState p{};
+                p.x = 0.5f; p.y = 64.0f; p.z = 0.5f;
+                p.vy = -0.0784f;
+                p.yaw = startYaws[ti];
+                p.flags = PSF_ON_GROUND;
+                p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+
+                int moonwalkTicks = 0;
+                int alignedTick = -1;
+                float maxLatDrift = 0.0f;
+                for (int tick = 0; tick < 120; ++tick) {
+                    MppiStepOutput out{};
+                    mppi.step(router, wm, noDanger, &p, corridor, 2, cfg, out, nullptr, 0);
+                    if (out.optimalAction.forward < 0) ++moonwalkTicks;
+                    stepPlayerTick(p, out.optimalAction, pod);
+                    maxLatDrift = std::max(maxLatDrift, std::abs(p.z - 0.5f));
+                    const float yawErr = std::abs(detail::wrapDegreesF(-90.0f - p.yaw));
+                    if (alignedTick < 0 && yawErr < 25.0f) alignedTick = tick;
+                    if (std::hypot(p.x - 30.5f, p.z - 0.5f) < 1.2f) break;
+                }
+                totalMoonwalkTicks += moonwalkTicks;
+                if (moonwalkTicks == 0 && alignedTick >= 0 && alignedTick <= 12 &&
+                    maxLatDrift < 1.5f && std::hypot(p.x - 30.5f, p.z - 0.5f) < 1.5f) {
+                    ++trialsPassed;
+                } else {
+                    std::cerr << "     [DIAG C1] H=" << horizons[hi] << " yaw=" << startYaws[ti]
+                              << " jump=" << cfg.allowJump << " moon=" << moonwalkTicks
+                              << " align=" << alignedTick << " drift=" << maxLatDrift
+                              << " endX=" << p.x << " endZ=" << p.z << " endYaw=" << p.yaw << "\n";
+                }
+            }
+        }
+        stats.assert_true(trialsPassed == 10 && totalMoonwalkTicks == 0,
+                          "C1: Ground MPPI 180/179/150-deg reversals turn cleanly with 0 moonwalk ticks (10/10 trials, CPU & Metal)");
+
+        // Medium-range 2.8m 180-deg reversal must also turn cleanly without freezing on Anchor 15
+        {
+            const float medCorridor[6] = {0.5f, 64.0f, 0.5f, 3.3f, 64.0f, 0.5f};
+            TungstenMppiController mppi;
+            MppiConfig cfg{};
+            cfg.mode = RolloutMode::PLAYER;
+            cfg.numSamples = 256;
+            cfg.horizonTicks = 20;
+            cfg.lambda = 5.0f;
+            cfg.yawNoiseDeg = 12.0f;
+            cfg.pitchNoiseDeg = 0.0f;
+            cfg.gcdStepDeg = 0.15f;
+            cfg.minSafeY = 50.0f;
+            cfg.allowGpu = false;
+            cfg.lockYaw = false;
+            cfg.allowJump = false;
+            cfg.allowSprint = true;
+
+            PlayerSimState p{};
+            p.x = 0.5f; p.y = 64.0f; p.z = 0.5f; p.vy = -0.0784f; p.yaw = 90.0f;
+            p.flags = PSF_ON_GROUND; p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+            int backTicks = 0;
+            for (int tick = 0; tick < 35; ++tick) {
+                MppiStepOutput out{};
+                mppi.step(router, wm, noDanger, &p, medCorridor, 2, cfg, out, nullptr, 0);
+                if (out.optimalAction.forward < 0) ++backTicks;
+                stepPlayerTick(p, out.optimalAction, pod);
+                if (std::hypot(p.x - 3.3f, p.z - 0.5f) < 0.35f) break;
+            }
+            stats.assert_true(backTicks == 0 && std::hypot(p.x - 3.3f, p.z - 0.5f) < 0.5f,
+                              "C1: Medium-range 2.8m 180-deg turnaround reaches goal with 0 moonwalk ticks");
+        }
+
+        // lockYaw = true backward walk still works when facing away from goal
+        {
+            const float lockCorridor[6] = {0.5f, 64.0f, 0.5f, 10.5f, 64.0f, 0.5f};
+            TungstenMppiController mppi;
+            MppiConfig cfg{};
+            cfg.mode = RolloutMode::PLAYER;
+            cfg.numSamples = 256;
+            cfg.horizonTicks = 16;
+            cfg.lambda = 5.0f;
+            cfg.yawNoiseDeg = 12.0f;
+            cfg.gcdStepDeg = 0.15f;
+            cfg.minSafeY = 50.0f;
+            cfg.allowGpu = false;
+            cfg.lockYaw = true;
+            cfg.allowJump = false;
+            cfg.allowSprint = true;
+
+            PlayerSimState p{};
+            p.x = 0.5f; p.y = 64.0f; p.z = 0.5f; p.vy = -0.0784f; p.yaw = 90.0f;
+            p.flags = PSF_ON_GROUND; p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+            bool zeroYaw = true;
+            for (int tick = 0; tick < 25; ++tick) {
+                MppiStepOutput out{};
+                mppi.step(router, wm, noDanger, &p, lockCorridor, 2, cfg, out, nullptr, 0);
+                if (out.optimalAction.yawDelta != 0.0f) zeroYaw = false;
+                stepPlayerTick(p, out.optimalAction, pod);
+            }
+            stats.assert_true(zeroYaw && p.x > 4.0f,
+                              "C1: lockYaw=true preserves backward-walking strafe toward rear goal");
+        }
+
+        // wBackward Metal GPU vs CPU SIMD exact cost parity
+        {
+            constexpr uint32_t K = 256, H = 10; // 2560 ticks -> Metal GPU
+            PlayerSimState initP{};
+            initP.x = 0.5f; initP.y = 64.0f; initP.z = 0.5f; initP.vy = -0.0784f;
+            initP.yaw = 90.0f; initP.flags = PSF_ON_GROUND;
+            initP.speedAmp = -1; initP.jumpBoostAmp = -1; initP.levitationAmp = -1;
+            std::vector<ControlInput> ctrls(K * H);
+            for (uint32_t k = 0; k < K; ++k) {
+                for (uint32_t t = 0; t < H; ++t) {
+                    ctrls[k * H + t].forward = (k < K / 2) ? -1 : 1;
+                }
+            }
+            TrajectoryRef ref{};
+            ref.originX = 0; ref.originY = 64; ref.originZ = 0;
+            ref.goalX = 0.5f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 50.0f;
+            ref.wBackward = 16.0f;
+
+            std::vector<float> cG(K), cS(K);
+            BatchRolloutRequest reqG{};
+            reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+            reqG.singleInitialState = true; reqG.allowGpuDispatch = true;
+            reqG.initialStates = &initP; reqG.controlSequences = ctrls.data(); reqG.outCosts = cG.data();
+            BatchRolloutRequest reqS = reqG;
+            reqS.allowGpuDispatch = false; reqS.outCosts = cS.data();
+            router.evaluateBatch(wm, noDanger, ref, reqG);
+            router.evaluateBatch(wm, noDanger, ref, reqS);
+            float maxDiff = 0.0f;
+            for (uint32_t k = 0; k < K; ++k) maxDiff = std::max(maxDiff, std::abs(cG[k] - cS[k]));
+            stats.assert_true(maxDiff < 5e-2f && (cG[0] - cG[K - 1]) > 140.0f,
+                              "C1: Metal GPU vs CPU SIMD wBackward cost parity");
+        }
+    }
+
+    // 25.2 (H1): MacroPlanner refuses unexecutable 6-block dry cliff drop even with hasWaterBucket=true
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        for (int z = -2; z <= 2; ++z) {
+            for (int x = -2; x <= 2; ++x) wm.setBlock(x, 69, z, 1); // high ledge (feet y=70)
+            for (int x = 3; x <= 6; ++x) wm.setBlock(x, 63, z, 1);  // dry stone 6 blocks below (feet y=64)
+        }
+        MacroPlanSettings cfg{};
+        cfg.allowBreak = false;
+        cfg.allowPlace = false;
+        cfg.allowParkour = false;
+        cfg.hasWaterBucket = true;
+        cfg.maxFallNoWater = 3;
+        cfg.primaryTimeoutMs = 100.0f;
+        cfg.failureTimeoutMs = 150.0f;
+
+        MacroPlanResult dryCliff = planMacroRoute(wm, noDanger, noRefusals, 0, 70, 0, MacroGoal::exact(4, 64, 0), cfg);
+        stats.assert_true(!dryCliff.reachedGoal,
+                          "H1: MacroPlanner refuses unexecutable 6-block dry cliff drop even when hasWaterBucket=true");
+
+        // Water pool landing still allowed
+        wm.setBlock(3, 64, 0, 2); // water pool
+        MacroPlanResult waterDrop = planMacroRoute(wm, noDanger, noRefusals, 0, 70, 0, MacroGoal::exact(4, 64, 0), cfg);
+        stats.assert_true(waterDrop.reachedGoal,
+                          "H1: MacroPlanner still allows 6-block drop into an existing VF_WATER pool");
+
+        // Slime bounce landing still allowed
+        wm.setBlock(3, 64, 0, 0);
+        wm.setBlock(3, 63, 0, 4); // slime block
+        MacroPlanResult slimeDrop = planMacroRoute(wm, noDanger, noRefusals, 0, 70, 0, MacroGoal::exact(4, 64, 0), cfg);
+        stats.assert_true(slimeDrop.reachedGoal,
+                          "H1: MacroPlanner still allows 6-block drop onto VF_SLIME");
+    }
+
+    // 25.3 (H2): RouteHazards::segmentLethal checks vertical steps (PillarUp & DigDownward)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        wm.setBlock(0, 63, 0, 1); // safe stone floor
+
+        const bool safeUp = segmentLethal(wm, 0.5, 64.0, 0.5, 0.5, 65.0, 0.5, false);
+
+        // Overhead lava at srcY + 2 = 66 (destY + 1)
+        wm.setBlock(0, 66, 0, 3);
+        const bool lavaOverhead = segmentLethal(wm, 0.5, 64.0, 0.5, 0.5, 65.0, 0.5, false);
+        wm.setBlock(0, 66, 0, 0);
+
+        // Dest feet lava at destY = 65
+        wm.setBlock(0, 65, 0, 3);
+        const bool lavaAtDest = segmentLethal(wm, 0.5, 64.0, 0.5, 0.5, 65.0, 0.5, false);
+        wm.setBlock(0, 65, 0, 0);
+
+        // DigDownward into lava beneath floor: stone at 63, lava at 62
+        wm.setBlock(0, 62, 0, 3);
+        const bool lavaUnderDig = segmentLethal(wm, 0.5, 64.0, 0.5, 0.5, 63.0, 0.5, false);
+
+        stats.assert_true(!safeUp && lavaOverhead && lavaAtDest && lavaUnderDig,
+                          "H2: RouteHazards::segmentLethal detects overhead, dest, and under-floor hazards on vertical steps");
+    }
+
+    // 25.4 (H3): MacroPlanner never expands into unloaded chunks (positive & negative chunk coords)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        // Load ONLY chunk (0, 0): x=0..15, z=0..15
+        for (int x = 0; x <= 15; ++x)
+            for (int z = 0; z <= 15; ++z)
+                wm.setBlock(x, 63, z, 1);
+
+        MacroPlanSettings cfg{};
+        cfg.allowBreak = true;
+        cfg.allowPlace = true;
+        cfg.allowParkour = true;
+        cfg.allowSprint = true;
+        cfg.hasThrowaway = true;
+        cfg.primaryTimeoutMs = 100.0f;
+        cfg.failureTimeoutMs = 150.0f;
+
+        MacroPlanResult east = planMacroRoute(wm, noDanger, noRefusals, 14, 64, 8, MacroGoal::exact(18, 64, 8), cfg);
+        bool enteredEastUnloaded = false;
+        for (const auto& wp : east.waypoints) {
+            if ((wp.x >> 4) != 0 || (wp.z >> 4) != 0) enteredEastUnloaded = true;
+        }
+        MacroPlanResult west = planMacroRoute(wm, noDanger, noRefusals, 1, 64, 8, MacroGoal::exact(-2, 64, 8), cfg);
+        bool enteredWestUnloaded = false;
+        for (const auto& wp : west.waypoints) {
+            if ((wp.x >> 4) != 0 || (wp.z >> 4) != 0) enteredWestUnloaded = true;
+        }
+        stats.assert_true(!east.reachedGoal && !enteredEastUnloaded && !west.reachedGoal && !enteredWestUnloaded,
+                          "H3: MacroPlanner refuses to bridge or walk into unloaded chunks across +X and -X boundaries");
+    }
+
+    // 25.5 (H5 & M1): TRAPDOOR_OPEN passable & non-floor; TRAPDOOR_BOTTOM / thin SNOW_LAYER refused for +1Y ASCEND
+    {
+        stats.assert_true(!blocksBodyPassage(table[5]) && !canStandOnFloor(table[5]) && voxelCollisionHeight(table[5]) == 0.0f,
+                          "H5: TRAPDOOR_OPEN is passable (blocksBodyPassage=false) and not standable floor");
+
+        // Corridor with TRAPDOOR_OPEN at (2, 64, 0) walled in bedrock so planner must walk through open trapdoor
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        for (int x = 0; x <= 4; ++x) {
+            wm.setBlock(x, 63, 0, 1);
+            wm.setBlock(x, 64, -1, 9);
+            wm.setBlock(x, 64, 1, 9);
+            wm.setBlock(x, 65, -1, 9);
+            wm.setBlock(x, 65, 1, 9);
+            wm.setBlock(x, 66, 0, 9);
+        }
+        wm.setBlock(2, 64, 0, 5); // TRAPDOOR_OPEN
+        MacroPlanSettings cfg{};
+        cfg.allowBreak = false; cfg.allowPlace = false; cfg.allowParkour = false;
+        cfg.primaryTimeoutMs = 100.0f; cfg.failureTimeoutMs = 150.0f;
+
+        MacroPlanResult throughOpen = planMacroRoute(wm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(4, 64, 0), cfg);
+        stats.assert_true(throughOpen.reachedGoal,
+                          "H5: MacroPlanner routes cleanly through an open trapdoor without breaking");
+
+        // M1: ASCEND (+1Y) refused onto TRAPDOOR_BOTTOM (0.1875) and 3-layer SNOW_LAYER (0.25), allowed onto BOTTOM_SLAB (0.5)
+        WorldMirror ascWm(-64, 384);
+        ascWm.setArchetypeTable(table, 10);
+        for (int x = 0; x <= 3; ++x) ascWm.setBlock(x, 63, 0, 1);
+
+        ascWm.setBlock(2, 64, 0, 6); // TRAPDOOR_BOTTOM
+        MacroPlanResult ascTrap = planMacroRoute(ascWm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(2, 65, 0), cfg);
+
+        ascWm.setBlock(2, 64, 0, 7); // 3-layer SNOW_LAYER
+        MacroPlanResult ascSnow = planMacroRoute(ascWm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(2, 65, 0), cfg);
+
+        ascWm.setBlock(2, 64, 0, 8); // BOTTOM_SLAB (0.5 >= 0.45)
+        MacroPlanResult ascSlab = planMacroRoute(ascWm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(2, 65, 0), cfg);
+
+        stats.assert_true(!ascTrap.reachedGoal && !ascSnow.reachedGoal && ascSlab.reachedGoal,
+                          "M1: ASCEND (+1Y) rejects TRAPDOOR_BOTTOM and 3-layer snow (<0.45) while allowing BOTTOM_SLAB (0.5)");
+    }
+
+    // 25.6 (H8a): Elytra treats VF_WATER as collision hazard & midpoint check catches 1-block water/lava curtains (CPU & Metal)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        // 1-block water curtain at x=2, y=99..102, z=-2..2
+        for (int y = 99; y <= 102; ++y)
+            for (int z = -2; z <= 2; ++z)
+                wm.setBlock(2, y, z, 2); // VF_WATER
+        // 1-block lava curtain at x=2, y=99..102, z=6..10
+        for (int y = 99; y <= 102; ++y)
+            for (int z = 6; z <= 10; ++z)
+                wm.setBlock(2, y, z, 3); // VF_LAVA
+
+        std::vector<uint32_t> handles;
+        std::vector<const uint16_t*> slabs;
+        const WorldViewPod pod = wm.buildWindowPod(2, 100, 4, 2, handles, slabs);
+        ControlInput level{};
+
+        // Direct water entry
+        ElytraSimState directW{};
+        directW.x = 1.5f; directW.y = 100.5f; directW.z = 0.5f;
+        directW.vx = 0.6f; directW.yaw = -90.0f; directW.pitch = 0.0f;
+        stepElytraTick(directW, level, pod, 10.0f);
+
+        // Fast tunnel through 1-block water curtain (1.2 -> ~2.8, midpoint ~2.0 inside x=2 water!)
+        ElytraSimState fastW{};
+        fastW.x = 1.2f; fastW.y = 100.5f; fastW.z = 0.5f;
+        fastW.vx = 1.6f; fastW.yaw = -90.0f; fastW.pitch = 0.0f;
+        stepElytraTick(fastW, level, pod, 10.0f);
+
+        // Fast tunnel through 1-block lava curtain (z=8.5)
+        ElytraSimState fastL{};
+        fastL.x = 1.2f; fastL.y = 100.5f; fastL.z = 8.5f;
+        fastL.vx = 1.6f; fastL.yaw = -90.0f; fastL.pitch = 0.0f;
+        stepElytraTick(fastL, level, pod, 10.0f);
+
+        stats.assert_true(directW.collided == 1u && fastW.collided == 1u && fastL.collided == 1u,
+                          "H8a: stepElytraTick flags collided on VF_WATER and fast midpoint-tunneled water/lava curtains");
+
+        // Metal GPU vs CPU SIMD parity on fast water/lava curtains
+        TungstenComputeRouter router(4);
+        constexpr uint32_t K = 256, H = 8; // 2048 ticks -> Metal GPU
+        std::vector<ElytraSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            ElytraSimState es{};
+            es.x = 1.2f; es.y = 100.5f;
+            es.z = (k % 3 == 0) ? 0.5f : ((k % 3 == 1) ? 8.5f : -6.5f); // water, lava, clear air
+            es.vx = (k % 2 == 0) ? 1.6f : 0.6f;
+            es.yaw = -90.0f; es.pitch = 0.0f;
+            inits[k] = es;
+        }
+        TrajectoryRef ref{};
+        ref.originX = 2; ref.originY = 100; ref.originZ = 4;
+        ref.goalX = 20.0f; ref.goalY = 100.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+
+        std::vector<float> cGpu(K), cSimd(K);
+        std::vector<ElytraSimState> tGpu(K), tSimd(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::ELYTRA; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cGpu.data(); reqG.outTerminalStates = tGpu.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cSimd.data(); reqS.outTerminalStates = tSimd.data();
+
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+        int mismatch = 0, waterLethal = 0;
+        for (uint32_t k = 0; k < K; ++k) {
+            bool lG = cGpu[k] >= 1e8f, lS = cSimd[k] >= 1e8f;
+            if (lG != lS || tGpu[k].collided != tSimd[k].collided) ++mismatch;
+            if ((k % 3 == 0) && lG) ++waterLethal;
+        }
+        stats.assert_true(mismatch == 0 && waterLethal > 0,
+                          "H8a: Metal GPU vs CPU SIMD parity on Elytra water hazard & midpoint curtain collision");
+    }
+
+    // 25.7 (H8b): Metal GPU evalSceneProjM 3D swept segmentHitsBox parity on steep corner-grazing projectile
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        for (int x = -4; x <= 4; ++x)
+            for (int z = -4; z <= 4; ++z)
+                wm.setBlock(x, 63, z, 1);
+
+        // Steep 45-deg projectile passing through (0.5, 65.85, 0.85) inside expanded player AABB,
+        // while closest point to torso center (0.5, 64.9, 0.5) lies outside at z=1.15!
+        std::vector<uint8_t> blob(sizeof(WorldSceneHeader) + sizeof(SceneProjectile), 0);
+        auto* hdr = reinterpret_cast<WorldSceneHeader*>(blob.data());
+        hdr->borderMinX = -100.0; hdr->borderMaxX = 100.0; hdr->borderMinZ = -100.0; hdr->borderMaxZ = 100.0;
+        hdr->projectileCount = 1;
+        auto* pr = reinterpret_cast<SceneProjectile*>(blob.data() + sizeof(WorldSceneHeader));
+        *pr = {0.5f, 67.35f, -0.65f, 0.0f, -3.0f, 3.0f, 0.0f, 1.0f, 1.0f, 0.1f, 701, 1};
+        SceneSnapshot scene;
+        scene.rebuild(blob.data(), blob.size(), wm);
+
+        TungstenComputeRouter router(4);
+        constexpr uint32_t K = 256, H = 8; // 2048 ticks -> Metal GPU
+        PlayerSimState initP{};
+        initP.x = 0.5f; initP.y = 64.0f; initP.z = 0.5f; initP.vy = -0.0784f;
+        initP.flags = PSF_ON_GROUND; initP.speedAmp = -1; initP.jumpBoostAmp = -1; initP.levitationAmp = -1;
+        std::vector<ControlInput> ctrls(K * H); // idle
+        TrajectoryRef ref{};
+        ref.originX = 0; ref.originY = 64; ref.originZ = 0;
+        ref.goalX = 0.5f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 0.0f;
+        ref.wArrow = 2.0f;
+
+        std::vector<float> cGpu(K), cSimd(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = true; reqG.allowGpuDispatch = true;
+        reqG.initialStates = &initP; reqG.controlSequences = ctrls.data(); reqG.outCosts = cGpu.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cSimd.data();
+
+        router.evaluateBatch(wm, noDanger, ref, reqG, &scene);
+        router.evaluateBatch(wm, noDanger, ref, reqS, &scene);
+        stats.assert_true(cSimd[0] >= 900.0f && std::abs(cGpu[0] - cSimd[0]) < 1.0f,
+                          "H8b: Metal GPU evalSceneProjM matches CPU segmentHitsBox 500-pt direct hit on corner-grazing projectile");
+    }
+
+    // 25.8 (H8c): Metal GPU stepPlayerM glide branch preserves boostTicks parity with CPU SIMD
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        wm.setBlock(0, 63, 0, 1);
+
+        TungstenComputeRouter router(4);
+        constexpr uint32_t K = 256, H = 12; // 3072 ticks -> Metal GPU
+        PlayerSimState initG{};
+        initG.x = 0.5f; initG.y = 150.0f; initG.z = 0.5f;
+        initG.vz = 0.6f; initG.yaw = 0.0f; initG.pitch = 0.0f;
+        initG.flags = PSF_GLIDING; initG.boostTicks = 15;
+        initG.speedAmp = -1; initG.jumpBoostAmp = -1; initG.levitationAmp = -1;
+
+        std::vector<ControlInput> ctrls(K * H);
+        TrajectoryRef ref{};
+        ref.originX = 0; ref.originY = 150; ref.originZ = 0;
+        ref.goalX = 0.5f; ref.goalY = 150.0f; ref.goalZ = 30.5f; ref.minSafeY = 0.0f;
+
+        std::vector<float> cGpu(K), cSimd(K);
+        std::vector<PlayerSimState> tGpu(K), tSimd(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = true; reqG.allowGpuDispatch = true;
+        reqG.initialStates = &initG; reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cGpu.data(); reqG.outTerminalStates = tGpu.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cSimd.data(); reqS.outTerminalStates = tSimd.data();
+
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+        const float posDiff = std::sqrt(
+            (tGpu[0].x - tSimd[0].x) * (tGpu[0].x - tSimd[0].x) +
+            (tGpu[0].y - tSimd[0].y) * (tGpu[0].y - tSimd[0].y) +
+            (tGpu[0].z - tSimd[0].z) * (tGpu[0].z - tSimd[0].z));
+        stats.assert_true(posDiff < 1e-3f && tGpu[0].boostTicks == tSimd[0].boostTicks && tGpu[0].boostTicks == 3u,
+                          "H8c: Metal GPU stepPlayerM glide branch preserves boostTicks and matches CPU trajectory");
+    }
+
+    // 25.9 (M4): WorldMirror recycles & compacts slabs under chunk churn so slabCount stays <= MAX_GPU_SLABS
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        std::vector<uint16_t> sec(4096, 1);
+
+        // 1. Load 10 chunks x 16 sections = 160 sections (3 slabs), unload all -> 0 slabs
+        for (int cx = 0; cx < 10; ++cx)
+            for (int s = 0; s < 16; ++s)
+                wm.putSection(cx, 0, s, sec.data());
+        for (int cx = 0; cx < 10; ++cx) wm.unloadChunk(cx, 0);
+        const size_t slabsAfterEmpty = wm.slabCount();
+
+        // 2. Load 720 chunks x 24 sections = 17,280 sections (270 slabs > 256 old GPU limit!)
+        for (int cx = 0; cx < 720; ++cx) {
+            for (int s = 0; s < 24; ++s) {
+                sec[0] = static_cast<uint16_t>((cx % 3) + 1); // distinct marker per chunk
+                wm.putSection(cx, 0, s, sec.data());
+            }
+        }
+        const size_t peakSlabs = wm.slabCount();
+        // Verify Metal GPU ALREADY dispatches at 270 live slabs (> old 256 limit, <= 2048 MAX_GPU_SLABS)
+        TungstenComputeRouter router(4);
+        const uint64_t metalBeforePeak = router.telemetry().metalDispatches;
+        PlayerSimState initP{};
+        initP.x = 705.5f * 16.0f; initP.y = 64.0f; initP.z = 0.5f;
+        initP.flags = PSF_ON_GROUND; initP.speedAmp = -1; initP.jumpBoostAmp = -1; initP.levitationAmp = -1;
+        std::vector<ControlInput> ctrls(256 * 8);
+        std::vector<float> costs(256);
+        TrajectoryRef ref{};
+        ref.originX = 705 * 16; ref.originY = 64; ref.originZ = 0;
+        ref.goalX = 706.0f * 16.0f; ref.goalY = 64.0f; ref.goalZ = 0.5f;
+        BatchRolloutRequest req{};
+        req.mode = RolloutMode::PLAYER; req.numRollouts = 256; req.horizonTicks = 8;
+        req.singleInitialState = true; req.allowGpuDispatch = true;
+        req.initialStates = &initP; req.controlSequences = ctrls.data(); req.outCosts = costs.data();
+        router.evaluateBatch(wm, noDanger, ref, req);
+        const bool metalAtPeak = (router.telemetry().metalAvailable == 0u) ||
+                                 (router.telemetry().metalDispatches > metalBeforePeak);
+
+        // Unload first 700 chunks -> remaining 20 chunks (480 sections = 8 slabs) compact back down <= 256!
+        for (int cx = 0; cx < 700; ++cx) wm.unloadChunk(cx, 0);
+        const size_t slabsAfterUnload = wm.slabCount();
+
+        bool dataIntact = true;
+        for (int cx = 700; cx < 720; ++cx) {
+            const uint16_t expect = static_cast<uint16_t>((cx % 3) + 1);
+            if (wm.getArchetype(cx * 16, -64, 0) != expect || wm.getArchetype(cx * 16, 64, 0) != expect) {
+                dataIntact = false;
+            }
+        }
+        const uint64_t metalBeforeCompact = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, req);
+        const bool metalAfterCompact = (router.telemetry().metalAvailable == 0u) ||
+                                       (router.telemetry().metalDispatches > metalBeforeCompact);
+
+        stats.assert_true(slabsAfterEmpty == 0 && peakSlabs > 256u && peakSlabs <= MAX_GPU_SLABS &&
+                          slabsAfterUnload <= 256u && dataIntact && metalAtPeak && metalAfterCompact,
+                          "M4: Metal GPU dispatches past 256 live slabs (up to 2048) & WorldMirror compacts slabs cleanly on unload");
+    }
+
+    // 25.10 (L2): Intra-section Y offset uses (wy - minY) & 15 consistently across WorldMirror, WorldViewPod, and Metal GPU
+    {
+        WorldMirror wm(-8, 64); // minY = -8 (NOT a multiple of 16!)
+        wm.setArchetypeTable(table, 10);
+        std::vector<uint16_t> sec0(4096, 0);
+        // Local y = 3 in section 0 -> world y = minY + 3 = -5! Fill entire ly=3 plane with STONE(1).
+        for (int lz = 0; lz < 16; ++lz)
+            for (int lx = 0; lx < 16; ++lx)
+                sec0[(3 << 8) | (lz << 4) | lx] = 1;
+        wm.putSection(0, 0, 0, sec0.data());
+
+        std::vector<uint32_t> handles;
+        std::vector<const uint16_t*> slabs;
+        const WorldViewPod pod = wm.buildWindowPod(4, -4, 4, 1, handles, slabs);
+
+        const bool cpuMatch = (wm.getArchetype(4, -5, 4) == 1u) && (wm.getArchetype(4, 3, 4) == 0u);
+        const bool podMatch = (pod.getArchetypeWorld(4, -5, 4) == 1u) && (pod.getArchetypeWorld(4, 3, 4) == 0u);
+
+        // Metal GPU parity: player standing on the y=-5 floor (feet at y=-4.0) stays grounded on both CPU and Metal!
+        TungstenComputeRouter router(4);
+        constexpr uint32_t K = 256, H = 8;
+        PlayerSimState initP{};
+        initP.x = 4.5f; initP.y = -4.0f; initP.z = 4.5f; initP.vy = -0.0784f;
+        initP.flags = PSF_ON_GROUND; initP.speedAmp = -1; initP.jumpBoostAmp = -1; initP.levitationAmp = -1;
+        std::vector<ControlInput> ctrls(K * H);
+        TrajectoryRef ref{};
+        ref.originX = 4; ref.originY = -4; ref.originZ = 4;
+        ref.goalX = 4.5f; ref.goalY = -4.0f; ref.goalZ = 4.5f; ref.minSafeY = -8.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = true; reqG.allowGpuDispatch = true;
+        reqG.initialStates = &initP; reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+        const bool gpuGrounded = std::abs(tG[0].y - (-4.0f)) < 1e-3f && std::abs(tS[0].y - (-4.0f)) < 1e-3f;
+
+        stats.assert_true(cpuMatch && podMatch && gpuGrounded,
+                          "L2: Intra-section Y uses (wy - minY) & 15 across WorldMirror, WorldViewPod, and Metal GPU");
+    }
+
+    // 25.10 (Lava Chasm Bridge): MacroPlanner plans a flat sneak-backplace bridge across air above lava
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 10);
+        for (int x = 0; x <= 12; ++x)
+            for (int z = -2; z <= 2; ++z)
+                wm.setBlock(x, 60, z, 1); // solid basin floor
+        for (int x = 0; x <= 2; ++x)
+            for (int z = -2; z <= 2; ++z)
+                wm.setBlock(x, 63, z, 1); // start ledge
+        for (int x = 3; x <= 7; ++x)
+            for (int z = -2; z <= 2; ++z)
+                wm.setBlock(x, 61, z, 3); // lava 2 blocks below bridge deck!
+        for (int x = 8; x <= 12; ++x)
+            for (int z = -2; z <= 2; ++z)
+                wm.setBlock(x, 63, z, 1); // landing ledge
+
+        MacroPlanSettings cfg{};
+        cfg.allowPlace = true;
+        cfg.hasThrowaway = true;
+        cfg.throwawayBudget = 32;
+        cfg.allowParkour = false;
+        cfg.primaryTimeoutMs = 150.0f;
+        cfg.failureTimeoutMs = 200.0f;
+        MacroPlanResult res = planMacroRoute(wm, noDanger, noRefusals, 1, 64, 0, MacroGoal::exact(10, 64, 0), cfg);
+        int bridgePlacements = 0;
+        bool stayedFlat = res.reachedGoal;
+        for (const auto& wp : res.waypoints) {
+            if (wp.y != 64) stayedFlat = false;
+            if (wp.toPlaceCount > 0) ++bridgePlacements;
+        }
+        stats.assert_true(stayedFlat && bridgePlacements == 5,
+                          "BridgeOverLava: MacroPlanner plans 5-block flat sneak-backplace bridge across air above lava");
+    }
+}
+
 int main() {
     std::cout << "=================================================================\n";
     std::cout << " Frankenstein / MeteorBounce Native C++ Hotpoint Full Test Suite\n";
@@ -4637,6 +5304,7 @@ int main() {
     testGroup23_PredictionHypotheses(stats);
     testGroup23_VanillaFidelityFixes(stats);
     testGroup24_PredictionBenchmark(stats);
+    testGroup25_Wave1NativePhysicsFixes(stats);
 
     std::cout << "\n=================================================================\n";
     std::cout << " TEST RESULTS SUMMARY: " << stats.passed << " PASSED, " << stats.failed << " FAILED\n";

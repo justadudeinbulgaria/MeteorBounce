@@ -19,6 +19,7 @@
 
 package net.ccbluex.liquidbounce.frankenstein.boat
 
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
 
@@ -67,21 +68,34 @@ data class BoatMachineStep(
     val placeTarget: PathPoint? = null,
     val attackBoatId: Int? = null,
     val dismount: Boolean = false,
-    val yieldToBaritoneWalk: Boolean = true
+    val yieldToBaritoneWalk: Boolean = true,
+    val timedOut: Boolean = false
 )
 
 class BoatMachine {
 
     companion object {
-        private const val MOUNT_REACH = 3.2
+        internal const val MOUNT_REACH = 3.2
+        internal const val MAX_VERTICAL_REACH = 2.5
         private const val MAX_COLLECT_TICKS = 40
+        internal const val PLACE_TIMEOUT_TICKS = 40
+        internal const val MOUNT_TIMEOUT_TICKS = 40
+        internal const val BREAK_TIMEOUT_TICKS = 60
     }
 
     var phase: BoatPhase = BoatPhase.IDLE
+        set(value) {
+            if (field != value) {
+                field = value
+                phaseTicks = 0
+            }
+        }
     var targetBoatId: Int? = null
     var lastBoatPos: PathPoint? = null
     var inventoryBoatsAtBreak: Int = 0
     var collectTicks: Int = 0
+    var phaseTicks: Int = 0
+        private set
 
     fun reset() {
         phase = BoatPhase.IDLE
@@ -89,6 +103,7 @@ class BoatMachine {
         lastBoatPos = null
         inventoryBoatsAtBreak = 0
         collectTicks = 0
+        phaseTicks = 0
     }
 
     fun step(inputs: BoatMachineInputs): BoatMachineStep {
@@ -127,8 +142,7 @@ class BoatMachine {
         val candidate = findBestStealableBoat(inputs, inputs.config.stealRadius.toDouble().coerceAtLeast(MOUNT_REACH))
         if (candidate != null) {
             targetBoatId = candidate.id
-            val dist = hypot(candidate.x - inputs.posX, candidate.z - inputs.posZ)
-            if (dist <= MOUNT_REACH) {
+            if (withinMountReach(candidate, inputs)) {
                 phase = BoatPhase.MOUNT
                 return BoatMachineStep(
                     phase = BoatPhase.MOUNT,
@@ -162,8 +176,7 @@ class BoatMachine {
         val stealCandidate = findBestStealableBoat(inputs, inputs.config.stealRadius.toDouble())
         if (stealCandidate != null) {
             targetBoatId = stealCandidate.id
-            val dist = hypot(stealCandidate.x - inputs.posX, stealCandidate.z - inputs.posZ)
-            if (dist <= MOUNT_REACH) {
+            if (withinMountReach(stealCandidate, inputs)) {
                 phase = BoatPhase.MOUNT
                 return BoatMachineStep(BoatPhase.MOUNT, targetBoatId = stealCandidate.id, yieldToBaritoneWalk = false)
             }
@@ -187,7 +200,8 @@ class BoatMachine {
                 floor(inputs.posZ).toInt()
             )
             val distToPlace = hypot((placePt.x + 0.5) - inputs.posX, (placePt.z + 0.5) - inputs.posZ)
-            if (distToPlace <= MOUNT_REACH) {
+            val vertOk = abs(placePt.y - inputs.posY) <= MAX_VERTICAL_REACH
+            if (distToPlace <= MOUNT_REACH && vertOk) {
                 phase = BoatPhase.PLACE
                 return BoatMachineStep(BoatPhase.PLACE, placeTarget = placePt, yieldToBaritoneWalk = false)
             }
@@ -201,15 +215,15 @@ class BoatMachine {
             targetBoatId = inputs.currentBoatId
             return BoatMachineStep(BoatPhase.RIDE, targetBoatId = targetBoatId, yieldToBaritoneWalk = false)
         }
-        val candidate = inputs.nearbyBoats.firstOrNull { it.id == targetBoatId && !it.occupied }
-            ?: findBestStealableBoat(inputs, inputs.config.stealRadius.toDouble())
+        val candidate = inputs.nearbyBoats.firstOrNull {
+            it.id == targetBoatId && !it.occupied && withinVerticalReach(it.y, inputs.posY)
+        } ?: findBestStealableBoat(inputs, inputs.config.stealRadius.toDouble())
         if (candidate == null) {
             phase = BoatPhase.IDLE
             return stepIdle(inputs)
         }
         targetBoatId = candidate.id
-        val dist = hypot(candidate.x - inputs.posX, candidate.z - inputs.posZ)
-        if (dist <= MOUNT_REACH) {
+        if (withinMountReach(candidate, inputs)) {
             phase = BoatPhase.MOUNT
             return BoatMachineStep(BoatPhase.MOUNT, targetBoatId = candidate.id, yieldToBaritoneWalk = false)
         }
@@ -235,8 +249,12 @@ class BoatMachine {
             return BoatMachineStep(BoatPhase.MOUNT, targetBoatId = nearby.id, yieldToBaritoneWalk = false)
         }
         if (!inputs.hasBoatInInventory) {
-            phase = BoatPhase.IDLE
+            reset()
             return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true)
+        }
+        if (++phaseTicks >= PLACE_TIMEOUT_TICKS) {
+            reset()
+            return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true, timedOut = true)
         }
         val placePt = inputs.activeSpan?.waypoints?.firstOrNull()
             ?: PathPoint(floor(inputs.posX).toInt(), floor(inputs.posY).toInt(), floor(inputs.posZ).toInt())
@@ -249,8 +267,13 @@ class BoatMachine {
             targetBoatId = inputs.currentBoatId ?: targetBoatId
             return BoatMachineStep(BoatPhase.RIDE, targetBoatId = targetBoatId, yieldToBaritoneWalk = false)
         }
-        val boat = inputs.nearbyBoats.firstOrNull { it.id == targetBoatId && !it.occupied }
-            ?: findBestStealableBoat(inputs, MOUNT_REACH)
+        if (++phaseTicks >= MOUNT_TIMEOUT_TICKS) {
+            reset()
+            return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true, timedOut = true)
+        }
+        val boat = inputs.nearbyBoats.firstOrNull {
+            it.id == targetBoatId && !it.occupied && withinMountReach(it, inputs)
+        } ?: findBestStealableBoat(inputs, MOUNT_REACH)
         if (boat != null) {
             targetBoatId = boat.id
             return BoatMachineStep(BoatPhase.MOUNT, targetBoatId = boat.id, yieldToBaritoneWalk = false)
@@ -304,6 +327,7 @@ class BoatMachine {
             reset()
             return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true)
         }
+        phase = BoatPhase.BREAK
         return stepBreak(inputs)
     }
 
@@ -312,6 +336,10 @@ class BoatMachine {
             lastBoatPos = inputs.targetBoatPos
         }
         if (inputs.targetBoatAlive && targetBoatId != null) {
+            if (++phaseTicks >= BREAK_TIMEOUT_TICKS) {
+                reset()
+                return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true, timedOut = true)
+            }
             inventoryBoatsAtBreak = inputs.inventoryBoatCount
             phase = BoatPhase.BREAK
             return BoatMachineStep(
@@ -360,11 +388,19 @@ private fun reachedSpanEnd(posX: Double, posZ: Double, span: BoatSpan): Boolean 
     return hypot(last.x + 0.5 - posX, last.z + 0.5 - posZ) <= END_ARRIVAL_DIST
 }
 
+private fun withinVerticalReach(boatY: Double, playerY: Double): Boolean =
+    abs(boatY - playerY) <= BoatMachine.MAX_VERTICAL_REACH
+
+private fun withinMountReach(boat: BoatCandidate, inputs: BoatMachineInputs): Boolean =
+    hypot(boat.x - inputs.posX, boat.z - inputs.posZ) <= BoatMachine.MOUNT_REACH &&
+        withinVerticalReach(boat.y, inputs.posY)
+
 private fun findBestStealableBoat(inputs: BoatMachineInputs, maxRadius: Double): BoatCandidate? {
     if (maxRadius <= 0.0) return null
     return inputs.nearbyBoats
         .asSequence()
         .filter { !it.occupied }
+        .filter { withinVerticalReach(it.y, inputs.posY) }
         .filter { hypot(it.x - inputs.posX, it.z - inputs.posZ) <= maxRadius }
         .minByOrNull { hypot(it.x - inputs.posX, it.z - inputs.posZ) }
 }

@@ -3,6 +3,7 @@ import type {
     ConfigurableSetting,
     HudComponent,
     ItemStack,
+    McpStatusSnapshot,
     MinecraftKey,
     MinecraftKeyboardKey,
     MinecraftMouseKey,
@@ -48,6 +49,8 @@ export interface EventMap {
     proxyCheckResult: ProxyCheckResultEvent;
     virtualScreen: VirtualScreenEvent;
     loadingState: LoadingStateEvent;
+    mcpStateChange: McpStateChangeEvent;
+    companionModsProgress: CompanionModsProgressEvent;
     serverPinged: ServerPingedEvent;
     componentsUpdate: ComponentsUpdateEvent;
     scaleFactorChange: ScaleFactorChangeEvent;
@@ -321,4 +324,25 @@ export interface LoadingSnapshot {
 
 export interface LoadingStateEvent {
     state: LoadingSnapshot;
+}
+
+export type CompanionProgressPhase =
+    | "resolving"
+    | "downloading"
+    | "verifying"
+    | "installing"
+    | "completed"
+    | string;
+
+export interface CompanionModsProgressEvent {
+    phase: CompanionProgressPhase;
+    currentMod?: string | null;
+    completedCount: number;
+    totalCount: number;
+    bytesDownloaded: number;
+    totalBytes: number;
+}
+
+export interface McpStateChangeEvent {
+    status: McpStatusSnapshot;
 }

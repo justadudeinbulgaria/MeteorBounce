@@ -30,6 +30,7 @@ import net.ccbluex.liquidbounce.integration.backend.browser.GlobalBrowserSetting
 import net.ccbluex.liquidbounce.integration.backend.input.InputAcceptor
 import net.ccbluex.liquidbounce.integration.backend.input.InputHandler
 import net.ccbluex.liquidbounce.integration.backend.input.InputListener
+import net.ccbluex.liquidbounce.integration.interop.mcp.redactAuthCodeInUrl
 import net.ccbluex.liquidbounce.mcef.MCEF
 import net.ccbluex.liquidbounce.mcef.cef.MCEFBrowser
 import net.ccbluex.liquidbounce.mcef.cef.MCEFBrowserSettings
@@ -88,7 +89,7 @@ class CefBrowser(
         }
 
         logger = clientLogger("CefBrowser/${browserApi.hashCode()}")
-        logger.info("Initializing Browser API (url='$url')")
+        logger.info("Initializing Browser API (url='${redactAuthCodeInUrl(url)}')")
     }
 
     override var isInitialized: Boolean = false
@@ -112,12 +113,17 @@ class CefBrowser(
 
             when (value) {
                 is BrowserState.Loading ->
-                    logger.info("Started loading (url='${url}')")
+                    logger.info("Started loading (url='${redactAuthCodeInUrl(url)}')")
                 is BrowserState.Success ->
-                    logger.info("Finished loading (url='${url}', httpStatusCode=${value.httpStatusCode})")
+                    logger.info(
+                        "Finished loading (url='${redactAuthCodeInUrl(url)}', " +
+                            "httpStatusCode=${value.httpStatusCode})",
+                    )
                 is BrowserState.Failure ->
-                    logger.warn("Failed to load " +
-                        "(url='${value.failedUrl}', errorCode=${value.errorCode}, errorText=${value.errorText})")
+                    logger.warn(
+                        "Failed to load (url='${redactAuthCodeInUrl(value.failedUrl)}', " +
+                            "errorCode=${value.errorCode}, errorText=${value.errorText})",
+                    )
                 else -> { /* Idle state, do nothing */ }
             }
         }
@@ -229,7 +235,7 @@ class CefBrowser(
     override fun toString() = "CefBrowser(" +
         "hash='${browserApi.hashCode()}', " +
         "id='${browserApi.identifier}', " +
-        "url='$url', " +
+        "url='${redactAuthCodeInUrl(url)}', " +
         "incognito=$isIncognito, " +
         "visible=$visible, " +
         "priority=$priority" +

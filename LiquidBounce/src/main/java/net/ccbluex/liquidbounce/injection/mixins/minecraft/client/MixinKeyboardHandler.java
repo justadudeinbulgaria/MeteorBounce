@@ -29,11 +29,13 @@ import net.ccbluex.liquidbounce.event.events.KeyEvent;
 import net.ccbluex.liquidbounce.event.events.KeyboardCharEvent;
 import net.ccbluex.liquidbounce.event.events.KeyboardKeyEvent;
 import net.ccbluex.liquidbounce.features.module.modules.movement.inventorymove.ModuleInventoryMove;
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleWeaponInspect;
 import net.minecraft.client.KeyboardHandler;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.CharacterEvent;
+import org.lwjgl.glfw.GLFW;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -51,18 +53,27 @@ public abstract class MixinKeyboardHandler {
     /**
      * Hook key event
      */
-    @Inject(method = "keyPress", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/Gui;screen()Lnet/minecraft/client/gui/screens/Screen;", shift = At.Shift.BEFORE, ordinal = 0))
+    @Inject(method = "keyPress", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/Gui;screen()Lnet/minecraft/client/gui/screens/Screen;", shift = At.Shift.BEFORE, ordinal = 0), cancellable = true)
     private void hookKeyboardKey(long l, int action, net.minecraft.client.input.KeyEvent keyEvent, CallbackInfo ci) {
         // does if (window == this.client.getWindow().getHandle())
         var inputKey = InputConstants.getKey(keyEvent);
+        var screen = this.minecraft.gui.screen();
 
         EventManager.INSTANCE.callEvent(new KeyboardKeyEvent(
             inputKey, keyEvent.key(),
             keyEvent.scancode(), action,
-            keyEvent.modifiers(), this.minecraft.gui.screen()
+            keyEvent.modifiers(), screen
         ));
-        if (minecraft.gui.screen() == null) {
+        if (screen == null) {
             EventManager.INSTANCE.callEvent(new KeyEvent(inputKey, action));
+            if (action == GLFW.GLFW_PRESS
+                    && this.minecraft.gui.overlay() == null
+                    && !this.minecraft.options.keyDebugModifier.isDown()) {
+                var player = this.minecraft.player;
+                if (ModuleWeaponInspect.shouldConsumeInput(inputKey, action, false, player != null && player.isShiftKeyDown())) {
+                    ci.cancel();
+                }
+            }
         }
     }
 

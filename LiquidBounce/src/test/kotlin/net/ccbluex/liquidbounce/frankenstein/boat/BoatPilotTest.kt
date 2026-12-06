@@ -19,6 +19,7 @@
 
 package net.ccbluex.liquidbounce.frankenstein.boat
 
+import net.minecraft.core.BlockPos
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -154,5 +155,98 @@ class BoatPilotTest {
         assertEquals(BoatPhase.BREAK, BoatPilot.phase)
         assertFalse(BoatPilot.isForceDismounting)
         assertTrue(BoatPilot.desiredYaw != null)
+    }
+
+    @Test
+    fun `pausing clears drive inputs and rotations while holding BoatMachine phase`() {
+        val span = BoatSpan(
+            startIndex = 0,
+            endIndex = 150,
+            primarySurface = BoatSurface.WATER_SOURCE,
+            waypoints = (0..150).map { PathPoint(it, 62, 0) },
+            endsAtUphillOrCurrent = false,
+        )
+        val riding = BoatMachineInputs(
+            posX = 10.5,
+            posY = 62.0,
+            posZ = 0.5,
+            inBoat = true,
+            currentBoatId = 7,
+            hasBoatInInventory = false,
+            creativeMode = false,
+            activeSpan = span,
+            nearbyBoats = emptyList(),
+            targetBoatAlive = true,
+            targetBoatPos = PathPoint(10, 62, 0),
+            droppedBoatPos = null,
+            stopRequested = false,
+            paused = false,
+            config = BoatConfig(enabled = true),
+        )
+        BoatPilot.tickForTest(riding, isGamePaused = false)
+        assertEquals(BoatPhase.RIDE, BoatPilot.phase)
+        assertTrue(BoatPilot.desiredYaw != null)
+
+        BoatPilot.tickForTest(riding.copy(paused = true), isGamePaused = false)
+        assertEquals(BoatPhase.RIDE, BoatPilot.phase)
+        assertNull(BoatPilot.desiredYaw)
+        assertNull(BoatPilot.desiredPitch)
+        assertNull(BoatPilot.currentDriveInput)
+        assertFalse(BoatPilot.isForceDismounting)
+    }
+
+    @Test
+    fun `TrackScanner uses real floorY instead of hardcoded 64`() {
+        val iceTrack = object : DriftWorld {
+            override fun surfaceAt(x: Int, z: Int): BoatSurface = BoatSurface.BLUE_ICE
+            override fun passable(x: Int, z: Int): Boolean = x in -2..2 && z in 0..80
+        }
+        val pts = TrackScanner.scanCorridor(
+            x = 0.5,
+            z = 0.5,
+            headingYaw = 0f,
+            world = iceTrack,
+            maxRange = 24,
+            floorY = 120,
+        )
+        assertTrue(pts.isNotEmpty())
+        assertTrue(pts.all { it.y == 120 }, "Expected all corridor points at floorY=120, got $pts")
+    }
+
+    @Test
+    fun `RacecarLatch suppresses racecar after stop until toggled off-on boat re-entry or new task`() {
+        val latch = BoatPilot.RacecarLatch()
+        assertTrue(latch.isRacecarAllowed(racecarSettingOn = true, inBoat = true))
+
+        // .b stop while riding in racecar mode -> disengaged until reset trigger
+        latch.onStop(racecarSettingOn = true, inBoat = true)
+        assertTrue(latch.disengaged)
+        assertFalse(latch.isRacecarAllowed(racecarSettingOn = true, inBoat = true))
+
+        // Exiting and re-entering a boat re-arms racecar mode
+        assertFalse(latch.isRacecarAllowed(racecarSettingOn = true, inBoat = false))
+        assertTrue(latch.isRacecarAllowed(racecarSettingOn = true, inBoat = true))
+        assertFalse(latch.disengaged)
+
+        // Stop again -> toggling racecar off and back on re-arms it
+        latch.onStop(racecarSettingOn = true, inBoat = true)
+        assertFalse(latch.isRacecarAllowed(racecarSettingOn = false, inBoat = true))
+        assertTrue(latch.isRacecarAllowed(racecarSettingOn = true, inBoat = true))
+
+        // Stop again -> starting a new task re-arms it
+        latch.onStop(racecarSettingOn = true, inBoat = false)
+        assertFalse(latch.isRacecarAllowed(racecarSettingOn = true, inBoat = false))
+        latch.onNewTask()
+        assertTrue(latch.isRacecarAllowed(racecarSettingOn = true, inBoat = false))
+    }
+
+    @Test
+    fun `shouldInvalidateSpan detects changed or cleared Baritone goals`() {
+        val g1 = BlockPos(100, 64, 0)
+        val g2 = BlockPos(200, 64, 0)
+        assertFalse(BoatPilot.shouldInvalidateSpan(hasActiveSpan = false, spanGoal = g1, currentGoal = g2))
+        assertFalse(BoatPilot.shouldInvalidateSpan(hasActiveSpan = true, spanGoal = g1, currentGoal = g1))
+        assertTrue(BoatPilot.shouldInvalidateSpan(hasActiveSpan = true, spanGoal = g1, currentGoal = g2))
+        assertTrue(BoatPilot.shouldInvalidateSpan(hasActiveSpan = true, spanGoal = g1, currentGoal = null))
     }
 }

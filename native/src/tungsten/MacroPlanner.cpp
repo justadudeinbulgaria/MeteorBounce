@@ -545,12 +545,23 @@ MacroPlanResult planMacroRoute(
         }
         ++out.nodesExpanded;
 
+        const int32_t curCx = cx >> 4;
+        const int32_t curCz = cz >> 4;
+        const bool curChunkLoaded = (curIdx > 0) ? true : world.isChunkLoaded(curCx, curCz);
+        auto chunkLoadedAt = [&](int32_t wx, int32_t wz) noexcept -> bool {
+            const int32_t wcx = wx >> 4;
+            const int32_t wcz = wz >> 4;
+            if (curChunkLoaded && wcx == curCx && wcz == curCz) return true;
+            return world.isChunkLoaded(wcx, wcz);
+        };
+
         // 1. CARDINAL TRAVERSE, BRIDGE, ASCEND, DESCEND/FALL, SLIME_BOUNCE, SWIM/BOAT, PARKOUR
         for (const auto& dir : CARDINALS) {
             const int32_t dx = dir[0];
             const int32_t dz = dir[1];
             const int32_t nx = cx + dx;
             const int32_t nz = cz + dz;
+            if (!chunkLoadedAt(nx, nz)) continue;
 
             // 1a. Same-Y Traverse / Mine-Through / Swim / Boat / Bridge
             {
@@ -582,9 +593,12 @@ MacroPlanResult planMacroRoute(
                         }
                         relax(curIdx, nx, cy, nz, moveTicks + cHead + cFeet, act);
                     } else if (act.toBreakCount == 0 &&
-                               !lethalColumn(world, nx, cy, nz, cfg.canSwimLava) &&
+                               !isHazardAt(world, nx, cy, nz, cfg.canSwimLava) &&
+                               !isHazardAt(world, nx, cy + 1, nz, cfg.canSwimLava) &&
+                               !isHazardAt(world, nx, cy - 1, nz, cfg.canSwimLava) &&
                                canPlaceAt(world, refusals, cfg, pool, curIdx, nx, cy - 1, nz, false, nowMs)) {
-                        // Sneak-backplace bridge across air/water gap (ActionCosts.SNEAK_ONE_BLOCK_COST = 15.385)
+                        // Sneak-backplace bridge across air/lava/void gap (ActionCosts.SNEAK_ONE_BLOCK_COST = 15.385);
+                        // only feet/head/target-placement cell must be hazard-free since the bridge seals lava below.
                         act.kind = MacroMoveKind::TRAVERSE;
                         act.needsPhysics = 0;
                         act.setPlace(nx, cy - 1, nz);
@@ -598,7 +612,7 @@ MacroPlanResult planMacroRoute(
             // 1b. Ascend (+1 Y step-jump onto solid block at (nx, cy, nz))
             {
                 const VoxelPhysicsProps stepBlock = world.getProps(nx, cy, nz);
-                if (canStandOnFloor(stepBlock)) {
+                if (canAscendOntoFloor(stepBlock)) {
                     EdgeAction act{};
                     act.kind = MacroMoveKind::ASCEND;
                     const double cAboveSrc  = passageBreakCost(world, cfg, cx, cy + 2, cz, act);
@@ -641,7 +655,7 @@ MacroPlanResult planMacroRoute(
 
                         if (canStandOnFloor(belowShaft)) {
                             const bool isSlime = (belowShaft.flags & VF_SLIME) != 0u;
-                            if (drop <= cfg.maxFallNoWater || cfg.hasWaterBucket || isSlime) {
+                            if (drop <= cfg.maxFallNoWater || isSlime) {
                                 EdgeAction act{};
                                 act.kind = isSlime && drop > 3 ? MacroMoveKind::SLIME_BOUNCE : MacroMoveKind::DESCEND_FALL;
                                 act.needsPhysics = (drop > 1 || isSlime) ? 1 : 0;
@@ -674,6 +688,10 @@ MacroPlanResult planMacroRoute(
                     for (int32_t gap = 1; gap <= std::max(maxFlatGap, maxAscendGap) && corridorClear; ++gap) {
                         const int32_t gx = cx + dx * gap;
                         const int32_t gz = cz + dz * gap;
+                        if (!chunkLoadedAt(gx, gz)) {
+                            corridorClear = false;
+                            break;
+                        }
                         // Gap cell must be open air at feet, head, and jump-arc apex (cy + 2), and not over lava!
                         if (blocksBodyPassage(world.getProps(gx, cy, gz)) ||
                             blocksBodyPassage(world.getProps(gx, cy + 1, gz)) ||
@@ -691,6 +709,7 @@ MacroPlanResult planMacroRoute(
 
                         const int32_t lx = cx + dx * (gap + 1);
                         const int32_t lz = cz + dz * (gap + 1);
+                        if (!chunkLoadedAt(lx, lz)) break;
                         // Flat landing at (lx, cy, lz)
                         if (gap <= maxFlatGap &&
                             !blocksBodyPassage(world.getProps(lx, cy, lz)) &&
@@ -707,7 +726,7 @@ MacroPlanResult planMacroRoute(
                         }
                         // +1Y ascending parkour (Baritone: i <= 3, cost i * SPRINT, plus Tungsten's JUMP_PENALTY)
                         if (gap <= maxAscendGap &&
-                            canStandOnFloor(world.getProps(lx, cy, lz)) &&
+                            canAscendOntoFloor(world.getProps(lx, cy, lz)) &&
                             !blocksBodyPassage(world.getProps(lx, cy + 1, lz)) &&
                             !blocksBodyPassage(world.getProps(lx, cy + 2, lz)) &&
                             !isHazardAt(world, lx, cy + 1, lz, cfg.canSwimLava) &&
@@ -730,6 +749,9 @@ MacroPlanResult planMacroRoute(
             const int32_t dz = diag[1];
             const int32_t nx = cx + dx;
             const int32_t nz = cz + dz;
+            if (!chunkLoadedAt(nx, nz) ||
+                !chunkLoadedAt(cx + dx, cz) ||
+                !chunkLoadedAt(cx, cz + dz)) continue;
 
             if (blocksBodyPassage(world.getProps(nx, cy, nz)) ||
                 blocksBodyPassage(world.getProps(nx, cy + 1, nz))) continue;
@@ -758,7 +780,7 @@ MacroPlanResult planMacroRoute(
         }
 
         // 3. PILLAR / LADDER UP (+1Y in same column — enforces G82 thin-carpet clear & stance gate, FastPlanner.java:1678-1770)
-        {
+        if (curChunkLoaded) {
             const VoxelPhysicsProps curFeetP = world.getProps(cx, cy, cz);
             const VoxelPhysicsProps above1P  = world.getProps(cx, cy + 1, cz);
             const VoxelPhysicsProps above2P  = world.getProps(cx, cy + 2, cz);
@@ -841,7 +863,7 @@ MacroPlanResult planMacroRoute(
         }
 
         // 4. DOWNWARD DIG / LADDER DOWN (-1Y in same column — Baritone MovementDownward + BreakRules.holdsLavaBack)
-        if (cy - 1 >= world.minY() + 1) {
+        if (curChunkLoaded && cy - 1 >= world.minY() + 1) {
             const VoxelPhysicsProps below1 = world.getProps(cx, cy - 1, cz);
             const VoxelPhysicsProps below2 = world.getProps(cx, cy - 2, cz);
             if ((below1.flags & VF_CLIMBABLE) != 0u) {

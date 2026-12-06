@@ -20,21 +20,29 @@ package net.ccbluex.liquidbounce.features.module
 
 /**
  * Which engine a module comes from, as shown in the user interface: LiquidBounce's own modules,
- * ThunderHack ports (run by LiquidBounce), Meteor, Wurst and Wurst7-CevAPI hacks.
+ * ThunderHack and Anubis ports (run by LiquidBounce), Meteor, Wurst and Wurst7-CevAPI hacks.
  */
 enum class ModuleEngine(val id: String) {
     LIQUIDBOUNCE("lb"),
     METEOR("meteor"),
     WURST("wurst"),
     CEV("cev"),
-    THUNDER("thunder");
+    THUNDER("thunder"),
+    ANUBIS("anubis");
 
     companion object {
-        fun of(isMeteor: Boolean, isWurst: Boolean, isCev: Boolean, isThunder: Boolean): ModuleEngine = when {
+        fun of(
+            isMeteor: Boolean,
+            isWurst: Boolean,
+            isCev: Boolean,
+            isThunder: Boolean,
+            isAnubis: Boolean = false,
+        ): ModuleEngine = when {
             isMeteor -> METEOR
             isWurst && isCev -> CEV
             isWurst -> WURST
             isThunder -> THUNDER
+            isAnubis -> ANUBIS
             else -> LIQUIDBOUNCE
         }
     }

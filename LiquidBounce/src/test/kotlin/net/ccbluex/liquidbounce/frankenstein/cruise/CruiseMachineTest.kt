@@ -117,4 +117,53 @@ class CruiseMachineTest {
         // 8 readings of the other flags: at each side of the cap from OFF, past it from STOPPED
         assertEquals(3 * 8 + 8, taken)
     }
+
+    @Test
+    fun `a brand-new task started after disengage re-engages immediately from STOPPED while stale stops hold`() {
+        // Same stopping task stays STOPPED for up to HOLD_MS
+        assertEquals(CruisePhase.STOPPED, next(CruisePhase.STOPPED, inp(ms = 50).copy(newTaskStarted = false)))
+        assertFalse(
+            CruiseMachine.engagesThisTick(
+                enabled = true,
+                blocked = false,
+                driving = true,
+                phase = CruisePhase.STOPPED,
+                phaseMs = 50,
+                newTaskStarted = false,
+            ),
+        )
+
+        // A brand-new task (newer BaritoneService.taskEpoch) breaks out of STOPPED immediately
+        assertEquals(CruisePhase.ENGAGED, next(CruisePhase.STOPPED, inp(ms = 50).copy(newTaskStarted = true)))
+        assertTrue(
+            CruiseMachine.engagesThisTick(
+                enabled = true,
+                blocked = false,
+                driving = true,
+                phase = CruisePhase.STOPPED,
+                phaseMs = 50,
+                newTaskStarted = true,
+            ),
+        )
+        assertFalse(
+            CruiseMachine.engagesThisTick(
+                enabled = false,
+                blocked = false,
+                driving = true,
+                phase = CruisePhase.STOPPED,
+                phaseMs = 50,
+                newTaskStarted = true,
+            ),
+        )
+        assertFalse(
+            CruiseMachine.engagesThisTick(
+                enabled = true,
+                blocked = true,
+                driving = true,
+                phase = CruisePhase.STOPPED,
+                phaseMs = 50,
+                newTaskStarted = true,
+            ),
+        )
+    }
 }

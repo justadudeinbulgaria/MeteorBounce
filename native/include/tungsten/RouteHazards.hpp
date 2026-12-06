@@ -64,7 +64,7 @@ inline float voxelCollisionHeight(const VoxelPhysicsProps& p) noexcept {
         }
         case VoxelShapeType::TRAPDOOR_BOTTOM: return 0.1875f;
         case VoxelShapeType::TRAPDOOR_TOP:    return 1.0f;
-        case VoxelShapeType::TRAPDOOR_OPEN:   return 1.0f;
+        case VoxelShapeType::TRAPDOOR_OPEN:   return 0.0f; // vertical sheet on wall edge, passable like ladder
         case VoxelShapeType::LADDER:          return 0.0f; // climbable sheet on wall edge
         case VoxelShapeType::CUSTOM_AABB:
             return static_cast<float>(p.customBounds16[4]) / 16.0f;
@@ -80,7 +80,8 @@ inline float voxelCollisionHeight(const VoxelPhysicsProps& p) noexcept {
 inline bool blocksBodyPassage(const VoxelPhysicsProps& p) noexcept {
     if ((p.flags & VF_POWDER_SNOW) != 0u) return true;
     const auto st = static_cast<VoxelShapeType>(p.shapeType);
-    if (st == VoxelShapeType::EMPTY || st == VoxelShapeType::CARPET || st == VoxelShapeType::LADDER) {
+    if (st == VoxelShapeType::EMPTY || st == VoxelShapeType::CARPET ||
+        st == VoxelShapeType::LADDER || st == VoxelShapeType::TRAPDOOR_OPEN) {
         return false;
     }
     if (st == VoxelShapeType::SNOW_LAYER && p.shapeMeta <= 1) {
@@ -104,6 +105,15 @@ inline bool canStandOnFloor(const VoxelPhysicsProps& p) noexcept {
     if (st == VoxelShapeType::SNOW_LAYER) return p.shapeMeta >= 2;
     if (st == VoxelShapeType::CUSTOM_AABB) return p.customBounds16[4] >= 8;
     return false;
+}
+
+/**
+ * Can a player ASCEND (+1Y) onto cell (x, y, z) so standing feetY reaches y + 1?
+ * Rejects low surfaces like TRAPDOOR_BOTTOM (0.1875) and thin SNOW_LAYER (< 5 layers)
+ * that leave feet well below the target Y cell.
+ */
+inline bool canAscendOntoFloor(const VoxelPhysicsProps& p) noexcept {
+    return canStandOnFloor(p) && voxelCollisionHeight(p) >= 0.45f;
 }
 
 /**
@@ -178,18 +188,44 @@ inline bool segmentLethal(
     double bx, double by, double bz,
     bool canSwimLava = false
 ) noexcept {
+    const int32_t srcX = static_cast<int32_t>(std::floor(ax));
+    const int32_t srcY = static_cast<int32_t>(std::floor(ay + 0.01));
+    const int32_t srcZ = static_cast<int32_t>(std::floor(az));
+    const int32_t destX = static_cast<int32_t>(std::floor(bx));
+    const int32_t destY = static_cast<int32_t>(std::floor(by + 0.01));
+    const int32_t destZ = static_cast<int32_t>(std::floor(bz));
+
+    if (srcX == destX && srcZ == destZ) {
+        if (lethalColumn(w, destX, destY, destZ, canSwimLava)) return true;
+        if (destY > srcY) {
+            for (int32_t y = srcY + 1; y <= destY; ++y) {
+                if (lethalColumn(w, destX, y, destZ, canSwimLava)) return true;
+                if (isHazardAt(w, destX, y + 1, destZ, canSwimLava)) return true;
+            }
+            if (isHazardAt(w, srcX, srcY + 2, srcZ, canSwimLava)) return true;
+        } else if (destY < srcY) {
+            for (int32_t y = srcY - 1; y >= destY; --y) {
+                if (lethalColumn(w, destX, y, destZ, canSwimLava)) return true;
+            }
+        }
+        return false;
+    }
+
     const double dx = bx - ax;
     const double dz = bz - az;
     const double len = std::hypot(dx, dz);
     const int n = std::max(1, static_cast<int>(std::ceil(len / 0.3)));
     const int32_t minFeetY = static_cast<int32_t>(std::floor(std::min(ay, by) + 0.01));
-    int32_t px = static_cast<int32_t>(std::floor(ax));
-    int32_t pz = static_cast<int32_t>(std::floor(az));
+    int32_t px = srcX;
+    int32_t pz = srcZ;
     for (int i = 1; i <= n; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(n);
-        const int32_t x = static_cast<int32_t>(std::floor(ax + dx * t));
-        const int32_t z = static_cast<int32_t>(std::floor(az + dz * t));
-        const int32_t y = std::max(minFeetY, static_cast<int32_t>(std::floor(ay + (by - ay) * t + 0.01)));
+        const double sx = (i == n) ? bx : (ax + dx * t);
+        const double sy = (i == n) ? by : (ay + (by - ay) * t);
+        const double sz = (i == n) ? bz : (az + dz * t);
+        const int32_t x = static_cast<int32_t>(std::floor(sx));
+        const int32_t z = static_cast<int32_t>(std::floor(sz));
+        const int32_t y = std::max(minFeetY, static_cast<int32_t>(std::floor(sy + 0.01)));
         if (x == px && z == pz) continue;
         if (lethalColumn(w, x, y, z, canSwimLava)) return true;
         if (x != px && z != pz) {

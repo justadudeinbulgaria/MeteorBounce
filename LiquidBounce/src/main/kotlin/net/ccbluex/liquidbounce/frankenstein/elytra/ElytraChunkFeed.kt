@@ -63,21 +63,29 @@ internal class ElytraChunkFeed(
     }
 
     private fun queue(chunk: LevelChunk) {
+        if (!open) return
         val ref = SoftReference(chunk)
-        writer.execute { ref.get()?.takeIf { open }?.let(::pack) }
+        runCatching { writer.execute { ref.get()?.takeIf { open }?.let(::pack) } }
     }
 
     /** Packs [chunk] off to the side and publishes it whole: a search never sees it half written (writer thread only) */
     private fun pack(chunk: LevelChunk) {
-        buffer.clear()
-        val sections = chunk.sections
-        for (index in 0 until minOf(sections.size, maxHeight shr 4)) {
-            val section = sections[index] ?: continue
-            if (section.hasOnlyAir()) continue
-            val bits = SectionBits.pack { i -> ElytraBlockWrites.solid(section.getBlockState(i and 15, i shr 8, (i shr 4) and 15)) } ?: continue
-            buffer.putSection(index, bits)
+        runCatching {
+            buffer.clear()
+            val sections = chunk.sections
+            for (index in 0 until minOf(sections.size, maxHeight shr 4)) {
+                if (!open) return
+                val section = sections[index]?.takeIf { !it.hasOnlyAir() } ?: continue
+                SectionBits.pack { i -> ElytraBlockWrites.solid(section.getBlockState(i and 15, i shr 8, (i shr 4) and 15)) }
+                    ?.let { buffer.putSection(index, it) }
+            }
+            if (open) {
+                ElytraNative.insertChunk(ctx, chunk.pos.x(), chunk.pos.z(), buffer)
+            }
+        }.onFailure { err ->
+            // Concurrent PalettedContainer mutation on the main thread can throw ReportedException/ThreadingDetector
+            logger.debug("[Elytra] skipped chunk ({}, {}) during concurrent edit: {}", chunk.pos.x(), chunk.pos.z(), err.message)
         }
-        ElytraNative.insertChunk(ctx, chunk.pos.x(), chunk.pos.z(), buffer)
     }
 
     @Suppress("unused")
@@ -97,29 +105,39 @@ internal class ElytraChunkFeed(
     }
 
     private fun write(writes: ElytraBlockWrites) {
-        if (writes.isEmpty) return
-        writer.execute { if (open) writes.apply(ctx) }
+        if (writes.isEmpty || !open) return
+        runCatching { writer.execute { if (open) writes.apply(ctx) } }
     }
 
     @Suppress("unused")
     private val cullHandler = handler<GameTickEvent> {
         val player = mc.player ?: return@handler
-        if (++ticks % CULL_TICKS != 0) return@handler
+        if (!open || ++ticks % CULL_TICKS != 0) return@handler
         val (cx, cz) = player.blockX shr 4 to (player.blockZ shr 4)
-        writer.execute { if (open) ElytraNative.cull(ctx, cx, cz, CULL_DISTANCE) }
+        runCatching { writer.execute { if (open) ElytraNative.cull(ctx, cx, cz, CULL_DISTANCE) } }
     }
 
     override fun close() = close(free = true)
 
-    /** Stops the feed and cancels searches on the context; frees it once the writer is done unless [free] is false */
-    fun close(free: Boolean) {
+    /** Game-thread half of shutdown: marks closed, unregisters listeners, and signals native cancel immediately. */
+    fun beginClose() {
         if (!open) return
         open = false
         unregister()
         ElytraNative.cancel(ctx)
-        if (free) writer.execute { ElytraNative.free(ctx) }
+    }
+
+    /** Worker-thread half of shutdown: drains the chunk writer and frees the native context if [free] is true. */
+    fun finishClose(free: Boolean) {
+        if (free) runCatching { writer.execute { ElytraNative.free(ctx) } }
         writer.shutdown()
         if (!writer.awaitTermination(2, TimeUnit.SECONDS)) logger.warn("[Elytra] chunk writer did not stop in time")
+    }
+
+    /** Stops the feed and cancels searches on the context; frees it once the writer is done unless [free] is false */
+    fun close(free: Boolean) {
+        beginClose()
+        finishClose(free)
     }
 
     private companion object {

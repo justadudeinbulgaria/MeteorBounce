@@ -30,6 +30,7 @@ import net.ccbluex.liquidbounce.features.command.brigadier.CmdLiteralScope
 import net.ccbluex.liquidbounce.features.command.brigadier.get
 import net.ccbluex.liquidbounce.features.command.brigadier.register
 import net.ccbluex.liquidbounce.features.command.brigadier.suggestions
+import net.ccbluex.liquidbounce.features.misc.SelfDestruct
 import net.ccbluex.liquidbounce.features.module.ModuleManager
 import net.ccbluex.liquidbounce.frankenstein.AddonInventory
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
@@ -38,13 +39,24 @@ import net.ccbluex.liquidbounce.frankenstein.FrankensteinBridge
 import net.ccbluex.liquidbounce.frankenstein.WurstBridge
 import net.ccbluex.liquidbounce.frankenstein.bridge.MeteorModuleAdapter
 import net.ccbluex.liquidbounce.frankenstein.bridge.WurstHackAdapter
+import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModIntegrations
+import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModManager
+import net.ccbluex.liquidbounce.frankenstein.companions.CompanionStateFile
 import net.ccbluex.liquidbounce.frankenstein.interconnect.InterconnectManager
 import net.ccbluex.liquidbounce.frankenstein.modules.GhostFlight
 import net.ccbluex.liquidbounce.frankenstein.modules.GhostKillAura
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartReports
+import net.ccbluex.liquidbounce.integration.backend.isBrowserDisabled
+import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.McpStatusView
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.buildMcpStatusView
+import net.ccbluex.liquidbounce.integration.screen.CustomScreenType
 import net.ccbluex.liquidbounce.utils.client.MessageMetadata
+import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.chat
+import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.utils.client.markAsError
+import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.client.regular
 import net.ccbluex.liquidbounce.utils.client.variable
 import net.ccbluex.liquidbounce.utils.client.warning
@@ -52,6 +64,7 @@ import net.ccbluex.liquidbounce.utils.text.asText
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
 import net.wurstclient.WurstClient
+import java.util.Locale
 
 /**
  * MeteorBounce Command
@@ -65,7 +78,13 @@ object CommandMeteorBounce : CommandRegistrar {
 
     private val metadata = MessageMetadata(id = "CMeteorBounce", remove = false)
 
-    private fun say(text: Component) = chat(text, metadata = metadata)
+    private fun say(text: Component) {
+        if (NullableBypass.mc() == null) {
+            logger.info("(Chat) ${text.string}")
+            return
+        }
+        chat(text, metadata = metadata)
+    }
 
     private val familyIds = suggestions<ClientCommandSource> { InterconnectManager.getAllFamilies().map { it.id } }
 
@@ -88,6 +107,7 @@ object CommandMeteorBounce : CommandRegistrar {
                     say(variable("Wurst").append(regular(" by Wurst-Imperium (hacks & utility)")))
                     say(variable("Wurst7-CevAPI").append(regular(" by cev (extended hacks, utilities & exploits)")))
                     say(variable("ThunderHack-Recode").append(regular(" by Pan4ur (optimized HvH & combat engines)")))
+                    say(variable("Anubis 0.9.9").append(regular(" by 4ldenz (GPL-3.0 — PvP combat, procedural visuals, AntiVanish & finders)")))
                     say(variable("Baritone").append(regular(" by leijurv, Brady & contributors, Meteor's fork (pathfinding)")))
                     1
                 }
@@ -103,6 +123,27 @@ object CommandMeteorBounce : CommandRegistrar {
                     say(
                         regular("Optimizations: ").append(
                             variable("8-corner fast exposure, dead crystal packet tracker, bounding-box motion extrapolation")
+                        )
+                    )
+                    1
+                }
+            }
+            literal("anubis", aliases = listOf("anubisplus")) {
+                exec {
+                    say(regular("=== Anubis 0.9.9 Native Ports ==="))
+                    say(regular("Author: ").append(variable("4ldenz (Anubis 0.9.9, GPL-3.0-only)")))
+                    say(
+                        regular("Visuals [ANUBIS]: ")
+                            .append(variable("TargetEsp, FloatingRelics, RelicParticles, WeaponInspect"))
+                    )
+                    say(
+                        regular("Combat [ANUBIS]: ").append(
+                            variable("ShieldBreaker, CrystalOptimizer, HoverTotem, AutoInvTotem, KeyThrow, FriendGuard, MaceSwap, SpearSwap")
+                        )
+                    )
+                    say(
+                        regular("SMP & Utility [ANUBIS]: ").append(
+                            variable("AntiVanish, PlayerDetection, SpawnerNametags, NetheriteFinder, PrimeChunkFinder, CoordSnapper, AntiTrap")
                         )
                     )
                     1
@@ -126,6 +167,18 @@ object CommandMeteorBounce : CommandRegistrar {
                 exec {
                     reportAddons()
                     1
+                }
+            }
+            literal("mods", aliases = listOf("companions", "companion")) {
+                exec {
+                    openCompanionModsScreen()
+                    1
+                }
+                literal("status") {
+                    exec {
+                        reportCompanionModsStatus()
+                        1
+                    }
                 }
             }
             literal("families") {
@@ -159,6 +212,7 @@ object CommandMeteorBounce : CommandRegistrar {
             familyAction("deploy", ::deployTogether)
             familyAction("disarm", ::disarmFamily)
             familyAction("sync", ::syncOptions)
+            registerMcpSubcommands(::say)
             cevShortcuts()
         }
     }
@@ -324,6 +378,109 @@ object CommandMeteorBounce : CommandRegistrar {
         }
     }
 
+    private fun openCompanionModsScreen() {
+        if (SelfDestruct.isDestructed) {
+            say(warning("Companion Mod Manager is disabled."))
+            return
+        }
+        if (ClientInteropServer.isSkipping || isBrowserDisabled) {
+            say(warning("Companion Mod Manager UI is unavailable because the client browser or interop server is disabled. Use '.mb mods status' instead."))
+            return
+        }
+        say(regular("Opening Companion Fabric Mods manager..."))
+        mc.schedule {
+            if (!SelfDestruct.isDestructed) {
+                CustomScreenType.COMPANION_MODS.open()
+            }
+        }
+    }
+
+    private fun reportCompanionModsStatus() {
+        val loadedMods = CompanionModIntegrations.currentLoadedMods()
+        val lines = buildCompanionModsStatusLines(
+            state = CompanionModManager.loadState(),
+            loadedMods = loadedMods,
+            enabledModules = CompanionModIntegrations.currentEnabledModuleNames(),
+            restartRequired = CompanionModManager.restartRequired,
+            disabled = CompanionModManager.isDisabled(),
+        )
+        for (line in lines) {
+            if (line.startsWith("[WARN] ")) {
+                say(warning(line.removePrefix("[WARN] ")))
+            } else {
+                say(regular(line))
+            }
+        }
+    }
+
+    internal fun buildCompanionModsStatusLines(
+        state: CompanionStateFile,
+        loadedMods: Map<String, String>,
+        enabledModules: Set<String>,
+        restartRequired: Boolean,
+        disabled: Boolean,
+    ): List<String> = buildList {
+        add("=== Companion Fabric Mods ===")
+        if (disabled) {
+            add("[WARN] Downloader disabled via -D${CompanionModManager.DISABLE_PROPERTY}=true")
+        }
+        appendManagedModLines(state, loadedMods)
+        appendIntegrationLines(loadedMods)
+        appendOverlapHintLines(loadedMods.keys, enabledModules)
+        add(
+            if (restartRequired) {
+                "[WARN] Restart required: yes (Fabric only loads/unloads mods at startup)"
+            } else {
+                "Restart required: no"
+            }
+        )
+    }
+
+    private fun MutableList<String>.appendManagedModLines(
+        state: CompanionStateFile,
+        loadedMods: Map<String, String>,
+    ) {
+        val loadedLower = loadedMods.keys.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        val managedEntries = state.managed.values.toList()
+        if (managedEntries.isEmpty()) {
+            add("Managed companion mods: none")
+            return
+        }
+        add("Managed companion mods (${managedEntries.size}):")
+        for (entry in managedEntries) {
+            val modIdLower = entry.fabricModId?.lowercase(Locale.ROOT)
+            val status = if (modIdLower != null && modIdLower in loadedLower) "LOADED" else "PENDING RESTART"
+            add("  ${entry.name} ${entry.versionNumber} (${entry.fileName}) [$status]")
+        }
+    }
+
+    private fun MutableList<String>.appendIntegrationLines(loadedMods: Map<String, String>) {
+        val integrations = CompanionModIntegrations.detectActiveIntegrations(loadedMods)
+        if (integrations.isEmpty()) {
+            add("Active integrations: none detected")
+            return
+        }
+        add("Active integrations (${integrations.size}):")
+        for (integration in integrations) {
+            add("  ${integration.name} ${integration.version}: ${integration.status}")
+        }
+    }
+
+    private fun MutableList<String>.appendOverlapHintLines(
+        loadedModIds: Set<String>,
+        enabledModules: Set<String>,
+    ) {
+        val hints = CompanionModIntegrations.computeOverlapHints(loadedModIds, enabledModules)
+        if (hints.isEmpty()) {
+            add("Overlap hints: none")
+            return
+        }
+        add("Overlap hints (${hints.size}):")
+        for (hint in hints) {
+            add("[WARN]   ${hint.modName} (${hint.overlappingModules.joinToString(", ")}): ${hint.advice}")
+        }
+    }
+
     private fun ghostState(active: Boolean) =
         if (active) {
             "ON".asText().withStyle(ChatFormatting.GREEN)
@@ -361,7 +518,9 @@ object CommandMeteorBounce : CommandRegistrar {
                 .append(regular(", "))
                 .append(variable("Wurst7-CevAPI (cev)"))
                 .append(regular(", "))
-                .append(variable("ThunderHack-Recode (Pan4ur)")))
+                .append(variable("ThunderHack-Recode (Pan4ur)"))
+                .append(regular(", "))
+                .append(variable("Anubis 0.9.9 (4ldenz)")))
     }
 
     private fun listFamilies() {
@@ -420,4 +579,7 @@ object CommandMeteorBounce : CommandRegistrar {
                 .append(regular(" across family "))
                 .append(variable(familyName)))
     }
+
+    internal fun buildMcpStatusLines(status: McpStatusView = buildMcpStatusView()): List<String> =
+        buildMcpStatusLinesInternal(status)
 }

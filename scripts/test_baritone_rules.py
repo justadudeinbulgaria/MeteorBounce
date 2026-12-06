@@ -294,12 +294,12 @@ def test_block_rules_reach_baritone(c):
 
 # Baritone screen (Playwright against the running client) ------------------------------------------
 
-def rules_page(pw):
+def rules_page(pw, client=None):
     """The Baritone screen in a browser, scrolled to the Rules area."""
     import test_clickgui as tc
     browser = pw.chromium.launch()
     page = browser.new_page(viewport={"width": 1280, "height": 900})
-    page.goto(tc.theme_url().replace("#/", "") + "#/baritone?static")
+    page.goto(tc.theme_url(client).replace("#/", "") + "#/baritone?static")
     page.wait_for_selector("[data-test=tab-profiles]", timeout=15000)
     time.sleep(1.0)
     return browser, page
@@ -320,7 +320,7 @@ def test_ui_top_bar(c):
     planning_before = tb.setting_value(c, "Baritone", "Planning")
     safe_before = tb.setting_value(c, "Baritone", "SafeMode")
     with sync_playwright() as pw:
-        browser, page = rules_page(pw)
+        browser, page = rules_page(pw, c)
         try:
             page.locator("[data-test=planning]").evaluate(
                 "e => { e.value = '5'; e.dispatchEvent(new Event('change', {bubbles: true})); }")
@@ -343,7 +343,7 @@ def test_ui_zone_and_evaluate(c):
     c.execute_command(f"/setblock {x + 30} {y + 2} {z + 7} minecraft:spawner")
     old = test_profile(c)
     with sync_playwright() as pw:
-        browser, page = rules_page(pw)
+        browser, page = rules_page(pw, c)
         try:
             page.click("[data-test=tab-zones]")
             page.fill("[data-test=zone-name]", "uizone")
@@ -381,7 +381,7 @@ def test_ui_trigger_builder(c):
                "actions": [{"type": "notify"}], "enabled": True, "cooldownMs": 600000, "builtIn": False}
     old = test_profile(c, triggers=[holding])
     with sync_playwright() as pw:
-        browser, page = rules_page(pw)
+        browser, page = rules_page(pw, c)
         try:
             page.click("[data-test=tab-triggers]")
             page.click("[data-test=trigger-add]")
@@ -425,7 +425,7 @@ def test_ui_links_tab(c):
     was_on = module_enabled(c, "NoFall")
     c.enable_module("NoFall")
     with sync_playwright() as pw:
-        browser, page = rules_page(pw)
+        browser, page = rules_page(pw, c)
         try:
             page.click("[data-test=tab-links]")
             page.wait_for_selector("[data-test=adjustment-maxFallHeightNoWater]", timeout=8000)
@@ -459,7 +459,7 @@ def test_ui_parity(c):
     }
     missing = []
     with sync_playwright() as pw:
-        browser, page = rules_page(pw)
+        browser, page = rules_page(pw, c)
         try:
             for control in ids:
                 how, arg = reveal.get(control, (None, None))
@@ -492,7 +492,7 @@ def test_ui_any_setting(c):
     from playwright.sync_api import sync_playwright
     before = baritone_setting(c, "randomLooking")
     with sync_playwright() as pw:
-        browser, page = rules_page(pw)
+        browser, page = rules_page(pw, c)
         try:
             page.fill("[data-parity=set]", "randomLooking")
             row = page.locator(".any-row", has_text="randomLooking").first
@@ -664,7 +664,7 @@ def test_settings_panel_keeps_safe_mode(c):
     safe_before = tb.setting_value(c, "Baritone", "SafeMode")
     sprint_before = tb.setting_value(c, "Baritone", "AllowSprint")
     with sync_playwright() as pw:
-        browser, page = rules_page(pw)
+        browser, page = rules_page(pw, c)
         try:
             page.click("[data-test=safemode]")
             wait_until(lambda: tb.setting_value(c, "Baritone", "SafeMode") == (not safe_before))
@@ -788,7 +788,7 @@ def test_ui_import_asks_before_command_triggers(c):
          "actions": [{"type": "notify"}], "enabled": True, "cooldownMs": 5000, "builtIn": False},
     ]
     with sync_playwright() as pw:
-        browser, page = rules_page(pw)
+        browser, page = rules_page(pw, c)
         try:
             page.click("[data-test=tab-profiles]")
             page.fill("[data-test=import]", json.dumps(shared))

@@ -36,11 +36,16 @@ import io.ktor.server.websocket.webSocket
 import net.ccbluex.liquidbounce.LiquidBounce
 import net.ccbluex.liquidbounce.config.gson.interopGson
 import net.ccbluex.liquidbounce.features.marketplace.MarketplaceManager
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpAccessPolicy
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpBlueprintBuilder
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpChatHistory
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpNativeIndicator
 import net.ccbluex.liquidbounce.integration.interop.mcp.mcpRoutes
 import net.ccbluex.liquidbounce.integration.interop.middleware.AuthPlugin
 import net.ccbluex.liquidbounce.integration.interop.middleware.isWebSocketAuthenticated
 import net.ccbluex.liquidbounce.integration.interop.protocol.event.SocketEventListener
 import net.ccbluex.liquidbounce.integration.interop.protocol.event.WebSocketSessionManager
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.installMcpPolicyChangeListener
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.registerInteropFunctions
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.respondJsonWriter
 import net.ccbluex.liquidbounce.integration.theme.Theme
@@ -73,7 +78,17 @@ object ClientInteropServer {
     val AUTH_CODE: String = env("LB_INTEROP_AUTH_CODE", "net.ccbluex.liquidbounce.interop.authCode")
         ?: RandomStringUtils.secure().nextAlphanumeric(16)
 
+    @Volatile
+    var MCP_AUTH_TOKEN: String? = generateMcpTokenIfEnabled()
+        private set
+
     val url get() = "http://127.0.0.1:$PORT"
+
+    private fun generateMcpTokenIfEnabled(): String? {
+        if (!McpAccessPolicy.enabledByLaunchFlag) return null
+        return env("METEORBOUNCE_MCP_TOKEN", "meteorbounce.mcp.token")
+            ?: RandomStringUtils.secure().nextAlphanumeric(24)
+    }
 
     suspend fun start() {
         if (isSkipping) {
@@ -82,11 +97,31 @@ object ClientInteropServer {
         }
 
         val authCode = AUTH_CODE
+        val mcpToken = if (McpAccessPolicy.enabledByLaunchFlag) {
+            MCP_AUTH_TOKEN ?: generateMcpTokenIfEnabled().also { MCP_AUTH_TOKEN = it }
+        } else {
+            MCP_AUTH_TOKEN = null
+            null
+        }
 
-        this.PORT = startServer(this.PORT, authCode)
-        BridgeSessionDiscovery.publishLiveSession(this.HOST, this.PORT, authCode)
+        this.PORT = startServer(this.PORT, authCode, mcpToken)
+        BridgeSessionDiscovery.cleanupStaleBeacons()
+        if (mcpToken != null) {
+            BridgeSessionDiscovery.publishMcpSession(this.HOST, this.PORT, mcpToken)
+            logger.warn(
+                "[Interop] AI Agent MCP Bridge ACTIVE (tier=${McpAccessPolicy.tier}, " +
+                    "fullAgentic=${McpAccessPolicy.fullAgenticLaunch})",
+            )
+        }
+        if (BridgeSessionDiscovery.shouldPublishLegacyBridge(McpAccessPolicy.fullAgenticLaunch)) {
+            BridgeSessionDiscovery.publishLiveSession(this.HOST, this.PORT, authCode)
+        }
 
-        // Register events with @WebSocketEvent annotation
+        // Register events with @WebSocketEvent annotation and MCP perception/action listeners
+        McpChatHistory
+        McpBlueprintBuilder
+        McpNativeIndicator
+        installMcpPolicyChangeListener()
         SocketEventListener.registerAll()
     }
 
@@ -98,7 +133,7 @@ object ClientInteropServer {
 
     private var attempt = 0
 
-    private suspend fun startServer(port: Int, authCode: String): Int {
+    private suspend fun startServer(port: Int, authCode: String, mcpToken: String?): Int {
         return try {
             val engine = embeddedServer(CIO, host = HOST, port = port) {
                 install(StatusPages) {
@@ -117,6 +152,7 @@ object ClientInteropServer {
 
                 install(AuthPlugin) {
                     this.authCode = authCode
+                    this.mcpAuthToken = mcpToken
                 }
 
                 install(WebSockets) {
@@ -172,7 +208,7 @@ object ClientInteropServer {
 
             attempt++
             logger.error("Failed to bind to port $port. Falling back to random port.")
-            startServer((15001..17000).random(), authCode)
+            startServer((15001..17000).random(), authCode, mcpToken)
         } catch (exception: Exception) {
             ErrorHandler.fatal(exception, additionalMessage = "Start interop server")
         }

@@ -116,6 +116,10 @@ internal object RuleEngine : EventListener {
     /** Triggers run at all (set by ModuleBaritone) */
     @Volatile
     var enabled = true
+        set(value) {
+            field = value
+            if (!value) releaseAllPauses()
+        }
 
     /** Recent firings, newest first, for the Baritone screen */
     val recent = ArrayDeque<Fired>()
@@ -142,9 +146,13 @@ internal object RuleEngine : EventListener {
 
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent> {
+        if (!enabled || !ModuleBaritone.enabled) {
+            releaseAllPauses()
+            return@handler
+        }
         val player = mc.player
         // Rules belong to the Baritone module; a dead player (death screen) has nothing left to protect
-        if (!enabled || !ModuleBaritone.enabled || player == null || mc.level == null || player.isDeadOrDying) return@handler
+        if (player == null || mc.level == null || player.isDeadOrDying) return@handler
         if (reasonWatch.active) return@handler
         val now = System.currentTimeMillis()
         // Right after joining, the world around is still loading (the player hangs in unloaded chunks)
@@ -217,6 +225,7 @@ internal object RuleEngine : EventListener {
             }
             Action.StopTask -> {
                 if (BaritoneService.status.isActive) stoppedBy = fired.trigger
+                BaritoneService.queue.stop()
                 BaritoneService.stop(owner(fired.trigger))
             }
             Action.Notify -> notify(fired)
@@ -230,12 +239,23 @@ internal object RuleEngine : EventListener {
         }
     }
 
-    private fun owner(trigger: String) = RuleHold.OWNER_PREFIX + trigger
-
     /** The trigger that last stopped Baritone, until the next task starts (HUD card, status) */
     @Volatile
     var stoppedBy: String? = null
         private set
+
+    internal fun releaseAllPauses() {
+        if (pausedBy.isEmpty() && resumeAt.isEmpty()) return
+        pausedBy.keys.forEach { BaritonePauseArbiter.resume(owner(it)) }
+        pausedBy.clear()
+        resumeAt.clear()
+    }
+
+    internal fun holdPauseForTest(triggerName: String, resumeDelayMs: Long = 5_000L) {
+        BaritonePauseArbiter.pause(owner(triggerName), "test pause")
+        pausedBy[triggerName] = resumeDelayMs
+        resumeAt.remove(triggerName)
+    }
 
     private fun releasePauses(active: Set<String>, now: Long) {
         for ((trigger, delay) in pausedBy.toList()) {
@@ -298,6 +318,7 @@ internal object RuleEngine : EventListener {
         RulesService.update(state.copy(leaveLog = (listOf(record) + state.leaveLog).take(LEAVE_LOG_SIZE)))
         logger.warn("[Baritone] Leaving the server: {}", record.reason)
         if (BaritoneService.status.isActive) stoppedBy = fired.trigger
+        BaritoneService.queue.stop()
         BaritoneService.stop(owner(fired.trigger))
         reasonWatch.start()
         mc.level?.disconnect(Component.literal("MeteorBounce left: ${fired.trigger}"))
@@ -323,9 +344,7 @@ internal object RuleEngine : EventListener {
         }
         evaluator = TriggerEvaluator()
         marked.clear()
-        pausedBy.keys.forEach { BaritonePauseArbiter.resume(owner(it)) }
-        pausedBy.clear()
-        resumeAt.clear()
+        releaseAllPauses()
     }
 
     @Suppress("unused")
@@ -351,3 +370,5 @@ internal object RuleEngine : EventListener {
     @Suppress("unused")
     private val scrollHandler = handler<MouseScrollEvent> { lastInputMs = System.currentTimeMillis() }
 }
+
+private fun owner(trigger: String) = RuleHold.OWNER_PREFIX + trigger

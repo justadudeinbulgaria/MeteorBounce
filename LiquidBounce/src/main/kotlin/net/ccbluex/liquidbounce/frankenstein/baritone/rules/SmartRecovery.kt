@@ -196,6 +196,10 @@ internal object SmartRecovery : EventListener {
 
     @Volatile
     var enabled: Boolean = true
+        set(value) {
+            field = value
+            if (!value) clearSuppression()
+        }
 
     private val tracker = LagbackTracker()
     private var ticksSinceWorldChange = 0
@@ -250,8 +254,16 @@ internal object SmartRecovery : EventListener {
 
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent> {
+        if (!enabled || !ModuleBaritone.enabled) {
+            if (wasSuppressing || AwarenessService.suppressedLinks.isNotEmpty() ||
+                RuleOverrides.layerSettings["recovery"].orEmpty().isNotEmpty()
+            ) {
+                clearSuppression()
+            }
+            return@handler
+        }
         val player = mc.player
-        if (!enabled || !ModuleBaritone.enabled || player == null || mc.level == null) return@handler
+        if (player == null || mc.level == null) return@handler
         ticksSinceWorldChange++
         val now = System.currentTimeMillis()
         syncSuppression(now)

@@ -10,6 +10,7 @@ together.
 | [Meteor Client](https://github.com/MeteorDevelopment/meteor-client) `master` | [`2385f7b`](https://github.com/MeteorDevelopment/meteor-client/commit/2385f7b4bb9de1a698b4503254bd32f30fd7a87d) | 2026-10-09 | Compiled into `LiquidBounce/libs/meteor-sandbox.jar` |
 | [Wurst7-CevAPI](https://github.com/cev-api/Wurst7-CevAPI) | [`668f86f`](https://github.com/cev-api/Wurst7-CevAPI/commit/668f86f97a693e65c9eb8d49ae42f43a6757c8be) | 2026-09-20 | Built into `LiquidBounce/libs/wurst-sandbox.jar`; assets copied to `LiquidBounce/src/main/resources/assets/wurst` |
 | [ThunderHack-Recode](https://github.com/Pan4ur/ThunderHack-Recode) | [`49c76bc`](https://github.com/Pan4ur/ThunderHack-Recode/commit/49c76bcc5a5e4fbd12b06305c09f0c8fb76c510b) | 2024-11-06 | Seven modules ported by hand into `frankenstein/modules` and `frankenstein/thunder` |
+| [Anubis](https://github.com/4ldenz/Anubis-client) `0.9.9` (`anubisplus 0.9.9+mc1.21.11`, archived/offline) | `Anubis-0.9.9-source.zip` (SHA-256 `56983048be0437b2b5987f87a950a416d9387cdab9ed4bfa1b477a1792b9516a`) | | Nineteen modules and procedural Egyptian 3D visuals ported by hand (`GPL-3.0-only`, author `4ldenz`) into `LiquidBounce/src/main/kotlin/.../frankenstein/anubis/` |
 | [Baritone](https://github.com/MeteorDevelopment/baritone) (Meteor's fork) `26.2` | [`a63a7ae`](https://github.com/MeteorDevelopment/baritone/commit/a63a7aeaf29780ca9e98c5a4b4a8453e4b7c0a6c) | 2026-08-11 | Built into `LiquidBounce/libs/baritone-fabric.jar` and nested in the client jar as its own Fabric mod (`baritone-meteor`). Hosts `.b`/`#` commands, task discovery, waypoints, and `IBaritone` API while Tungsten owns active movement execution by default |
 | [Tungsten](https://github.com/KaptainWutax/Tungsten) / [UnionClef](https://github.com/3ndetz/unionclef) | [`3ece419`](https://github.com/3ndetz/unionclef/commit/3ece419b2468f4b44aa960fabade7620884c3267) | 2026-10-31 | Tick-accurate player physics (`Agent.java`), action costs, route hazards, break/place rules, and partial-path heuristics ported from `unionclef/tungsten` (origin: [KaptainWutax/Tungsten](https://github.com/KaptainWutax/Tungsten) → [Hackerokuz/Tungsten](https://github.com/Hackerokuz/Tungsten), CC0-1.0; merged in UnionClef, GPL-3.0) into `native/src/tungsten`, `native/include/tungsten`, and `frankenstein/tungsten`; MCP server adapted from `unionclef`'s AltoClef `McpServer` (MIT) into `McpInteropServer.kt` |
 | [Dear ImGui](https://github.com/ocornut/imgui) | vendored | | `native/src/imgui` |
@@ -60,3 +61,8 @@ OUT_DIR=/tmp/sandboxes tools/build_sandboxes.sh   # build elsewhere to compare
   natively; without the native library they run unchanged.
 - **Wurst7-CevAPI**: none in the jar. `WurstClient` and `WurstTranslator` are replaced by
   patched copies in `LiquidBounce/src/main/java/net/wurstclient`.
+- **Anubis 0.9.9**: 19 curated modules and procedural Egyptian visuals ported from
+  `Anubis-0.9.9-source.zip` (`anubisplus 0.9.9+mc1.21.11`, author `4ldenz`, `GPL-3.0-only`;
+  declared repository `https://github.com/4ldenz/Anubis-client` archived/offline) to Minecraft
+  26.2 Mojmap and LiquidBounce's native event/rendering APIs (`PlayerDetection` omits outbound
+  Discord webhooks and `/pay`; `WeaponInspect` animates vanilla held items without skin PNG swaps).

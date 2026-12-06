@@ -27,6 +27,7 @@ import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.integration.backend.backends.cef.CefBrowserBackend
 import net.ccbluex.liquidbounce.integration.backend.backends.external.ExternalSystemBrowserBackend
 import net.ccbluex.liquidbounce.integration.backend.browser.GlobalBrowserSettings
+import net.ccbluex.liquidbounce.integration.interop.mcp.redactAuthCodeInUrl
 import net.ccbluex.liquidbounce.integration.interop.persistant.PersistentLocalStorage
 import net.ccbluex.liquidbounce.integration.task.TaskManager
 import net.ccbluex.liquidbounce.utils.client.clientLogger
@@ -118,7 +119,7 @@ object BrowserBackendManager : EventListener {
             try {
                 browser.viewport = browser.viewport
             } catch (e: Exception) {
-                logger.error("Failed to update tab of '${browser.url}'", e)
+                logger.error("Failed to update tab of '${redactAuthCodeInUrl(browser.url)}'", e)
             }
         }
     }

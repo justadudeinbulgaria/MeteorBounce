@@ -51,14 +51,15 @@ export function rememberEngines(modules: Module[]) {
     moduleEngines.set(new Map(modules.map(m => [m.name, m.engine])));
 }
 
-/** The engine whose panels a module sits in: CevAPI hacks are Wurst's, ThunderHack ports LiquidBounce's */
+/** The engine whose panels a module sits in: CevAPI hacks are Wurst's, ThunderHack and Anubis ports LiquidBounce's */
 export function baseEngine(engine: ModuleEngineId): "lb" | "meteor" | "wurst" {
     if (engine === "cev") return "wurst";
     if (engine === "thunder") return "lb";
+    if (engine === "anubis") return "lb";
     return engine;
 }
 
-/** LiquidBounce includes the ThunderHack ports and Wurst the CevAPI hacks; CEV and Thunder are just those */
+/** LiquidBounce includes the ThunderHack and Anubis ports and Wurst the CevAPI hacks; CEV, Thunder, and Anubis are just those */
 export function matchesEngineFilter(engine: ModuleEngineId | undefined, filter: EngineFilter): boolean {
     if (filter === "all") return true;
     if (!engine) return false;

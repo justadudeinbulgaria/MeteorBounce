@@ -15,7 +15,8 @@
     "customize",
     "singleplayer",
     "baritone",
-    "baritone-left"
+    "baritone-left",
+    "companion_mods"
   ],
   "overlays": [
     "basicmenu",

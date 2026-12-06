@@ -18,6 +18,10 @@
  */
 package net.ccbluex.liquidbounce.frankenstein.baritone.rules
 
+import net.ccbluex.liquidbounce.frankenstein.baritone.BaritonePauseArbiter
+import net.ccbluex.liquidbounce.test.MinecraftBootstrap
+import net.minecraft.core.BlockPos
+import org.junit.jupiter.api.BeforeAll
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -25,6 +29,14 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class SmartRecoveryTest {
+
+    companion object {
+        @JvmStatic
+        @BeforeAll
+        fun bootstrap() {
+            MinecraftBootstrap.ensureInitialized()
+        }
+    }
 
     @Test
     fun `a pathing rubberband between 0_5 and 32 blocks marks ahead step and replans`() {
@@ -89,5 +101,84 @@ class SmartRecoveryTest {
         assertIs<RecoveryAction.MarkAndReplan>(tracker.onTeleport(2.0, true, 100, 12, 64, -8, 1_000L))
         val act = assertIs<RecoveryAction.Replan>(standStill(tracker, 60, fromMs = 1_000L))
         assertTrue(act.suppressRiskyMoves)
+    }
+
+    @Test
+    fun `disabling SmartRecovery clears recovery overrides and AwarenessService suppressedLinks`() {
+        try {
+            SmartRecovery.enabled = true
+            RuleOverrides.setLayer("recovery", mapOf("allowParkour" to { "false" }))
+            AwarenessService.suppressedLinks = setOf("step", "waterWalk")
+            assertEquals(setOf("step", "waterWalk"), AwarenessService.suppressedLinks)
+            assertTrue(RuleOverrides.layerSettings["recovery"].orEmpty().isNotEmpty())
+
+            SmartRecovery.enabled = false
+
+            assertTrue(AwarenessService.suppressedLinks.isEmpty())
+            assertTrue(RuleOverrides.layerSettings["recovery"].orEmpty().isEmpty())
+        } finally {
+            SmartRecovery.enabled = true
+            SmartRecovery.reset()
+        }
+    }
+
+    @Test
+    fun `disabling RuleEngine releases active rule pauses in BaritonePauseArbiter`() {
+        try {
+            RuleEngine.enabled = true
+            RuleEngine.holdPauseForTest("Danger pause")
+            assertTrue(BaritonePauseArbiter.isHeldBy(RuleHold.OWNER_PREFIX + "Danger pause"))
+
+            RuleEngine.enabled = false
+
+            assertFalse(BaritonePauseArbiter.isHeldBy(RuleHold.OWNER_PREFIX + "Danger pause"))
+        } finally {
+            RuleEngine.releaseAllPauses()
+            RuleEngine.enabled = true
+        }
+    }
+
+    @Test
+    fun `RulesService pathHitsZones detects Tungsten route entering a danger zone while ignoring player start zone`() {
+        val zone = Zone.box(
+            id = "z1",
+            name = "Lava",
+            dimension = "minecraft:overworld",
+            x1 = 10,
+            y1 = 60,
+            z1 = 10,
+            x2 = 15,
+            y2 = 70,
+            z2 = 15,
+            mode = ZoneMode.FORBID,
+        )
+        val path = listOf(BlockPos(5, 64, 5), BlockPos(12, 64, 12), BlockPos(20, 64, 20))
+
+        assertTrue(
+            RulesService.pathHitsZones(
+                path = path,
+                zones = listOf(zone),
+                dimension = "minecraft:overworld",
+                playerPos = BlockPos(0, 64, 0),
+            ),
+        )
+        // Starting inside the zone must not trigger an infinite replan loop while walking out
+        assertFalse(
+            RulesService.pathHitsZones(
+                path = path,
+                zones = listOf(zone),
+                dimension = "minecraft:overworld",
+                playerPos = BlockPos(12, 64, 12),
+            ),
+        )
+        // Wrong dimension is ignored
+        assertFalse(
+            RulesService.pathHitsZones(
+                path = path,
+                zones = listOf(zone),
+                dimension = "minecraft:the_nether",
+                playerPos = BlockPos(0, 64, 0),
+            ),
+        )
     }
 }

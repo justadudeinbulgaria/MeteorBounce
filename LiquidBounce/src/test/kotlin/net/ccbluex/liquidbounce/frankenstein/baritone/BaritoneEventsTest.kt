@@ -108,4 +108,27 @@ class BaritoneEventsTest {
         BaritoneEvents.onSnapshot(going, idle.copy(reachedGoal = true))
         assertEquals(listOf("goto 1 2 3"), ran)
     }
+
+    @Test
+    fun `a queued command that finishes instantly on tick 0 advances the queue instead of hanging`() {
+        queueOf("goto 0 64 0", "mine stone 4")
+        BaritoneEvents.startQueue()
+        assertEquals(listOf("goto 0 64 0"), ran)
+
+        BaritoneEvents.onSnapshot(idle, idle.copy(reachedGoal = true))
+        assertEquals(listOf("goto 0 64 0", "mine stone 4"), ran)
+    }
+
+    @Test
+    fun `a queued command that starts no process advances after grace ticks instead of hanging`() {
+        queueOf("set allowSprint true", "mine stone 4")
+        BaritoneEvents.startQueue()
+        assertEquals(listOf("set allowSprint true"), ran)
+
+        // Tick 1: grace tick; Tick 2: advances cleanly
+        BaritoneEvents.onSnapshot(idle, idle)
+        assertEquals(listOf("set allowSprint true"), ran)
+        BaritoneEvents.onSnapshot(idle, idle)
+        assertEquals(listOf("set allowSprint true", "mine stone 4"), ran)
+    }
 }

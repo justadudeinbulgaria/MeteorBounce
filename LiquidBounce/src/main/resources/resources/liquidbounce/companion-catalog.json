@@ -1,0 +1,339 @@
+{
+  "schema": "meteorbounce.companion-catalog.v1",
+  "repo": "justadudeinbulgaria/MeteorBounce",
+  "catalogVersion": 1,
+  "updatedAt": "2026-12-03T00:00:00Z",
+  "bundledModIds": [
+    "fabric-api",
+    "fabric",
+    "fabric-language-kotlin",
+    "baritone-meteor",
+    "baritone",
+    "liquidbounce"
+  ],
+  "bundledProjectIds": [
+    "P7dR8mSH",
+    "Ha28R6CL"
+  ],
+  "knownDependencyModIds": {
+    "eXts2L7r": "placeholder-api",
+    "GcWjdA9I": "malilib",
+    "9s6osm5g": "cloth-config",
+    "1eAoo2KR": "yet_another_config_lib_v3"
+  },
+  "mods": [
+    {
+      "slug": "viafabricplus",
+      "projectId": "rIC2XJV4",
+      "fabricModId": "viafabricplus",
+      "name": "ViaFabricPlus",
+      "summary": "Connect to older and newer Minecraft server versions directly from the Multiplayer menu.",
+      "category": "network",
+      "tier": "tested",
+      "defaultSelected": true,
+      "versionConstraint": {
+        "minInclusive": "4.6.3",
+        "maxExclusive": "5.0.0",
+        "allowBeta": false
+      },
+      "integrationNote": "Hooks directly into MeteorBounce Multiplayer protocol switcher, AutoConfig, and 1.8/legacy combat fixes."
+    },
+    {
+      "slug": "sodium",
+      "projectId": "AANobbMI",
+      "fabricModId": "sodium",
+      "name": "Sodium",
+      "summary": "Modern rendering engine that delivers major FPS and frame-time improvements on Fabric.",
+      "category": "performance",
+      "tier": "tested",
+      "defaultSelected": true,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Compatible with MeteorBounce XRay and lighting compatibility mixins for smooth high-FPS rendering."
+    },
+    {
+      "slug": "lithium",
+      "projectId": "gvQqBUqZ",
+      "fabricModId": "lithium",
+      "name": "Lithium",
+      "summary": "General-purpose optimization mod for game physics, AI, and block tick logic without changing vanilla mechanics.",
+      "category": "performance",
+      "tier": "tested",
+      "defaultSelected": true,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Compatible with MeteorBounce block collision sweeper mixins."
+    },
+    {
+      "slug": "immediatelyfast",
+      "projectId": "5ZwdcRci",
+      "fabricModId": "immediatelyfast",
+      "name": "ImmediatelyFast",
+      "summary": "Speeds up immediate-mode GUI, HUD, text, and entity rendering via batched draw calls.",
+      "category": "performance",
+      "tier": "tested",
+      "defaultSelected": true,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Tested alongside MeteorBounce HUD overlays and JCEF browser rendering."
+    },
+    {
+      "slug": "exploitpreventer",
+      "projectId": "VdINCTcD",
+      "fabricModId": "exploitpreventer",
+      "name": "ExploitPreventer",
+      "summary": "Protects the client against malicious server packets, fingerprinted resource packs, and translation exploits.",
+      "category": "security",
+      "tier": "tested",
+      "defaultSelected": true,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Unlocks the Security Features ClickGUI category and Spoofer protection modules."
+    },
+    {
+      "slug": "modmenu",
+      "projectId": "mOgUt4GM",
+      "fabricModId": "modmenu",
+      "name": "Mod Menu",
+      "summary": "Adds an in-game mod list screen with search, project links, and mod configuration buttons.",
+      "category": "utility",
+      "tier": "tested",
+      "defaultSelected": true,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Adds MeteorBounce Configure button (opens ClickGUI), project links, and SelfDestruct hiding."
+    },
+    {
+      "slug": "iris",
+      "projectId": "YL57xq9U",
+      "fabricModId": "iris",
+      "name": "Iris Shaders",
+      "summary": "Modern shader pack loader designed for full compatibility with Sodium.",
+      "category": "visuals",
+      "tier": "tested",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Auto-pulls Sodium; note that active shader packs can interact with HUD blur rendering."
+    },
+    {
+      "slug": "ferrite-core",
+      "projectId": "uXXizFIs",
+      "fabricModId": "ferritecore",
+      "name": "FerriteCore",
+      "summary": "Significantly reduces Minecraft client memory usage by optimizing blockstate and model allocations.",
+      "category": "performance",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "entityculling",
+      "projectId": "NNAgCjsB",
+      "fabricModId": "entityculling",
+      "name": "EntityCulling",
+      "summary": "Uses asynchronous path-tracing occlusion checks to skip rendering hidden entities and block entities.",
+      "category": "performance",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "moreculling",
+      "projectId": "51shyZVL",
+      "fabricModId": "moreculling",
+      "name": "MoreCulling",
+      "summary": "Adds extra block, leaf, item frame, and sign face culling options to reduce wasted GPU geometry.",
+      "category": "performance",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "dynamic-fps",
+      "projectId": "LQ3K71Q1",
+      "fabricModId": "dynamic_fps",
+      "name": "Dynamic FPS",
+      "summary": "Automatically lowers rendering frame rate when Minecraft is minimized or unfocused.",
+      "category": "performance",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Set unfocused FPS cap to at least 15-30 FPS for smooth AFK Baritone or Tungsten runs."
+    },
+    {
+      "slug": "reeses-sodium-options",
+      "projectId": "Bh37bMuy",
+      "fabricModId": "reeses-sodium-options",
+      "name": "Reese's Sodium Options",
+      "summary": "Replaces Sodium's video settings page with a cleaner scrollable layout and search bar.",
+      "category": "performance",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "sodium-extra",
+      "projectId": "PtjYWJkn",
+      "fabricModId": "sodium-extra",
+      "name": "Sodium Extra",
+      "summary": "Adds extra graphics toggles, particle filters, fog controls, and overlay tweaks for Sodium.",
+      "category": "performance",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "xaeros-minimap",
+      "projectId": "1bokaNcj",
+      "fabricModId": "xaerominimap",
+      "name": "Xaero's Minimap",
+      "summary": "Customizable square or circular minimap with waypoints, death markers, and entity radar.",
+      "category": "world",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Overlaps with Wurst Minimap if both are enabled at the same time."
+    },
+    {
+      "slug": "xaeros-world-map",
+      "projectId": "NcUtCpym",
+      "fabricModId": "xaeroworldmap",
+      "name": "Xaero's World Map",
+      "summary": "Full-screen interactive world map that caches explored terrain and integrates with Xaero's Minimap.",
+      "category": "world",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "litematica",
+      "projectId": "bEpr0Arc",
+      "fabricModId": "litematica",
+      "name": "Litematica",
+      "summary": "Client-side schematic viewer, material list generator, and easy-place builder guide.",
+      "category": "world",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Auto-pulls MaLiLib for schematic overlays and configuration."
+    },
+    {
+      "slug": "zoomify",
+      "projectId": "w7ThoJFB",
+      "fabricModId": "zoomify",
+      "name": "Zoomify",
+      "summary": "Smooth cinematic camera zoom with adjustable scroll magnification and spyglass options.",
+      "category": "qol",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Overlaps with built-in client Zoom if bound to the same key; auto-pulls YACL."
+    },
+    {
+      "slug": "appleskin",
+      "projectId": "EsAfCjCV",
+      "fabricModId": "appleskin",
+      "name": "AppleSkin",
+      "summary": "Displays saturation, exhaustion, and potential food restoration directly on the HUD and tooltips.",
+      "category": "qol",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "shulkerboxtooltip",
+      "projectId": "2M01OLQq",
+      "fabricModId": "shulkerboxtooltip",
+      "name": "ShulkerBoxTooltip",
+      "summary": "Previews the contents of shulker boxes, bundles, and ender chests directly inside item tooltips.",
+      "category": "qol",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      },
+      "integrationNote": "Overlaps with BetterTooltips storage previews if both are enabled."
+    },
+    {
+      "slug": "jade",
+      "projectId": "nvQzSEkH",
+      "fabricModId": "jade",
+      "name": "Jade",
+      "summary": "Shows block, container, and entity details on an unobtrusive HUD tooltip when looking at targets.",
+      "category": "qol",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "continuity",
+      "projectId": "1IjD5062",
+      "fabricModId": "continuity",
+      "name": "Continuity",
+      "summary": "Provides connected textures and emissive resource-pack support on Sodium.",
+      "category": "visuals",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "lambdynamiclights",
+      "projectId": "yBW8D80W",
+      "fabricModId": "lambdynlights",
+      "name": "LambDynamicLights",
+      "summary": "Adds dynamic lighting for held torches, glowing items, and entities.",
+      "category": "visuals",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    },
+    {
+      "slug": "sound-physics-remastered",
+      "projectId": "qyVF9oeo",
+      "fabricModId": "sound_physics_remastered",
+      "name": "Sound Physics Remastered",
+      "summary": "Simulates realistic cave reverberation, sound attenuation, and block occlusion acoustics.",
+      "category": "qol",
+      "tier": "curated",
+      "defaultSelected": false,
+      "versionConstraint": {
+        "allowBeta": true
+      }
+    }
+  ]
+}

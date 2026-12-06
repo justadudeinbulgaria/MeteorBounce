@@ -30,6 +30,7 @@ import net.ccbluex.liquidbounce.features.module.modules.render.ModulePerformance
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritonePauseArbiter
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
+import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModIntegrations
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
 import net.ccbluex.liquidbounce.integration.theme.component.hud.HudTelemetry
 import net.ccbluex.liquidbounce.render.drawRoundedRect
@@ -129,6 +130,9 @@ internal object AutomationRenderThrottle : EventListener {
     @Volatile
     var lastWarningTimestampMs: Long = 0L
         private set
+
+    @Volatile
+    private var dynamicFpsHintShown = false
 
     @Volatile
     var currentBudget: ComputeBudget = ComputeBudget(
@@ -249,6 +253,22 @@ internal object AutomationRenderThrottle : EventListener {
         ).also { currentBudget = it }
     }
 
+    internal fun maybeEmitDynamicFpsHint(
+        shouldThrottle: Boolean,
+        dynamicFpsLoaded: () -> Boolean = CompanionModIntegrations::isDynamicFpsLoaded,
+        notify: (String) -> Unit,
+    ): Boolean {
+        if (!shouldThrottle || dynamicFpsHintShown || !dynamicFpsLoaded()) {
+            return false
+        }
+        synchronized(this) {
+            if (dynamicFpsHintShown) return false
+            dynamicFpsHintShown = true
+        }
+        notify(CompanionModIntegrations.DYNAMIC_FPS_AUTOMATION_HINT)
+        return true
+    }
+
     fun syncLiveState() {
         val inWorld = mc.player != null && mc.level != null && !mc.isPaused
         val boostCfg = runCatching { ModuleBaritone.ComputeBoostSettings }.getOrNull()
@@ -257,6 +277,13 @@ internal object AutomationRenderThrottle : EventListener {
         val shouldThrottle = inWorld && throttleEnabled && isAutomationActivelyExecuting()
         if (shouldThrottle) {
             liveController.sync(shouldThrottle = true, boostFpsCap = fpsCap, boostMobDist = BOOST_MOB_DISTANCE)
+            if (!dynamicFpsHintShown) {
+                maybeEmitDynamicFpsHint(shouldThrottle = true) { msg ->
+                    runCatching {
+                        notification("Dynamic FPS Active", msg, NotificationEvent.Severity.INFO)
+                    }
+                }
+            }
         } else {
             ModulePerformance.automationMobDistanceOverride = null
             liveController.onAutomationPaused()

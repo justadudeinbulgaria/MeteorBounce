@@ -33,6 +33,7 @@ class SimWorld : FlightWorld {
     }
 
     private val hazard = HashSet<Long>()
+    private val water = HashSet<Long>()
 
     /** Solid blocks that are not safe to land on (lava, magma, …) */
     fun fillHazard(x0: Int, y0: Int, z0: Int, x1: Int, y1: Int, z1: Int) {
@@ -40,9 +41,17 @@ class SimWorld : FlightWorld {
         for (x in x0..x1) for (y in y0..y1) for (z in z0..z1) hazard += key(x, y, z)
     }
 
+    /** Water blocks: safe to land in, but not valid dry standing ground for take-off */
+    fun fillWater(x0: Int, y0: Int, z0: Int, x1: Int, y1: Int, z1: Int) {
+        fill(x0 = x0, y0 = y0, z0 = z0, x1 = x1, y1 = y1, z1 = z1)
+        for (x in x0..x1) for (y in y0..y1) for (z in z0..z1) water += key(x, y, z)
+    }
+
     override fun passable(x: Int, y: Int, z: Int) = key(x, y, z) !in solid
 
     override fun landable(x: Int, y: Int, z: Int) = key(x, y, z) in solid && key(x, y, z) !in hazard
+
+    override fun isWater(x: Int, y: Int, z: Int) = key(x, y, z) in water
 
     /** The fall-flying hitbox (0.6 cube, feet at [pos]) touches a solid block */
     fun touches(pos: V3): Boolean {

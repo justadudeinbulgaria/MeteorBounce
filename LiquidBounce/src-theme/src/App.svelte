@@ -17,6 +17,7 @@
     import Browser from "./routes/browser/Browser.svelte";
     import Baritone from "./routes/baritone/Baritone.svelte";
     import BaritoneLeft from "./routes/baritone/BaritoneLeft.svelte";
+    import CompanionMods from "./routes/companions/CompanionMods.svelte";
     import Loading from "./routes/loading/Loading.svelte";
     import TabbedClickGui from "./routes/clickgui/TabbedClickGui.svelte";
     import MeteorBounceLoader from "./components/MeteorBounceLoader.svelte";
@@ -54,6 +55,7 @@
         "/browser": Browser,
         "/baritone": Baritone,
         "/baritone-left": BaritoneLeft,
+        "/companion_mods": CompanionMods,
         "/loading": Loading
     };
 

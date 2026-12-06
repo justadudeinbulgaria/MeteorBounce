@@ -21,6 +21,7 @@ package net.ccbluex.liquidbounce.integration.screen
 
 import com.google.common.base.Predicates
 import com.mojang.realmsclient.RealmsMainScreen
+import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModIntegrations
 import net.ccbluex.liquidbounce.integration.screen.impl.CustomSharedMinecraftScreen
 import net.ccbluex.liquidbounce.integration.screen.impl.CustomStandaloneMinecraftScreen
 import net.ccbluex.liquidbounce.integration.screen.impl.InternetExplorerScreen
@@ -151,13 +152,15 @@ enum class CustomScreenType(
     ),
 
     VIAFABRICPLUS_PROTOCOL_SELECTION("viafabricplus_protocol_selection",
-        recognizer = { it::class.java.name == "de.florianmichael.viafabricplus.screen.base.ProtocolSelectionScreen" },
+        recognizer = { CompanionModIntegrations.isViaFabricPlusProtocolScreenClassName(it::class.java.name) },
         open = ::openVfpProtocolSelection
     ),
 
     BROWSER("browser",
         recognizer = { it is InternetExplorerScreen }
     ),
+
+    COMPANION_MODS("companion_mods"),
 
     GUIDE("guide",
         recognizer = { it is net.ccbluex.liquidbounce.frankenstein.screens.FrankensteinGuideScreen },

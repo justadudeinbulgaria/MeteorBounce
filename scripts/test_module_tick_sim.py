@@ -735,6 +735,7 @@ def main() -> int:
     start_pos = start_player.get("position") or {}
     start_mode = str(start_player.get("gameMode") or "creative").lower()
     module_states = {m: module_enabled(c, m) for m in TOUCHED_MODULES}
+    module_states[BARITONE] = module_enabled(c, BARITONE)
     prev_idle_dodge = t_status(c).get("idleProjectileDodge")
 
     fx1, fx2 = ARENA_X - 32, slot_x(len(SCENARIOS)) + 48

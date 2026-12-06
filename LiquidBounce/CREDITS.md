@@ -49,6 +49,20 @@ in the source repository.
   FastLatency, ported to LiquidBounce's module system together with their explosion,
   hole and prediction utilities.
 
+### Anubis
+- **Author**: 4ldenz (`anubisplus 0.9.9+mc1.21.11`)
+- **Repository**: <https://github.com/4ldenz/Anubis-client> *(declared upstream, currently
+  archived/offline; ported from source archive `Anubis-0.9.9-source.zip`, SHA-256
+  `56983048be0437b2b5987f87a950a416d9387cdab9ed4bfa1b477a1792b9516a`)*
+- **License**: GPL-3.0-only
+- **Used for**: 19 native Kotlin ports under `frankenstein/anubis/` — `TargetEsp`,
+  `FloatingRelics`, `RelicParticles`, `WeaponInspect`, `ShieldBreaker`, `CrystalOptimizer`,
+  `HoverTotem`, `AutoInvTotem`, `KeyThrow`, `FriendGuard`, `MaceSwap`, `SpearSwap`,
+  `AntiVanish`, `PlayerDetection`, `SpawnerNametags`, `NetheriteFinder`,
+  `PrimeChunkFinder`, `CoordSnapper`, and `AntiTrap` — together with their procedural
+  Egyptian glyph renderer, MC 26.2 chunk-section debris scanner, vanish heuristic
+  analyzer, and prime-chunk light tracker.
+
 ### Baritone
 - **Authors**: leijurv, Brady and contributors; embedding fork by Meteor Development
 - **Repository**: <https://github.com/cabaletta/baritone> (fork:

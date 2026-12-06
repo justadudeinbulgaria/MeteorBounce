@@ -26,6 +26,9 @@ fun interface FlightWorld {
 
     /** A solid block that is safe to land on (not lava, fire, magma, …) */
     fun landable(x: Int, y: Int, z: Int): Boolean = !passable(x, y, z)
+
+    /** Whether the block contains a fluid such as water (valid for emergency landing, not for standing take-off) */
+    fun isWater(x: Int, y: Int, z: Int): Boolean = false
 }
 
 /** Where the player is and how it moves; [boostTicks] left on an attached rocket */

@@ -8,6 +8,11 @@ import type {
     ClientUpdate,
     ClientUpdateInstallResult,
     ClientUser,
+    CompanionBatchResult,
+    CompanionCompleteSetupResponse,
+    CompanionModsSnapshot,
+    CompanionOperationResult,
+    CompanionSearchResponse,
     ConfigurableSetting,
     ModuleSetting,
     FileSelectDialog,
@@ -17,6 +22,8 @@ import type {
     HitResult,
     HudComponent,
     HudComponentCatalogEntry,
+    McpConfigUpdate,
+    McpStatusSnapshot,
     Metadata,
     MinecraftKeybind,
     Module,
@@ -819,6 +826,85 @@ export async function installClientUpdate(): Promise<ClientUpdateInstallResult> 
     return data;
 }
 
+export async function getCompanionMods(refresh = false): Promise<CompanionModsSnapshot> {
+    const suffix = refresh ? "?refresh=true" : "";
+    const response = await fetch(`${API_BASE}/client/companions${suffix}`);
+    if (!response.ok) {
+        throw new Error(`Fetching companion mods failed: ${response.status}`);
+    }
+    const data: CompanionModsSnapshot = await response.json();
+    return data;
+}
+
+export async function searchCompanionMods(query: string, limit = 20): Promise<CompanionSearchResponse> {
+    const params = new URLSearchParams({
+        q: query,
+        limit: String(limit)
+    });
+    const response = await fetch(`${API_BASE}/client/companions/search?${params.toString()}`);
+    if (!response.ok) {
+        throw new Error(`Searching companion mods failed: ${response.status}`);
+    }
+    const data: CompanionSearchResponse = await response.json();
+    return data;
+}
+
+export async function installCompanionMods(
+    projectIds: string[],
+    markSetupCompleted = false
+): Promise<CompanionBatchResult> {
+    const response = await fetch(`${API_BASE}/client/companions/install`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({projectIds, markSetupCompleted})
+    });
+    if (!response.ok) {
+        throw new Error(`Installing companion mods failed: ${response.status}`);
+    }
+    const data: CompanionBatchResult = await response.json();
+    return data;
+}
+
+export async function removeCompanionMod(
+    projectId: string,
+    force = false
+): Promise<CompanionOperationResult> {
+    const response = await fetch(`${API_BASE}/client/companions/remove`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({projectId, force})
+    });
+    if (!response.ok) {
+        throw new Error(`Removing companion mod failed: ${response.status}`);
+    }
+    const data: CompanionOperationResult = await response.json();
+    return data;
+}
+
+export async function completeCompanionSetup(): Promise<CompanionCompleteSetupResponse> {
+    const response = await fetch(`${API_BASE}/client/companions/complete-setup`, {
+        method: "POST"
+    });
+    if (!response.ok) {
+        throw new Error(`Completing companion setup failed: ${response.status}`);
+    }
+    const data: CompanionCompleteSetupResponse = await response.json();
+    return data;
+}
+
+export async function openCompanionModsFolder(): Promise<void> {
+    const response = await fetch(`${API_BASE}/client/companions/open-mods-folder`, {
+        method: "POST"
+    });
+    if (!response.ok) {
+        throw new Error(`Opening mods folder failed: ${response.status}`);
+    }
+}
+
 export async function reconnectToServer() {
     await fetch(`${API_BASE}/client/reconnect`, {
         method: "POST",
@@ -1069,4 +1155,51 @@ export async function disarmFamily(family: string): Promise<any> {
         body: JSON.stringify({ family })
     });
     return await response.json();
+}
+
+async function requestMcpStatus(path: string, init?: RequestInit): Promise<McpStatusSnapshot> {
+    const response = await fetch(`${API_BASE}${path}`, init);
+    if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+            const payload = await response.json() as { reason?: string; error?: string; message?: string };
+            detail = payload.reason || payload.error || payload.message || detail;
+        } catch {
+            // Fall back to HTTP status when error body is not JSON
+        }
+        throw new Error(`MCP request failed (${detail})`);
+    }
+    return await response.json() as McpStatusSnapshot;
+}
+
+export async function getMcpStatus(): Promise<McpStatusSnapshot> {
+    return requestMcpStatus("/client/mcp/status");
+}
+
+export async function updateMcpConfig(config: McpConfigUpdate): Promise<McpStatusSnapshot> {
+    return requestMcpStatus("/client/mcp/config", {
+        method: "PUT",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify(config)
+    });
+}
+
+export async function unlockAllMcpSession(): Promise<McpStatusSnapshot> {
+    return requestMcpStatus("/client/mcp/unlock-all", {
+        method: "POST"
+    });
+}
+
+export async function killMcpAgent(): Promise<McpStatusSnapshot> {
+    return requestMcpStatus("/client/mcp/kill", {
+        method: "POST"
+    });
+}
+
+export async function resumeMcpAgent(): Promise<McpStatusSnapshot> {
+    return requestMcpStatus("/client/mcp/resume", {
+        method: "POST"
+    });
 }

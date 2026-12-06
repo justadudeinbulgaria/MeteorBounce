@@ -11,7 +11,7 @@ function connect() {
 
     ws.onopen = () => {
         console.log("[WS] Connected to server");
-        alwaysListeners.get("socketReady")?.forEach(callback => callback());
+        dispatchEvent("socketReady", undefined);
     };
 
     ws.onclose = () => {
@@ -35,17 +35,7 @@ function connect() {
         }
         const eventName = json.name;
         const eventData = json.event;
-
-        // One failing listener must not keep the others from seeing the event
-        const dispatch = (callback: Function) => {
-            try {
-                callback(eventData);
-            } catch (e) {
-                console.error(`[WS] Listener for ${eventName} failed`, e);
-            }
-        };
-        alwaysListeners.get(eventName)?.forEach(dispatch);
-        listeners.get(eventName)?.forEach(dispatch);
+        dispatchEvent(eventName, eventData);
     }
 }
 
@@ -56,6 +46,19 @@ export function socketOpen(): boolean {
 
 const alwaysListeners = new Map<keyof EventMap, Function[]>();
 const listeners = new Map<keyof EventMap, Function[]>();
+
+function dispatchEvent<NAME extends keyof EventMap>(eventName: NAME, eventData: EventMap[NAME]) {
+    // One failing listener must not keep the others from seeing the event
+    const dispatch = (callback: Function) => {
+        try {
+            callback(eventData);
+        } catch (e) {
+            console.error(`[WS] Listener for ${eventName} failed`, e);
+        }
+    };
+    alwaysListeners.get(eventName)?.forEach(dispatch);
+    listeners.get(eventName)?.forEach(dispatch);
+}
 
 export function listenAlways<NAME extends keyof EventMap>(eventName: NAME, callback: (event: EventMap[NAME]) => void) {
     if (!alwaysListeners.has(eventName)) {

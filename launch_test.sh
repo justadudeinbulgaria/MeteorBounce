@@ -4,21 +4,25 @@
 # ==============================================================================
 #
 # Usage:
-#   ./launch_test.sh                     # Fast incremental build & launch
+#   ./launch_test.sh                     # Fast incremental build & launch (MCP OFF)
 #   ./launch_test.sh --skip-build        # Launch immediately without compiling
 #   ./launch_test.sh --full-build        # Run full build -x test before launch
 #   ./launch_test.sh --user <name>       # Launch with custom offline username
 #   ./launch_test.sh --mem <4G|6G|8G>    # Set JVM maximum heap allocation (default: 4G)
+#   ./launch_test.sh --mcp <tier>        # Enable MCP server (observe|survival|assisted|full)
+#   ./launch_test.sh --mcp-full          # Enable Full-Agentic MCP + bridge.json beacon
+#   ./launch_test.sh --bridge            # Publish ~/.frankenstein/bridge.json for REST scripts
 #   ./launch_test.sh --build-theme       # Rebuild the Svelte Web ClickGUI theme
 #   ./launch_test.sh --rebuild-native    # Recompile C++ native hotpoint & ImGui dylib
 #   ./launch_test.sh --clean             # Clean build artifacts before launch
 #
 # Controls & In-Game Shortcuts:
 #   • Title Screen Button  : Click "⚡ Frankenstein Guide" in top-left
-#   • Client In-Game Help  : Type .help or .help gui in chat
+#   • Client In-Game Help  : Type .help, .mb, or .mb mcp in chat
 #   • Modern ClickGUI      : Press Right Shift or U
 #   • Interconnect Hub     : Click the "Interconnect Hub" tab in ClickGUI
-#   • REST API Bridge      : Automatically binds to 127.0.0.1 (see run/logs/latest.log)
+#   • MCP Control Panel    : ClickGUI -> Global Settings -> AI Agent / MCP Bridge
+#   • REST / MCP Endpoint  : 127.0.0.1 (MCP OFF by default unless --mcp/--mcp-full)
 # ==============================================================================
 
 set -e
@@ -34,6 +38,25 @@ REBUILD_NATIVE=false
 DO_CLEAN=false
 USERNAME="FrankensteinTest"
 JVM_MEM="4G"
+MCP_TIER=""
+BRIDGE_PUBLISH=false
+
+normalize_mcp_tier() {
+    local raw
+    raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$raw" in
+        observe|survival|assisted|full|agentic)
+            printf '%s' "$raw"
+            ;;
+        off|disabled|false|0)
+            printf ''
+            ;;
+        *)
+            echo "Invalid --mcp tier: '$1' (expected: observe, survival, assisted, full, or off)" >&2
+            exit 1
+            ;;
+    esac
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -57,6 +80,23 @@ while [[ $# -gt 0 ]]; do
             JVM_MEM="${2:?--mem requires a memory size (e.g. 4G, 6G)}"
             shift 2
             ;;
+        --mcp)
+            MCP_TIER="$(normalize_mcp_tier "${2:?--mcp requires a tier (observe|survival|assisted|full)}")"
+            shift 2
+            ;;
+        --mcp=*)
+            MCP_TIER="$(normalize_mcp_tier "${1#--mcp=}")"
+            shift
+            ;;
+        --mcp-full)
+            MCP_TIER="full"
+            BRIDGE_PUBLISH=true
+            shift
+            ;;
+        --bridge)
+            BRIDGE_PUBLISH=true
+            shift
+            ;;
         --build-theme)
             REBUILD_THEME=true
             shift
@@ -70,7 +110,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            sed -n '2,20p' "$0"
+            sed -n '2,26p' "$0"
             exit 0
             ;;
         *)
@@ -81,11 +121,28 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ -n "$MCP_TIER" ]]; then
+    export METEORBOUNCE_MCP="$MCP_TIER"
+else
+    unset METEORBOUNCE_MCP
+fi
+
+if [[ "$BRIDGE_PUBLISH" == true ]]; then
+    export FRANKENSTEIN_BRIDGE_PUBLISH=1
+else
+    unset FRANKENSTEIN_BRIDGE_PUBLISH
+fi
+
+MCP_DISPLAY="${MCP_TIER:-OFF (safe default)}"
+BRIDGE_DISPLAY="$(if [[ "$BRIDGE_PUBLISH" == true ]] || [[ "$MCP_TIER" == "full" ]] || [[ "$MCP_TIER" == "agentic" ]]; then echo "ENABLED"; else echo "OFF"; fi)"
+
 echo "==========================================================================="
 echo " Frankenstein / MeteorBounce Client Test Launcher"
 echo " Target Username : $USERNAME"
 echo " Build Mode      : $BUILD_MODE"
 echo " Max Heap Memory : $JVM_MEM"
+echo " MCP Agent Mode  : $MCP_DISPLAY"
+echo " Legacy Bridge   : $BRIDGE_DISPLAY"
 echo "==========================================================================="
 
 # Check Java environment
@@ -101,11 +158,19 @@ if [[ "$REBUILD_NATIVE" == true ]] || [[ ! -f "$NATIVE_DIR/libfrankenstein_nativ
 fi
 
 echo "[*] Synchronizing native telemetry library across game directories..."
-mkdir -p "$LB_DIR/run/native" "$LB_DIR/native"
-cp -f "$NATIVE_DIR/libfrankenstein_native.dylib" "$LB_DIR/run/"
-cp -f "$NATIVE_DIR/libfrankenstein_native.dylib" "$LB_DIR/run/native/"
-cp -f "$NATIVE_DIR/libfrankenstein_native.dylib" "$LB_DIR/native/"
-cp -f "$NATIVE_DIR/libfrankenstein_native.dylib" "$LB_DIR/"
+mkdir -p "$LB_DIR/run/native" "$LB_DIR/run/natives" "$LB_DIR/native"
+for _dst in \
+    "$LB_DIR/run/libfrankenstein_native.dylib" \
+    "$LB_DIR/run/native/libfrankenstein_native.dylib" \
+    "$LB_DIR/run/natives/libfrankenstein_native.dylib" \
+    "$LB_DIR/native/libfrankenstein_native.dylib" \
+    "$LB_DIR/libfrankenstein_native.dylib"; do
+    rm -f "$_dst"
+    cp "$NATIVE_DIR/libfrankenstein_native.dylib" "$_dst"
+    if command -v codesign >/dev/null 2>&1; then
+        codesign --force --sign - "$_dst" >/dev/null 2>&1 || true
+    fi
+done
 
 # 2. Svelte Theme Build (if requested or if dist missing)
 if [[ "$REBUILD_THEME" == true ]] || [[ ! -d "$THEME_DIR/dist" ]]; then

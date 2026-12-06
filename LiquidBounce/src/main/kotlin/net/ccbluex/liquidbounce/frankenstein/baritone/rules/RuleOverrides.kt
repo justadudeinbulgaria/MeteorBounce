@@ -30,8 +30,10 @@ object RuleOverrides {
 
     private val layers = LinkedHashMap<String, Map<String, (String) -> String>>()
 
-    /** Merge order; a later layer wins a setting (High load's timeouts over Planning's) */
-    private val ORDER = listOf("planning", "blocks", "awareness", "recovery", "load")
+    internal const val WALK_ONLY_LAYER = "walkOnly"
+
+    /** Merge order; a later layer wins a setting (walkOnly overrides every other layer) */
+    private val ORDER = listOf("planning", "blocks", "awareness", "recovery", "load", WALK_ONLY_LAYER)
 
     private val applier = Overrides.Applier(BaritoneService::getSetting) { name, value ->
         BaritoneService.setSetting(name, value).onFailure { logger.warn("[Baritone] Could not set {}: {}", name, it.message) }

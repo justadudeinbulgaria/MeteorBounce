@@ -3,7 +3,7 @@
   "id": "liquidbounce",
   "version": "${version}",
   "name": "MeteorBounce",
-  "description": "A merged client built on LiquidBounce (CCBlueX), Meteor Client (Meteor Development), Wurst (Wurst-Imperium), Wurst7-CevAPI (cev), and ThunderHack-Recode (Pan4ur). All credit for the underlying clients goes to their respective authors.",
+  "description": "A merged client built on LiquidBounce (CCBlueX), Meteor Client (Meteor Development), Wurst (Wurst-Imperium), Wurst7-CevAPI (cev), ThunderHack-Recode (Pan4ur), and Anubis (4ldenz). All credit for the underlying clients goes to their respective authors.",
   "authors": [
     "MeteorBounce contributors"
   ],
@@ -20,16 +20,26 @@
     "main": [],
     "client": [
       "net.ccbluex.liquidbounce.frankenstein.FrankensteinEntrypoint"
+    ],
+    "modmenu": [
+      "net.ccbluex.liquidbounce.utils.client.modmenu.MeteorBounceModMenuApi"
     ]
   },
   "custom": {
     "modmenu": {
       "links": {
         "MeteorBounce GitHub": "https://github.com/justadudeinbulgaria/MeteorBounce",
+        "MeteorBounce Wiki": "https://github.com/justadudeinbulgaria/MeteorBounce/wiki",
+        "MeteorBounce Releases": "https://github.com/justadudeinbulgaria/MeteorBounce/releases",
         "LiquidBounce by CCBlueX": "https://github.com/CCBlueX/LiquidBounce",
         "Meteor Client by Meteor Development": "https://github.com/MeteorDevelopment/meteor-client",
         "Wurst by Wurst-Imperium": "https://github.com/Wurst-Imperium/Wurst7",
-        "Wurst7-CevAPI by cev": "https://github.com/cev-api/Wurst7-CevAPI"
+        "Wurst7-CevAPI by cev": "https://github.com/cev-api/Wurst7-CevAPI",
+        "Tungsten": "https://github.com/KaptainWutax/Tungsten",
+        "UnionClef": "https://github.com/3ndetz/unionclef",
+        "Baritone": "https://github.com/cabaletta/baritone",
+        "ThunderHack-Recode": "https://github.com/Pan4ur/ThunderHack-Recode",
+        "Anubis by 4ldenz": "https://github.com/4ldenz/Anubis-client"
       }
     }
   },

@@ -88,6 +88,8 @@ class GroundPlanPolicyTest {
         assertEquals(4, GroundPlanPolicy.indexAfterStepCompleted(true, currentIndex = 3, planSize = 10, closestIndex = 1))
         assertEquals(1, GroundPlanPolicy.indexAfterStepCompleted(false, currentIndex = 3, planSize = 10, closestIndex = 1))
         assertEquals(0, GroundPlanPolicy.indexAfterStepCompleted(true, currentIndex = 0, planSize = 0, closestIndex = 0))
+        // Completing the final waypoint advances to planSize so waypoints.getOrNull(index) is null (no infinite step loop)
+        assertEquals(10, GroundPlanPolicy.indexAfterStepCompleted(true, currentIndex = 9, planSize = 10, closestIndex = 9))
     }
 
     @Test
@@ -162,5 +164,49 @@ class InitialPlanBackoffTest {
         backoff.reset()
         assertTrue(backoff.firstAttempt)
         assertTrue(backoff.ready(tick))
+    }
+
+    @Test
+    fun `NO_ROUTE fallback yields to Baritone only when Tungsten has no route or step for a Baritone task`() {
+        assertTrue(
+            TungstenEngine.shouldYieldForNoRouteFallback(
+                hasStandaloneTarget = false,
+                hasCurrentPlan = false,
+                hasActiveStep = false,
+                initialFailures = 1,
+            ),
+        )
+        assertFalse(
+            TungstenEngine.shouldYieldForNoRouteFallback(
+                hasStandaloneTarget = false,
+                hasCurrentPlan = false,
+                hasActiveStep = false,
+                initialFailures = 0,
+            ),
+        )
+        assertFalse(
+            TungstenEngine.shouldYieldForNoRouteFallback(
+                hasStandaloneTarget = false,
+                hasCurrentPlan = true,
+                hasActiveStep = false,
+                initialFailures = 2,
+            ),
+        )
+        assertFalse(
+            TungstenEngine.shouldYieldForNoRouteFallback(
+                hasStandaloneTarget = false,
+                hasCurrentPlan = false,
+                hasActiveStep = true,
+                initialFailures = 2,
+            ),
+        )
+        assertFalse(
+            TungstenEngine.shouldYieldForNoRouteFallback(
+                hasStandaloneTarget = true,
+                hasCurrentPlan = false,
+                hasActiveStep = false,
+                initialFailures = 2,
+            ),
+        )
     }
 }

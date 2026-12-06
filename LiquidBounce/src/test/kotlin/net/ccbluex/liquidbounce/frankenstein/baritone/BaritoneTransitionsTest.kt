@@ -90,4 +90,20 @@ class BaritoneTransitionsTest {
         val off = BaritoneStatus.unavailable("not installed")
         assertEquals(emptyList(), transitions(off, off))
     }
+
+    @Test
+    fun `explicitlyStopped emits CANCELLED even when near goal or with reachedGoal or lastFailure`() {
+        assertEquals(
+            listOf(CANCELLED),
+            transitions(going.copy(distance = 0.5), idle.copy(explicitlyStopped = true)),
+        )
+        assertEquals(
+            listOf(CANCELLED),
+            transitions(going, idle.copy(reachedGoal = true, explicitlyStopped = true)),
+        )
+        assertEquals(
+            listOf(CANCELLED),
+            transitions(going, idle.copy(lastFailure = "No path found", explicitlyStopped = true)),
+        )
+    }
 }

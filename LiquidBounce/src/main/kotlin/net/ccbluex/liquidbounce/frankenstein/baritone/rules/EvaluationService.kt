@@ -26,6 +26,7 @@ import net.ccbluex.liquidbounce.event.events.GameTickEvent
 import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
+import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.block.Block
@@ -149,7 +150,7 @@ internal object EvaluationService : EventListener {
             return@handler
         }
         dropStale()
-        val active = BaritoneService.status.isActive
+        val active = BaritoneService.status.isActive || TungstenEngine.ownsGroundMovement
         if (active && !wasActive) taskStarted = true
         wasActive = active
         if (!auto || !active) return@handler

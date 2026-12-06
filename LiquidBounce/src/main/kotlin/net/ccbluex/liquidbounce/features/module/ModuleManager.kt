@@ -33,6 +33,26 @@ import net.ccbluex.liquidbounce.event.sequenceHandler
 import net.ccbluex.liquidbounce.event.tickUntil
 import net.ccbluex.liquidbounce.features.module.modules.combat.ModuleAimbot
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
+import net.ccbluex.liquidbounce.frankenstein.anubis.AnubisCombatTarget
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleAntiTrap
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleAntiVanish
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleAutoInvTotem
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleCoordSnapper
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleCrystalOptimizer
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleFloatingRelics
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleFriendGuard
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleHoverTotem
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleKeyThrow
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleMaceSwap
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleNetheriteFinder
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModulePlayerDetection
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModulePrimeChunkFinder
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleRelicParticles
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleShieldBreaker
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleSpawnerNametags
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleSpearSwap
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleTargetEsp
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleWeaponInspect
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleAntiSpam
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleAutoAnchor
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleAutoReconnect
@@ -756,7 +776,30 @@ object ModuleManager : EventListener, Collection<ClientModule> by modules {
             ModuleFastLatency,
             ModuleThunderCrystal,
             ModuleSmartVisuals,
+
+            // Anubis 0.9.9 ports (by 4ldenz)
+            ModuleTargetEsp,
+            ModuleFloatingRelics,
+            ModuleRelicParticles,
+            ModuleWeaponInspect,
+            ModuleShieldBreaker,
+            ModuleCrystalOptimizer,
+            ModuleHoverTotem,
+            ModuleAutoInvTotem,
+            ModuleKeyThrow,
+            ModuleFriendGuard,
+            ModuleMaceSwap,
+            ModuleSpearSwap,
+            ModuleAntiVanish,
+            ModulePlayerDetection,
+            ModuleSpawnerNametags,
+            ModuleNetheriteFinder,
+            ModulePrimeChunkFinder,
+            ModuleCoordSnapper,
+            ModuleAntiTrap,
         )
+
+        AnubisCombatTarget
 
         builtin.forEach { module ->
             addModule(module)

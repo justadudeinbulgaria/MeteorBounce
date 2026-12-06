@@ -62,12 +62,14 @@ inline void evalSingleRollout(
             const float jerkYaw = u.yawDelta - prevYawDelta;
             prevYawDelta = u.yawDelta;
             const float ctrlCost = u.yawDelta * u.yawDelta + u.pitchDelta * u.pitchDelta + 0.15f * jerkYaw * jerkYaw;
+            const float backwardCost = ref.wBackward * (((u.forward < 0) ? 1.0f : 0.0f) + ((u.strafe != 0) ? 0.5f : 0.0f));
 
             totalCost += ref.wTrack * trackSq
                        - ref.wProgress * dProg
                        + ref.wDanger * (dFactor - 1.0f)
                        + ref.wArrow * arrowCost
-                       + ref.wControl * ctrlCost;
+                       + ref.wControl * ctrlCost
+                       + backwardCost;
         }
 
         // Optional coasting settle verification (ProjectileDodge.java:78 SETTLE_TICKS = 6)
@@ -174,7 +176,7 @@ inline void evalSingleRollout(
             const float dProg = curArc - prevArc;
             prevArc = curArc;
             const float ctrlCost = u.yawDelta * u.yawDelta + u.pitchDelta * u.pitchDelta +
-                                   (((u.flags & CI_BOOST) != 0u) ? 18.0f : 0.0f);
+                                   (((u.flags & CI_BOOST) != 0u) ? 65.0f : 0.0f);
             totalCost += ref.wTrack * trackSq
                        - ref.wProgress * dProg
                        + ref.wDanger * (dFactor - 1.0f)

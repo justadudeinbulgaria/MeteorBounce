@@ -42,7 +42,8 @@ object TrackScanner {
         z: Double,
         headingYaw: Float,
         world: DriftWorld,
-        maxRange: Int = 40
+        maxRange: Int = 40,
+        floorY: Int = 64
     ): List<PathPoint> {
         val points = ArrayList<PathPoint>()
         var curX = x
@@ -59,7 +60,7 @@ object TrackScanner {
             if (i == 0) {
                 forwardYaw = curYaw
             }
-            points += PathPoint(floor(curX).toInt(), 64, floor(curZ).toInt())
+            points += PathPoint(floor(curX).toInt(), floorY, floor(curZ).toInt())
         }
         return points
     }

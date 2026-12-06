@@ -33,6 +33,7 @@
         type HudEditorDragState
     } from "../clickgui/tabs/hud_editor/constants";
     import Image from "./elements/Image.svelte";
+    import McpStatusBadge from "./elements/McpStatusBadge.svelte";
 
     export let inEditor = false;
     export let onDragStateChange: ((state: HudEditorDragState) => void) | undefined = undefined;
@@ -141,6 +142,9 @@
             </DraggableComponent>
         {/if}
     {/each}
+    {#if !inEditor}
+        <McpStatusBadge/>
+    {/if}
 </div>
 
 <style lang="scss">

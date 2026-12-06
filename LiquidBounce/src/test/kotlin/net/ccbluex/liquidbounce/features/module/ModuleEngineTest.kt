@@ -18,8 +18,11 @@
  */
 package net.ccbluex.liquidbounce.features.module
 
+import net.ccbluex.liquidbounce.frankenstein.anubis.AnubisModule
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ModuleEngineTest {
 
@@ -41,7 +44,19 @@ class ModuleEngineTest {
     }
 
     @Test
+    fun `Anubis ports report ANUBIS engine and ClientModule isAnubis`() {
+        assertEquals(
+            ModuleEngine.ANUBIS,
+            ModuleEngine.of(isMeteor = false, isWurst = false, isCev = false, isThunder = false, isAnubis = true),
+        )
+        val anubisModule = object : ClientModule("TestAnubis", ModuleCategories.MISC), AnubisModule {}
+        val plainModule = object : ClientModule("TestPlain", ModuleCategories.MISC) {}
+        assertTrue(anubisModule.isAnubis)
+        assertFalse(plainModule.isAnubis)
+    }
+
+    @Test
     fun `the protocol ids are short and lower case`() {
-        assertEquals(listOf("lb", "meteor", "wurst", "cev", "thunder"), ModuleEngine.entries.map { it.id })
+        assertEquals(listOf("lb", "meteor", "wurst", "cev", "thunder", "anubis"), ModuleEngine.entries.map { it.id })
     }
 }

@@ -37,6 +37,7 @@ import net.ccbluex.liquidbounce.features.command.commands.client.CommandBind
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandBinds
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandClear
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandAltGui
+import net.ccbluex.liquidbounce.features.command.commands.client.CommandAnubis
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandCev
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandCevUi
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandKeyboard
@@ -209,6 +210,7 @@ object CommandManager : EventListener {
         register(CommandKeyboard)
         register(CommandCevUi)
         register(CommandThunder)
+        register(CommandAnubis)
     }
 
     /**

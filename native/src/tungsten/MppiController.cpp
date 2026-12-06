@@ -237,21 +237,28 @@ inline void populateAnchors(
                     u.flags = CI_SNEAK;
                     u.yawDelta = 0.0f;
                 } else if (std::abs(remErr) >= 55.0f) {
-                    u.yawDelta = std::clamp(remErr * 0.50f, -24.0f, 24.0f);
+                    const float dirErr = (t == 0 && std::abs(remErr) > 150.0f) ? 180.0f : remErr;
+                    u.yawDelta = std::clamp(dirErr * 0.65f, -35.0f, 35.0f);
                     u.forward = 0;
                 } else {
-                    u.yawDelta = (std::abs(remErr) < 0.8f) ? remErr : std::clamp(remErr * 0.45f, -20.0f, 20.0f);
+                    u.yawDelta = (std::abs(remErr) < 0.8f) ? remErr : std::clamp(remErr * 0.45f, -24.0f, 24.0f);
                     u.forward = 1;
                     if (cfg.allowSprint && rem > 1.35f) u.flags |= CI_SPRINT;
                 }
             } else {
                 const float remErr = shortestAngleDeg(simYaw, desiredYaw);
-                const float stepYaw = (std::abs(remErr) < 0.8f)
-                    ? remErr
-                    : std::clamp(remErr * 0.45f, -20.0f, 20.0f);
-                u.yawDelta = stepYaw;
-                u.forward = 1;
-                if (cfg.allowSprint) u.flags |= CI_SPRINT;
+                if (std::abs(remErr) >= 55.0f) {
+                    const float dirErr = (t == 0 && std::abs(yawErr) > 150.0f) ? 180.0f : remErr;
+                    u.yawDelta = std::clamp(dirErr * 0.65f, -35.0f, 35.0f);
+                    u.forward = 0;
+                } else {
+                    const float stepYaw = (std::abs(remErr) < 0.8f)
+                        ? remErr
+                        : std::clamp(remErr * 0.45f, -24.0f, 24.0f);
+                    u.yawDelta = stepYaw;
+                    u.forward = 1;
+                    if (cfg.allowSprint) u.flags |= CI_SPRINT;
+                }
             }
             if (cfg.allowJump && (ly > ps.y + 0.45f) && t == 0 && u.forward > 0) u.flags |= CI_JUMP;
             sanitizeControl(u, cfg);
@@ -277,6 +284,32 @@ inline void populateAnchors(
             { 0,  1}, {-1, -1}, {-1,  1}, {-1,  0}
         };
         for (uint32_t d = 0; d < 8 && (2u + d) < anchorCount; ++d) {
+            // Fast-pivot-and-sprint anchor on d == 7 (Anchor 9) during normal ground travel (>= 2.0m):
+            // breaks 180-deg symmetry opposite Anchor 1 (-35 deg/tick) with forward = 0 until aligned!
+            if (d == 7 && !cfg.lockYaw && !hasArrows && remGoalDist >= 2.0f) {
+                float simYaw9 = ps.yaw;
+                for (uint32_t t = 0; t < H; ++t) {
+                    ControlInput u{};
+                    const float remErr = shortestAngleDeg(simYaw9, desiredYaw);
+                    if (std::abs(remErr) >= 40.0f) {
+                        const float dirErr = (t == 0 && std::abs(yawErr) > 150.0f) ? -180.0f : remErr;
+                        u.yawDelta = std::clamp(dirErr * 0.65f, -35.0f, 35.0f);
+                        u.forward = 0;
+                    } else {
+                        const float stepYaw = (std::abs(remErr) < 0.8f)
+                            ? remErr
+                            : std::clamp(remErr * 0.45f, -24.0f, 24.0f);
+                        u.yawDelta = stepYaw;
+                        u.forward = 1;
+                        if (cfg.allowSprint) u.flags |= CI_SPRINT;
+                    }
+                    if (cfg.allowJump && (ly > ps.y + 0.45f) && t == 0 && u.forward > 0) u.flags |= CI_JUMP;
+                    sanitizeControl(u, cfg);
+                    simYaw9 = detail::wrapDegreesF(simYaw9 + u.yawDelta);
+                    allSeqs[(2u + d) * H + t] = u;
+                }
+                continue;
+            }
             // Horizon-aware (< 6.5m) straight arrival & braking anchors:
             // - d == 6: walk-then-sneak-brake kinematically timed for sub-block precision
             // - d == 7: when overshot (> 115 deg behind within 2.0m), back-step then sneak-brake
@@ -364,13 +397,25 @@ inline void populateAnchors(
                         u.forward = (fwdComp > 0.35f) ? 1 : ((fwdComp < -0.35f) ? -1 : 0);
                         u.strafe = (rightComp > 0.35f) ? 1 : ((rightComp < -0.35f) ? -1 : 0);
                     } else {
-                        const float stepYaw = std::clamp(shortestAngleDeg(simYaw, desiredYaw) * 0.45f, -20.0f, 20.0f);
-                        u.yawDelta = stepYaw;
-                        simYaw = detail::wrapDegreesF(simYaw + stepYaw);
-                        u.forward = 1;
+                        const float remErr = shortestAngleDeg(simYaw, desiredYaw);
+                        if (std::abs(remErr) >= 55.0f) {
+                            const float dirErr = (t == 0 && std::abs(yawErr) > 150.0f)
+                                ? ((a == 14) ? -180.0f : 180.0f)
+                                : remErr;
+                            const float stepYaw = std::clamp(dirErr * 0.65f, -35.0f, 35.0f);
+                            u.yawDelta = stepYaw;
+                            u.forward = 0;
+                        } else {
+                            const float stepYaw = (std::abs(remErr) < 0.8f)
+                                ? remErr
+                                : std::clamp(remErr * 0.45f, -24.0f, 24.0f);
+                            u.yawDelta = stepYaw;
+                            u.forward = 1;
+                        }
+                        simYaw = detail::wrapDegreesF(simYaw + u.yawDelta);
                     }
                     if (cfg.allowSprint && u.forward > 0) u.flags |= CI_SPRINT;
-                    if (cfg.allowJump && (t == jTick || t == jTick + 12u)) u.flags |= CI_JUMP;
+                    if (cfg.allowJump && u.forward > 0 && (t == jTick || t == jTick + 12u)) u.flags |= CI_JUMP;
                 } else if (a == 13 || a == 14) { // Jump-sidestep left / right for lockYaw or arrow evasion!
                     u.forward = 0;
                     u.strafe = (a == 13) ? -1 : 1;
@@ -545,12 +590,11 @@ int32_t TungstenMppiController::step(
         fanPosScratch_.assign(static_cast<size_t>(fanCount) * H * 3u, 0.0f);
     }
 
-    // 1. Populate deterministic analytical anchors k = 0..15
-    populateAnchors(seqScratch_.data(), K, H, nominalSeq_, currentState, ref, cfg, anyProjectiles);
-
     float playerCorridorYawErr = 0.0f;
+    float playerRemGoalDist = std::hypot(ref.goalX - curX, ref.goalZ - curZ);
     bool playerCleanGroundNav = false;
     bool playerSuppressPitch = false;
+    bool playerAnchor9Pivot = false;
     if (cfg.mode == RolloutMode::PLAYER) {
         const auto& ps = *static_cast<const PlayerSimState*>(currentState);
         float lx = ref.goalX, ly = ref.goalY, lz = ref.goalZ;
@@ -562,7 +606,17 @@ int32_t TungstenMppiController::step(
                                        (std::hypot(ps.vx, ps.vz) < 0.03f);
         playerCleanGroundNav = !cfg.lockYaw && !anyProjectiles && !groundedWallStuck;
         playerSuppressPitch = ((ps.flags & PSF_SWIMMING) == 0u);
+        playerAnchor9Pivot = !cfg.lockYaw && !anyProjectiles && playerRemGoalDist >= 2.0f;
+        if (playerAnchor9Pivot) {
+            ref.wBackward = 20.0f;
+            if (std::abs(playerCorridorYawErr) > 45.0f) {
+                ref.wControl = 0.002f;
+            }
+        }
     }
+
+    // 1. Populate deterministic analytical anchors k = 0..15
+    populateAnchors(seqScratch_.data(), K, H, nominalSeq_, currentState, ref, cfg, anyProjectiles);
 
     // 2. Populate temporally correlated stochastic rollouts k = 16..K-1
     const uint32_t anchorPool = std::min<uint32_t>(K, 16u);
@@ -578,7 +632,7 @@ int32_t TungstenMppiController::step(
         int8_t holdForward = baseSeq[0].forward;
 
         const bool quietTrackingSample = playerCleanGroundNav &&
-            (baseIdx == 0u || baseIdx == 1u || baseIdx == 8u ||
+            (baseIdx == 0u || baseIdx == 1u || baseIdx == 8u || (playerAnchor9Pivot && baseIdx == 9u) ||
              baseIdx == 10u || baseIdx == 13u || baseIdx == 14u);
         const float effYawNoise = quietTrackingSample
             ? std::min(cfg.yawNoiseDeg, std::clamp(1.2f + 0.32f * std::abs(playerCorridorYawErr), 1.2f, 10.0f))
@@ -595,12 +649,15 @@ int32_t TungstenMppiController::step(
 
             if (cfg.mode == RolloutMode::PLAYER) {
                 const bool parkourOrPursuit =
-                    (baseIdx == 0u || baseIdx == 1u || baseIdx == 8u ||
+                    (baseIdx == 0u || baseIdx == 1u || baseIdx == 8u || (playerAnchor9Pivot && baseIdx == 9u) ||
                      baseIdx == 10u || baseIdx == 13u || baseIdx == 14u) &&
                     !cfg.lockYaw && !anyProjectiles;
                 if (parkourOrPursuit) {
                     u.strafe = baseSeq[t].strafe;
-                    u.forward = (baseSeq[t].forward == 0 && (baseSeq[t].flags & CI_SNEAK) == 0u) ? 1 : baseSeq[t].forward;
+                    const bool nudgeBlankNominal = (baseIdx == 0u) && (baseSeq[t].forward == 0) &&
+                        ((baseSeq[t].flags & CI_SNEAK) == 0u) && (std::abs(baseSeq[t].yawDelta) < 1e-3f) &&
+                        (std::abs(playerCorridorYawErr) < 55.0f);
+                    u.forward = nudgeBlankNominal ? 1 : baseSeq[t].forward;
                 } else {
                     if (!playerCleanGroundNav && (t % 5u) == 0u && (xorshift32(rngState_) % 100u) < 35u) {
                         const int r = static_cast<int>(xorshift32(rngState_) % 3u) - 1;
@@ -793,6 +850,9 @@ int32_t TungstenMppiController::step(
     const bool discreteImpulseLost =
         ((((bestSeq[0].flags ^ consensusSeq[0].flags) & (CI_JUMP | CI_SNEAK)) != 0u) &&
          (consensusCost > minCost + 4.0f)) ||
+        (!cfg.lockYaw &&
+         (std::abs(bestSeq[0].yawDelta - consensusSeq[0].yawDelta) > 15.0f) &&
+         (consensusCost > minCost + 2.0f)) ||
         (curGoalDist < 2.0f &&
          ((bestSeq[0].forward != consensusSeq[0].forward) ||
           (std::abs(bestSeq[0].yawDelta - consensusSeq[0].yawDelta) > 8.0f)) &&

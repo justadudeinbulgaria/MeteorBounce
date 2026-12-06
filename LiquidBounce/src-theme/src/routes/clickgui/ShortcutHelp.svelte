@@ -18,7 +18,7 @@
         {
             title: "Search", rows: [
                 ["/ or Ctrl+F", "Search modules"],
-                ["@lb @meteor @wurst @cev @thunder", "Search one engine"],
+                ["@lb @meteor @wurst @cev @thunder @anubis", "Search one engine"],
                 ["↑ ↓ and Enter", "Pick a result and turn it on or off"],
                 ["Tab", "Show the picked module in its panel"],
                 ["Esc", "Clear the search"],

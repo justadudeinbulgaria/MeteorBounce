@@ -85,9 +85,13 @@ internal object GroundPlanPolicy {
         current != null && current.waypoints.isNotEmpty() && current.reachedGoal &&
             view.stalledTicks < STALL_TICKS && !isOffRoute(current, view)
 
-    /** The plan index after a block step completed; a plan the step was not built from is re-matched instead */
+    /**
+     * The plan index after a block step completed; a plan the step was not built from is re-matched instead.
+     * Advances to [planSize] when the final waypoint completes so `waypoints.getOrNull(index)` becomes `null`
+     * instead of re-instantiating the completed final [BlockMovementStep] in an infinite loop.
+     */
     fun indexAfterStepCompleted(samePlan: Boolean, currentIndex: Int, planSize: Int, closestIndex: Int): Int =
-        if (samePlan) (currentIndex + 1).coerceAtMost((planSize - 1).coerceAtLeast(0)) else closestIndex
+        if (samePlan) (currentIndex + 1).coerceAtMost(planSize.coerceAtLeast(0)) else closestIndex
 
     /**
      * The native search already limits placements per branch to the hotbar count; this safety net (also covering an

@@ -6,6 +6,7 @@
 - **[ClickGUI, HUD & Audio](ClickGUI-and-HUD)**
 - **[Interconnect & Smart Layer](Interconnect-and-Smart-Layer)**
 - **[Baritone, Tungsten & Autopilot](Baritone-and-Autopilot)**
+- **[AI Agent & MCP Operability](AI-Agent-MCP)**
 - **[Signed Auto-Updater & Verification](Signed-Auto-Updater-and-Verification)**
 - **[Building from Source](Building-from-Source)**
 - **[Credits & Licenses](Credits-and-Licenses)**

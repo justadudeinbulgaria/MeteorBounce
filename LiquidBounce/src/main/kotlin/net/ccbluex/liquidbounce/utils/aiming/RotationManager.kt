@@ -137,14 +137,16 @@ object RotationManager : EventListener {
 
     private var theoreticalServerRotation = Rotation.ZERO
 
-    private fun reset() {
+    internal fun reset(preserveServerRotation: Boolean = false) {
         rotationTargetHandler.clear()
         previousRotationTarget = null
         currentRotation = null
         playerRotation = null
         previousRotation = null
-        actualServerRotation = Rotation.ZERO
-        theoreticalServerRotation = Rotation.ZERO
+        if (!preserveServerRotation) {
+            actualServerRotation = Rotation.ZERO
+            theoreticalServerRotation = Rotation.ZERO
+        }
     }
 
     /**

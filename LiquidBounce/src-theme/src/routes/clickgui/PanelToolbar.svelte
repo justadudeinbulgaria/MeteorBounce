@@ -23,6 +23,7 @@
         {id: "wurst", label: "Wurst"},
         {id: "cev", label: "CEV"},
         {id: "thunder", label: "Thunder"},
+        {id: "anubis", label: "Anubis"},
     ];
 
     async function select(id: EngineFilter) {
@@ -142,6 +143,10 @@
 
     &.thunder {
       --engine-color: var(--engine-thunder-color);
+    }
+
+    &.anubis {
+      --engine-color: var(--engine-anubis-color);
     }
 
     &.all .dot {

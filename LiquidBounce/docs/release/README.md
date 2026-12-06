@@ -2,9 +2,10 @@
 
 MeteorBounce is a merged Minecraft client: **LiquidBounce** as the base, with
 **Meteor Client**, **Wurst** (including **Wurst7-CevAPI** features), seven modules
-ported from **ThunderHack-Recode**, and **Baritone** paired with a native **Tungsten**
-physics pathfinding engine (ported from **UnionClef / Tungsten**) — all inside one
-Fabric mod with an obsidian-violet ClickGUI (press **Right Shift** in-game to open it).
+ported from **ThunderHack-Recode**, 19 modules ported from **Anubis 0.9.9**, and
+**Baritone** paired with a native **Tungsten** physics pathfinding engine (ported
+from **UnionClef / Tungsten**) — all inside one Fabric mod with an obsidian-violet
+ClickGUI (press **Right Shift** in-game to open it).
 
 - **GitHub:** <https://github.com/justadudeinbulgaria/MeteorBounce>
 - **Wiki:** <https://github.com/justadudeinbulgaria/MeteorBounce/wiki>
@@ -45,15 +46,20 @@ clean swap after closing Minecraft).
 
 ## Recommended companion mods (optional)
 
+Use the built-in **Companion Mods** downloader (Title Screen, Global Settings, or `.mb mods`) to
+browse and install SHA-512-verified Fabric performance & QoL mods from Modrinth, including:
+
 - **ViaFabricPlus 4.6.1+** — connect to servers running other Minecraft versions
-- **Sodium** — higher FPS
+- **Sodium / Iris / Lithium / ImmediatelyFast / Mod Menu** — higher FPS, shaders, and mod list UI
 
 ## First steps
 
 - **Right Shift** (or **U**) opens the ClickGUI. Use the filter bar under Search to filter
-  **All**, **LiquidBounce**, **Meteor**, **Wurst**, **CEV**, or **Thunder** modules, and
-  click **Arrange** to tidy panels.
-- Type `.mb` in chat for engine status, `.b help` for Baritone, and `.help` for commands.
+  **All**, **LiquidBounce**, **Meteor**, **Wurst**, **CEV**, **Thunder**, or **Anubis** modules,
+  and click **Arrange** to tidy panels.
+- Type `.mb` in chat for engine status, `.mb mods` for Companion Mods, `.mb mcp` for opt-in AI
+  Agent MCP controls (default-OFF unless launched with `-Dmeteorbounce.mcp=...`), `.b help` for
+  Baritone, and `.help` for commands.
 - Press **G** (or click **Guide & Help** on the title screen) for the built-in guide.
 
 ## Troubleshooting
@@ -78,6 +84,7 @@ authors; please support the original projects:
 - **Wurst** by Wurst-Imperium — <https://github.com/Wurst-Imperium/Wurst7>
 - **Wurst7-CevAPI** by cev — <https://github.com/cev-api/Wurst7-CevAPI>
 - **ThunderHack-Recode** by Pan4ur — <https://github.com/Pan4ur/ThunderHack-Recode>
+- **Anubis 0.9.9** by 4ldenz (GPL-3.0-only) — <https://github.com/4ldenz/Anubis-client> *(archived; `Anubis-0.9.9-source.zip`)*
 - **Baritone** by leijurv, Brady, and contributors (LGPL-3.0) — <https://github.com/cabaletta/baritone>
 - **Tungsten** by KaptainWutax & Hackerokuz (CC0-1.0) — <https://github.com/KaptainWutax/Tungsten>
 - **UnionClef (Tungsten & AltoClef)** by 3ndetz & contributors (GPL-3.0 / MIT) — <https://github.com/3ndetz/unionclef>

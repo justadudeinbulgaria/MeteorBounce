@@ -18,6 +18,7 @@
  */
 package net.ccbluex.liquidbounce.frankenstein.baritone.rules
 
+import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneProcess
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -182,5 +183,45 @@ class AwarenessTest {
         // Each link is refused on its own
         assertEquals(all.copy(noFall = false), all.gated(noFall = false, lavaWalk = true))
         assertEquals(all.copy(lavaWalk = false), all.gated(noFall = true, lavaWalk = false))
+    }
+
+    @Test
+    fun `AwarenessService suspends airborne modules mid-air for ElytraPilot and works without Baritone`() {
+        // Without Baritone active, ElytraPilot or Tungsten still activates module suspension
+        assertTrue(
+            AwarenessService.shouldSuspendModules(
+                pauseModulesLinkOn = true,
+                baritoneActive = false,
+                rawProcess = BaritoneProcess.IDLE,
+                elytraPilotActive = true,
+                tungstenActive = false,
+            ),
+        )
+        assertTrue(
+            AwarenessService.shouldSuspendModules(
+                pauseModulesLinkOn = true,
+                baritoneActive = false,
+                rawProcess = BaritoneProcess.IDLE,
+                elytraPilotActive = false,
+                tungstenActive = true,
+            ),
+        )
+        assertFalse(
+            AwarenessService.shouldSuspendModules(
+                pauseModulesLinkOn = true,
+                baritoneActive = true,
+                rawProcess = BaritoneProcess.ELYTRA,
+                elytraPilotActive = false,
+                tungstenActive = false,
+            ),
+        )
+
+        // ElytraFly / Fly suspended mid-air ONLY when ElytraPilot is active; ground modules suspended anytime
+        assertFalse(AwarenessService.canSuspendModuleNow("ElytraFly", onGround = false, elytraPilotActive = false))
+        assertFalse(AwarenessService.canSuspendModuleNow("Fly", onGround = false, elytraPilotActive = false))
+        assertTrue(AwarenessService.canSuspendModuleNow("ElytraFly", onGround = false, elytraPilotActive = true))
+        assertTrue(AwarenessService.canSuspendModuleNow("Fly", onGround = false, elytraPilotActive = true))
+        assertTrue(AwarenessService.canSuspendModuleNow("ElytraFly", onGround = true, elytraPilotActive = false))
+        assertTrue(AwarenessService.canSuspendModuleNow("Scaffold", onGround = false, elytraPilotActive = false))
     }
 }

@@ -23,7 +23,7 @@ export interface ModuleCategory {
 }
 
 /** The engine a module comes from, as the server reports it */
-export type ModuleEngineId = "lb" | "meteor" | "wurst" | "cev" | "thunder";
+export type ModuleEngineId = "lb" | "meteor" | "wurst" | "cev" | "thunder" | "anubis";
 
 export interface Module {
     name: string;
@@ -37,6 +37,7 @@ export interface Module {
     tag: string | null;
     isCev?: boolean;
     isThunder?: boolean;
+    isAnubis?: boolean;
     isSmart?: boolean;
     hasSettings?: boolean;
 }
@@ -606,3 +607,185 @@ type KeyboardKeyName =
 export type MinecraftMouseKey = `key.mouse.${MouseKeyName}`;
 export type MinecraftKeyboardKey = `key.keyboard.${KeyboardKeyName}`;
 export type MinecraftKey = MinecraftMouseKey | MinecraftKeyboardKey;
+
+export type CompanionModTier = "tested" | "curated" | "unverified";
+
+export type CompanionCatalogSource = "signed_remote" | "bundled" | string;
+
+export interface CompanionCatalogMod {
+    slug: string;
+    projectId: string;
+    fabricModId: string;
+    name: string;
+    summary: string;
+    category: string;
+    tier: CompanionModTier;
+    defaultSelected: boolean;
+    integrationNote?: string | null;
+    installed: boolean;
+    installedExternally: boolean;
+    managed: boolean;
+    installedVersion?: string | null;
+    latestVersion?: string | null;
+    latestFileName?: string | null;
+    latestSizeBytes?: number | null;
+    updateAvailable: boolean;
+    autoDependencies: string[];
+}
+
+export interface ManagedCompanionMod {
+    projectId: string;
+    slug: string;
+    name: string;
+    fabricModId?: string | null;
+    fileName: string;
+    versionId: string;
+    versionNumber: string;
+    tier: CompanionModTier | string;
+    requiredBy: string[];
+    installedAt: string;
+    loaded: boolean;
+    latestVersion?: string | null;
+    updateAvailable: boolean;
+}
+
+export interface ActiveModIntegration {
+    modId: string;
+    name: string;
+    version: string;
+    status: string;
+}
+
+export interface CompanionOverlapHint {
+    modId: string;
+    modName: string;
+    overlappingModules: string[];
+    advice: string;
+}
+
+export interface CompanionModsSnapshot {
+    disabled: boolean;
+    launcherManaged: boolean;
+    setupPromptPending: boolean;
+    restartRequired: boolean;
+    mcVersion: string;
+    modsDir: string;
+    catalogSource: CompanionCatalogSource;
+    catalogVersion: number;
+    catalogKeyFingerprint: string;
+    catalogMods: CompanionCatalogMod[];
+    managedMods: ManagedCompanionMod[];
+    activeIntegrations: ActiveModIntegration[];
+    overlapHints: CompanionOverlapHint[];
+}
+
+export interface CompanionSearchHit {
+    projectId: string;
+    slug: string;
+    title: string;
+    description: string;
+    author: string;
+    downloads: number;
+    iconUrl?: string | null;
+    tier: CompanionModTier;
+    fabricModId?: string | null;
+    installed: boolean;
+    managed: boolean;
+    installedExternally: boolean;
+}
+
+export interface CompanionSearchResponse {
+    query: string;
+    mcVersion: string;
+    hits: CompanionSearchHit[];
+}
+
+export type CompanionOperationStatus =
+    | "installed"
+    | "removed"
+    | "manual_swap_required"
+    | "manual_remove_required"
+    | "already_installed_externally"
+    | "dependency_warning"
+    | "failed";
+
+export interface CompanionOperationResult {
+    projectId: string;
+    slug: string;
+    name: string;
+    status: CompanionOperationStatus;
+    message: string;
+    fileName?: string | null;
+    stagedPath?: string | null;
+    oldFileName?: string | null;
+    dependents: string[];
+}
+
+export interface CompanionBatchResult {
+    results: CompanionOperationResult[];
+    restartRequired: boolean;
+    unresolvedErrors: string[];
+}
+
+export interface CompanionCompleteSetupResponse {
+    setupPromptPending: boolean;
+}
+
+export type McpTier = "DISABLED" | "OBSERVE" | "SURVIVAL" | "ASSISTED" | "FULL";
+
+export type McpScopeName =
+    | "OBSERVE"
+    | "INVENTORY"
+    | "WORLD_BUILD"
+    | "COMBAT_ENTITY"
+    | "NAVIGATION"
+    | "MODULES"
+    | "COMMANDS";
+
+export interface McpAuditEntry {
+    timestampMs: number;
+    tool: string;
+    allowed: boolean;
+    tier: string;
+    summary: string;
+    durationMs: number;
+}
+
+export interface McpBuildJobStatus {
+    active: boolean;
+    jobType: string;
+    state: string;
+    totalBlocks: number;
+    placedBlocks: number;
+    skippedBlocks: number;
+    failedBlocks: number;
+    currentTarget?: Record<string, unknown> | null;
+    error?: string | null;
+}
+
+export interface McpStatusSnapshot {
+    enabledByLaunchFlag: boolean;
+    fullAgenticLaunch: boolean;
+    tier: McpTier;
+    paused: boolean;
+    sessionUnlockAll: boolean;
+    scopes: Record<McpScopeName, boolean>;
+    defaultDenylist: string[];
+    allowedDenylistModules: string[];
+    extraBlockedModules: string[];
+    mcpUrl?: string | null;
+    mcpConfigPath?: string | null;
+    bridgeScriptPath?: string | null;
+    activeBuildJob: McpBuildJobStatus;
+    recentCalls: McpAuditEntry[];
+    clientSnippet: string;
+}
+
+export interface McpConfigUpdate {
+    tier?: Exclude<McpTier, "DISABLED"> | string;
+    scopes?: Partial<Record<McpScopeName, boolean>>;
+    paused?: boolean;
+    sessionUnlockAll?: boolean;
+    allowedDenylistModules?: string[];
+    extraBlockedModules?: string[];
+}

@@ -34,12 +34,18 @@ import net.ccbluex.liquidbounce.event.events.BaritoneTaskEvent
 import net.ccbluex.liquidbounce.event.events.ModuleToggleEvent
 import net.ccbluex.liquidbounce.event.events.NotificationEvent
 import net.ccbluex.liquidbounce.event.handler
+import net.ccbluex.liquidbounce.config.types.Value
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleManager
+import net.ccbluex.liquidbounce.features.module.modules.render.ModuleHud
+import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModIntegrations
+import net.ccbluex.liquidbounce.frankenstein.companions.CompanionOverlapHint
 import net.ccbluex.liquidbounce.frankenstein.interconnect.InterconnectManager
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleSmartAutomation
+import net.ccbluex.liquidbounce.integration.theme.component.components.minimap.MinimapHudComponent
 import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.utils.client.notification
+import net.minecraft.client.Minecraft
 import java.util.Locale
 
 /**
@@ -84,13 +90,19 @@ object ConflictMonitor : EventListener {
     var keybindConflicts: List<KeybindConflict> = emptyList()
         private set
 
+    @Volatile
+    var companionOverlapHints: List<CompanionOverlapHint> = emptyList()
+        private set
+
     private val announcedKeybinds = HashSet<KeybindConflict>()
     private var keybindsDirty = true
 
     /** Conflicts already announced, so each one is only notified once per session. */
     private val announced = HashSet<Conflict>()
 
-    private var dirty = true
+    @Volatile
+    internal var dirty = true
+        private set
 
     /** Enabled claimants per resource, refreshed on the tick after any module toggle. */
     @Volatile
@@ -109,9 +121,14 @@ object ConflictMonitor : EventListener {
 
     @Suppress("unused")
     private val bindChangeHandler = handler<ValueChangedEvent> { event ->
-        val name = event.value.name
+        val value = event.value
+        val name = value.name
         if (name.equals("Bind", ignoreCase = true) || name.equals(PAUSE_BIND_NAME, ignoreCase = true)) {
             keybindsDirty = true
+        }
+        if (isHudBlurEnabledValue(value) || isMinimapEnabledValue(value)) {
+            dirty = true
+            refreshCompanionOverlapHints()
         }
     }
 
@@ -125,7 +142,6 @@ object ConflictMonitor : EventListener {
     private val tickHandler = handler<GameTickEvent> {
         // Re-evaluate on the next tick after toggles, so a family's exclusive mode has settled first
         if (dirty) {
-            dirty = false
             evaluate()
         }
         if (keybindsDirty && FrankensteinBridge.isReady) {
@@ -199,8 +215,14 @@ object ConflictMonitor : EventListener {
     fun otherClaimants(resource: Resource, self: String? = null): List<ClientModule> =
         activeClaimants[resource].orEmpty().filter { it.name != self && it.enabled }
 
-    private fun evaluate() {
-        val enabledByBase = ModuleManager.filter { it.enabled }.groupBy { baseName(it.name) }
+    internal fun evaluate() {
+        dirty = false
+        val enabledModules = if (runCatching { Minecraft.getInstance() }.getOrNull() != null) {
+            runCatching { ModuleManager.filter { it.enabled } }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val enabledByBase = enabledModules.groupBy { baseName(it.name) }
         activeClaimants = RESOURCE_CLAIMS.mapValues { (_, names) -> names.flatMap { enabledByBase[it].orEmpty() } }
 
         val found = ArrayList<Conflict>()
@@ -213,6 +235,10 @@ object ConflictMonitor : EventListener {
 
         found += baritoneConflicts(BaritoneService.status.isActive, baritoneRivals(enabledByBase))
         conflicts = found
+
+        val enabledModuleNames = enabledByBase.values.flatten().mapTo(HashSet()) { it.name }
+        CompanionModIntegrations.appendNativeOverlayModuleNames(enabledModuleNames)
+        refreshCompanionOverlapHints(enabledModuleNames = enabledModuleNames)
 
         for (conflict in found) {
             if (!announced.add(conflict)) continue
@@ -238,6 +264,16 @@ object ConflictMonitor : EventListener {
         val family = families.firstOrNull() ?: return false
         return families.all { it === family } && family.multiDeploy
     }
+
+    internal fun refreshCompanionOverlapHints(
+        loadedModIds: Set<String> = CompanionModIntegrations.currentLoadedMods().keys,
+        enabledModuleNames: Set<String> = CompanionModIntegrations.currentEnabledModuleNames(),
+    ): List<CompanionOverlapHint> = runCatching {
+        CompanionModIntegrations.computeOverlapHints(
+            loadedModIds = loadedModIds,
+            enabledModuleNames = enabledModuleNames,
+        )
+    }.getOrDefault(emptyList()).also { companionOverlapHints = it }
 }
 
 private val NON_ALPHANUMERIC = Regex("[^A-Za-z0-9]")
@@ -284,3 +320,20 @@ internal fun moduleBaseName(moduleName: String) = moduleName
     .removeSuffix(" - Wurst")
     .replace(NON_ALPHANUMERIC, "")
     .lowercase(Locale.ENGLISH)
+
+private const val HUD_BLUR_ENABLED_KEY = "liquidbounce.module.hud.blur.enabled"
+private const val MINIMAP_ENABLED_KEY = "liquidbounce.module.hud.additionalComponents.minimap.enabled"
+
+private inline fun matchesNativeHudEnabledValue(
+    value: Value<*>,
+    expectedKey: String,
+    crossinline liveValue: () -> Value<*>,
+): Boolean =
+    runCatching { Minecraft.getInstance() != null && value === liveValue() }.getOrDefault(false) ||
+        value.key.equals(expectedKey, ignoreCase = true)
+
+internal fun isHudBlurEnabledValue(value: Value<*>): Boolean =
+    matchesNativeHudEnabledValue(value, HUD_BLUR_ENABLED_KEY) { ModuleHud.Blur.enabledValue }
+
+internal fun isMinimapEnabledValue(value: Value<*>): Boolean =
+    matchesNativeHudEnabledValue(value, MINIMAP_ENABLED_KEY) { MinimapHudComponent.enabledValue }

@@ -30,6 +30,9 @@ import net.ccbluex.liquidbounce.event.EventManager.callEvent
 import net.ccbluex.liquidbounce.event.events.ClientShutdownEvent
 import net.ccbluex.liquidbounce.features.command.CommandManager
 import net.ccbluex.liquidbounce.features.module.ModuleManager
+import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModManager
+import net.ccbluex.liquidbounce.integration.interop.BridgeSessionDiscovery
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpBlueprintBuilder
 import net.ccbluex.liquidbounce.integration.screen.ScreenManager
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.client.modmenu.ModMenuCompatibility
@@ -68,6 +71,8 @@ object SelfDestruct {
 
         // Cancel all async tasks
         ioScope.cancel()
+        runCatching { McpBlueprintBuilder.emergencyStop() }
+        runCatching { BridgeSessionDiscovery.clearLiveSession(removeBridgeScript = true) }
 
         callEvent(ClientShutdownEvent)
         EventManager.unregisterAll()
@@ -134,6 +139,7 @@ object SelfDestruct {
         // Jars staged this session belong to no mod container yet.
         AddonInstaller.wipeManagedJars()
         UpdateInstaller.wipeManagedFiles()
+        CompanionModManager.wipeStagingFiles()
 
         // History clear
         mc.gui.hud.chat.clearMessages(true)

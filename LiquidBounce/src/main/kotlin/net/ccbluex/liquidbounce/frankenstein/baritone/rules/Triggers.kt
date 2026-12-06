@@ -209,8 +209,8 @@ class TriggerEvaluator {
     private fun holdsTimes(c: Condition.Times, ctx: TriggerContext, now: Long, escalate: Boolean): Boolean {
         val inner = holds(c.condition, ctx, now, escalate)
         val times = edges.getOrPut(c) { ArrayDeque() }
-        if (inner && lastValue[c.condition] != true) times.addLast(now)
-        lastValue[c.condition] = inner
+        if (inner && lastValue[c] != true) times.addLast(now)
+        lastValue[c] = inner
         while (times.isNotEmpty() && now - times.first() > c.withinMs) times.removeFirst()
         return times.size >= c.times
     }

@@ -35,7 +35,9 @@ internal object ElytraNative {
     const val SECTIONS = 24
 
     val available: Boolean
-        get() = NetherPathfinder.isThisSystemSupported() && NetherPathfinder.hasPathFindEx() && NetherPathfinder.hasLockedWrites()
+        get() = runCatching {
+            NetherPathfinder.isThisSystemSupported() && NetherPathfinder.hasPathFindEx() && NetherPathfinder.hasLockedWrites()
+        }.getOrDefault(false)
 
     fun newContext(maxHeight: Int, dimension: Int = NetherPathfinder.DIMENSION_NETHER): Long =
         NetherPathfinder.newContext(0, null, dimension, maxHeight, false)

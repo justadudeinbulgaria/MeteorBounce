@@ -35,7 +35,9 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import net.ccbluex.liquidbounce.LiquidBounce
 import net.ccbluex.liquidbounce.features.command.CommandManager
+import net.ccbluex.liquidbounce.features.misc.SelfDestruct
 import net.ccbluex.liquidbounce.features.module.ModuleManager
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneGoal
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneProcess
@@ -46,19 +48,105 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.view
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
-import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenWorldSync
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.TungstenThrottleRequest
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.applyTungstenThrottleRequest
-import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.buildTungstenStatusView
-import net.ccbluex.liquidbounce.integration.screen.CustomScreenType
-import net.ccbluex.liquidbounce.utils.client.ServerObserver
-import net.ccbluex.liquidbounce.utils.client.inGame
+import net.ccbluex.liquidbounce.utils.client.GitInfo
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.kotlin.Minecraft
+import net.minecraft.client.Minecraft
 import net.minecraft.core.BlockPos
-import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.world.phys.Vec3
 import kotlin.math.hypot
-import kotlin.math.sqrt
+
+internal data class McpImagePayload(
+    val textSummary: String,
+    val mimeType: String,
+    val base64Data: String,
+)
+
+internal class McpTool(
+    val name: String,
+    val description: String,
+    val inputSchema: JsonObject,
+    val requiredScopes: Set<McpScope>,
+    val handler: suspend (JsonObject) -> Any?,
+)
+
+internal object McpToolSupport {
+
+    fun sanitizeSpecialNumbers(value: Any?): Any? = when (value) {
+        is Double -> value.finiteOrNull()
+        is Float -> value.finiteOrNull()
+        is Map<*, *> -> value.entries.associate { (k, v) -> k to sanitizeSpecialNumbers(v) }
+        is Iterable<*> -> value.map { sanitizeSpecialNumbers(it) }
+        else -> value
+    }
+
+    fun schema(vararg specs: String): JsonObject {
+        val props = JsonObject()
+        val required = JsonArray()
+        for (spec in specs) {
+            val optional = spec.endsWith("?")
+            val clean = spec.removeSuffix("?")
+            val parts = clean.split(":", limit = 2)
+            val propName = parts[0]
+            val kind = parts.getOrElse(1) { "string" }
+            val propSchema = JsonObject()
+            when (kind) {
+                "int" -> propSchema.addProperty("type", "integer")
+                "num" -> propSchema.addProperty("type", "number")
+                "bool" -> propSchema.addProperty("type", "boolean")
+                "array" -> {
+                    propSchema.addProperty("type", "array")
+                    propSchema.add("items", JsonObject().apply { addProperty("type", "string") })
+                }
+                else -> propSchema.addProperty("type", "string")
+            }
+            props.add(propName, propSchema)
+            if (!optional) {
+                required.add(propName)
+            }
+        }
+        return JsonObject().apply {
+            addProperty("type", "object")
+            add("properties", props)
+            if (!required.isEmpty) {
+                add("required", required)
+            }
+        }
+    }
+
+    fun argInt(args: JsonObject, key: String): Int =
+        args.get(key)?.takeIf { it.isJsonPrimitive }?.asInt
+            ?: throw IllegalArgumentException("Missing integer argument '$key'")
+
+    fun argIntOpt(args: JsonObject, key: String): Int? =
+        args.get(key)?.takeIf { it.isJsonPrimitive }?.asInt
+
+    fun argDoubleOpt(args: JsonObject, key: String): Double? =
+        args.get(key)?.takeIf { it.isJsonPrimitive }?.asDouble
+
+    fun argBoolOpt(args: JsonObject, key: String): Boolean? =
+        args.get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean
+
+    fun argStr(args: JsonObject, key: String): String =
+        args.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+            ?: throw IllegalArgumentException("Missing string argument '$key'")
+
+    fun argStrOpt(args: JsonObject, key: String): String? =
+        args.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+
+    fun argStrListOpt(args: JsonObject, key: String): List<String> {
+        val elem = args.get(key) ?: return emptyList()
+        return when {
+            elem.isJsonArray -> elem.asJsonArray
+                .filter { it.isJsonPrimitive }
+                .map { it.asString }
+            elem.isJsonPrimitive -> elem.asString.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            else -> emptyList()
+        }
+    }
+}
 
 internal data class McpHttpOutcome(
     val statusCode: Int,
@@ -74,12 +162,12 @@ internal data class McpHttpOutcome(
  * game session and drive perception, `TungstenEngine` physics navigation, `SmartTravel`, `BoatPilot`,
  * `ElytraPilot`, and Compute Boost render throttling over JSON-RPC 2.0.
  */
-@Suppress("TooManyFunctions")
 internal object McpInteropServer {
 
     const val PROTOCOL_VERSION = "2024-11-05"
-    private const val SERVER_NAME = "frankenstein-tungsten"
-    private const val SERVER_VERSION = "1.0.0"
+    private const val SERVER_NAME = "meteorbounce"
+    internal const val DISABLED_ERROR_JSON =
+        """{"error":"MCP is disabled. Launch Minecraft with -Dmeteorbounce.mcp=observe|survival|assisted|full (or METEORBOUNCE_MCP=...) to enable AI agent access."}"""
 
     private const val RPC_PARSE_ERROR = -32700
     private const val RPC_INVALID_REQUEST = -32600
@@ -89,19 +177,19 @@ internal object McpInteropServer {
 
     private val gson = Gson()
 
-    private class McpTool(
-        val name: String,
-        val description: String,
-        val inputSchema: JsonObject,
-        val handler: suspend (JsonObject) -> Any?,
-    )
+    private val tools: List<McpTool> = McpToolCatalog.buildTools()
 
-    private val tools: List<McpTool> = buildToolCatalog()
+    internal fun isEndpointDisabled(): Boolean =
+        SelfDestruct.isDestructed || !McpAccessPolicy.enabledByLaunchFlag || McpAccessPolicy.tier == McpTier.DISABLED
 
     suspend fun dispatchJsonRpcPayload(
         rawBody: String,
         toolOverride: (suspend (String, JsonObject) -> Any?)? = null,
     ): McpHttpOutcome {
+        if (isEndpointDisabled()) {
+            return McpHttpOutcome(403, DISABLED_ERROR_JSON)
+        }
+
         val parsed = runCatching { JsonParser.parseString(rawBody) }.getOrElse { err ->
             val errObj = buildError(null, RPC_PARSE_ERROR, "Parse error: ${err.message}")
             return McpHttpOutcome(200, gson.toJson(errObj))
@@ -184,28 +272,39 @@ internal object McpInteropServer {
         }
         val info = JsonObject().apply {
             addProperty("name", SERVER_NAME)
-            addProperty("version", SERVER_VERSION)
+            val version = if (Minecraft.getInstance() != null) {
+                runCatching { LiquidBounce.clientVersion }.getOrElse { GitInfo.version() }
+            } else {
+                GitInfo.version()
+            }
+            addProperty("version", version)
         }
         return JsonObject().apply {
             addProperty("protocolVersion", PROTOCOL_VERSION)
             add("capabilities", caps)
             add("serverInfo", info)
-            addProperty(
-                "instructions",
-                "Direct live bridge into Frankenstein / Tungsten 1.21.11. " +
-                    "Loop: getGameState / getTungstenStatus (perceive) -> gotoXYZ / smartGoto (act) " +
-                    "-> pathStatus (poll until arrived).",
-            )
+            addProperty("instructions", McpAccessPolicy.buildInitializeInstructions())
         }
     }
 
     private fun buildToolsListResult(): JsonObject {
+        val snap = McpAccessPolicy.snapshot()
         val arr = JsonArray()
         for (tool in tools) {
+            val check = McpAccessPolicy.checkToolAccess(tool.name, tool.requiredScopes)
+            val effectiveDescription = if (check.allowed) {
+                tool.description
+            } else if (snap.paused && tool.requiredScopes.any { it != McpScope.OBSERVE }) {
+                "${tool.description} [PAUSED by player]"
+            } else {
+                val missing = tool.requiredScopes.filter { snap.scopes[it] != true }
+                val scopeLabel = (missing.ifEmpty { tool.requiredScopes.toList() }).joinToString("+") { it.name }
+                "${tool.description} [LOCKED — requires $scopeLabel]"
+            }
             arr.add(
                 JsonObject().apply {
                     addProperty("name", tool.name)
-                    addProperty("description", tool.description)
+                    addProperty("description", effectiveDescription)
                     add("inputSchema", tool.inputSchema)
                 },
             )
@@ -215,37 +314,68 @@ internal object McpInteropServer {
         }
     }
 
+    internal fun sanitizeSpecialNumbers(value: Any?): Any? = McpToolSupport.sanitizeSpecialNumbers(value)
+
     private suspend fun handleToolCall(
         params: JsonObject,
         toolOverride: (suspend (String, JsonObject) -> Any?)?,
     ): JsonObject {
+        val startedMs = System.currentTimeMillis()
         val name = params.get("name")?.takeIf { it.isJsonPrimitive }?.asString
             ?: throw IllegalArgumentException("Missing tool 'name'")
         val args = params.get("arguments")?.takeIf { it.isJsonObject }?.asJsonObject ?: JsonObject()
         val tool = tools.firstOrNull { it.name == name }
-            ?: return buildToolContent("Unknown tool: $name", isError = true)
-
-        return try {
-            val payload = if (toolOverride != null) {
-                toolOverride(name, args)
-            } else {
-                tool.handler(args)
-            }
-            val serialized = if (payload is String) payload else gson.toJson(payload)
-            buildToolContent(serialized, isError = false)
-        } catch (@Suppress("TooGenericExceptionCaught") err: Exception) {
-            buildToolContent("Tool error: ${err.message ?: err.javaClass.simpleName}", isError = true)
+        if (tool == null) {
+            McpAccessPolicy.recordAudit(name, allowed = false, summary = "unknown tool", durationMs = 0L)
+            return buildToolContent("Unknown tool: $name", isError = true)
         }
+
+        val (targetModName, targetModAliases) = resolveTargetModuleForPolicy(
+            toolName = name,
+            args = args,
+            allowModuleLookup = toolOverride == null,
+        )
+        val access = McpAccessPolicy.checkToolAccess(
+            toolName = name,
+            requiredScopes = tool.requiredScopes,
+            targetModuleName = targetModName,
+            targetModuleAliases = targetModAliases,
+        )
+        if (!access.allowed) {
+            val denial = access.denialMessage ?: "Tool '$name' is denied by MCP policy"
+            val elapsedMs = System.currentTimeMillis() - startedMs
+            McpAccessPolicy.recordAudit(name, allowed = false, summary = "denied: $denial", durationMs = elapsedMs)
+            return buildToolContent(denial, isError = true)
+        }
+
+        return executeToolAndRecordAudit(tool, args, toolOverride, startedMs)
     }
 
-    private fun buildToolContent(text: String, isError: Boolean): JsonObject {
-        val contentItem = JsonObject().apply {
-            addProperty("type", "text")
-            addProperty("text", text)
-        }
-        return JsonObject().apply {
-            add("content", JsonArray().apply { add(contentItem) })
-            addProperty("isError", isError)
+    private suspend fun executeToolAndRecordAudit(
+        tool: McpTool,
+        args: JsonObject,
+        toolOverride: (suspend (String, JsonObject) -> Any?)?,
+        startedMs: Long,
+    ): JsonObject {
+        return try {
+            val payload = if (toolOverride != null) toolOverride(tool.name, args) else tool.handler(args)
+            val elapsedMs = System.currentTimeMillis() - startedMs
+            McpAccessPolicy.recordAudit(
+                tool = tool.name,
+                allowed = true,
+                summary = summarizeToolCall(tool.name, args),
+                durationMs = elapsedMs,
+            )
+            when (payload) {
+                is McpImagePayload -> buildImageToolContent(payload)
+                is String -> buildToolContent(payload, isError = false)
+                else -> buildToolContent(gson.toJson(sanitizeSpecialNumbers(payload)), isError = false)
+            }
+        } catch (@Suppress("TooGenericExceptionCaught") err: Exception) {
+            val message = err.message ?: err.javaClass.simpleName
+            val elapsedMs = System.currentTimeMillis() - startedMs
+            McpAccessPolicy.recordAudit(tool.name, allowed = true, summary = "error: $message", durationMs = elapsedMs)
+            buildToolContent("Tool error: $message", isError = true)
         }
     }
 
@@ -261,389 +391,756 @@ internal object McpInteropServer {
                 },
             )
         }
+}
 
-    // ---- Tool Schema & Argument Helpers (ported from unionclef McpServer.java:500-539) ----
-
-    private fun schema(vararg specs: String): JsonObject {
-        val props = JsonObject()
-        val required = JsonArray()
-        for (spec in specs) {
-            val optional = spec.endsWith("?")
-            val clean = spec.removeSuffix("?")
-            val parts = clean.split(":", limit = 2)
-            val propName = parts[0]
-            val kind = parts.getOrElse(1) { "string" }
-            val propSchema = JsonObject()
-            when (kind) {
-                "int" -> propSchema.addProperty("type", "integer")
-                "num" -> propSchema.addProperty("type", "number")
-                "bool" -> propSchema.addProperty("type", "boolean")
-                else -> propSchema.addProperty("type", "string")
-            }
-            props.add(propName, propSchema)
-            if (!optional) {
-                required.add(propName)
-            }
-        }
-        return JsonObject().apply {
-            addProperty("type", "object")
-            add("properties", props)
-            if (!required.isEmpty) {
-                add("required", required)
-            }
-        }
+private fun buildToolContent(text: String, isError: Boolean): JsonObject {
+    val contentItem = JsonObject().apply {
+        addProperty("type", "text")
+        addProperty("text", text)
     }
+    return JsonObject().apply {
+        add("content", JsonArray().apply { add(contentItem) })
+        addProperty("isError", isError)
+    }
+}
 
-    private fun argInt(args: JsonObject, key: String): Int =
-        args.get(key)?.takeIf { it.isJsonPrimitive }?.asInt
-            ?: throw IllegalArgumentException("Missing integer argument '$key'")
-
-    private fun argIntOpt(args: JsonObject, key: String): Int? =
-        args.get(key)?.takeIf { it.isJsonPrimitive }?.asInt
-
-    private fun argBoolOpt(args: JsonObject, key: String): Boolean? =
-        args.get(key)?.takeIf { it.isJsonPrimitive }?.asBoolean
-
-    private fun argStr(args: JsonObject, key: String): String =
-        args.get(key)?.takeIf { it.isJsonPrimitive }?.asString
-            ?: throw IllegalArgumentException("Missing string argument '$key'")
-
-    // ---- Curated Tool Catalog ----
-
-    @Suppress("LongMethod")
-    private fun buildToolCatalog(): List<McpTool> = listOf(
-        McpTool(
-            name = "getGameState",
-            description = "Live world & player perception: position, velocity, yaw/pitch, health, food, " +
-                "onGround/swimming/fallFlying, held item, nearby players, FPS/TPS, open screen, and active engine.",
-            inputSchema = schema(),
-            handler = { withContext(Dispatchers.Minecraft) { readLiveGameState() } },
-        ),
-        McpTool(
-            name = "getTungstenStatus",
-            description = "Detailed Tungsten physics + Metal 4 / C++20 SIMD MPPI telemetry, active slabs, " +
-                "rollouts/s, simulated ticks/s, predicted drift, Compute Boost render-throttle state, and a " +
-                "`scene` object (always-on world mirror: colliders, fluid cells, projectiles, explosives, " +
-                "tracked players, mirrored chunks, upload µs).",
-            inputSchema = schema(),
-            handler = { withContext(Dispatchers.Minecraft) { buildTungstenStatusView() } },
-        ),
-        McpTool(
-            name = "getBlockAt",
-            description = "Read the actual block at world coordinates (x, y, z): registry id, display name, " +
-                "isAir, isLiquid, hardness, and cached Tungsten voxel archetype id.",
-            inputSchema = schema("x:int", "y:int", "z:int"),
-            handler = { args ->
-                val x = argInt(args, "x")
-                val y = argInt(args, "y")
-                val z = argInt(args, "z")
-                withContext(Dispatchers.Minecraft) { readBlockAt(x, y, z) }
+private fun buildImageToolContent(payload: McpImagePayload): JsonObject {
+    val textItem = JsonObject().apply {
+        addProperty("type", "text")
+        addProperty("text", payload.textSummary)
+    }
+    val imageItem = JsonObject().apply {
+        addProperty("type", "image")
+        addProperty("data", payload.base64Data)
+        addProperty("mimeType", payload.mimeType)
+    }
+    return JsonObject().apply {
+        add(
+            "content",
+            JsonArray().apply {
+                add(textItem)
+                add(imageItem)
             },
-        ),
-        McpTool(
-            name = "getSurfaceMap",
-            description = "Top-down surface map around the player within radius (1..6): highest non-air " +
-                "surface dy relative to player feet and block id per (dx, dz) column.",
-            inputSchema = schema("radius:int?"),
-            handler = { args ->
-                val radius = (argIntOpt(args, "radius") ?: 4).coerceIn(1, 6)
-                withContext(Dispatchers.Minecraft) { readSurfaceMap(radius) }
-            },
-        ),
-        McpTool(
-            name = "gotoXYZ",
-            description = "Navigate to block coordinates (x, y, z) via Tungsten physics + Baritone macro planner. " +
-                "Fire-and-poll: call pathStatus afterwards until arrived=true.",
-            inputSchema = schema("x:int", "y:int", "z:int"),
-            handler = { args ->
-                val x = argInt(args, "x")
-                val y = argInt(args, "y")
-                val z = argInt(args, "z")
-                withContext(Dispatchers.Minecraft) {
-                    if (!ModuleBaritone.enabled) ModuleBaritone.enabled = true
-                    val started = BaritoneService.goto(
-                        BaritoneGoal.Block(x, y, z),
-                        owner = "mcp",
-                        allowSmartUpgrade = false,
-                    )
-                    mapOf("started" to started, "goal" to mapOf("x" to x, "y" to y, "z" to z))
-                }
-            },
-        ),
-        McpTool(
-            name = "smartGoto",
-            description = "Multi-modal SmartTravel to (x, y, z): automatically coordinates ElytraPilot, " +
-                "BoatPilot, and TungstenEngine final-mile physics execution.",
-            inputSchema = schema("x:int", "y:int", "z:int"),
-            handler = { args ->
-                val x = argInt(args, "x")
-                val y = argInt(args, "y")
-                val z = argInt(args, "z")
-                withContext(Dispatchers.Minecraft) {
-                    if (!ModuleBaritone.enabled) ModuleBaritone.enabled = true
-                    val started = BaritoneService.smartTravel(BaritoneGoal.Block(x, y, z), owner = "mcp")
-                    mapOf("started" to started, "goal" to mapOf("x" to x, "y" to y, "z" to z))
-                }
-            },
-        ),
-        McpTool(
-            name = "pathStatus",
-            description = "Poll current navigation progress: active, activeMode, player position, goal, " +
-                "distanceToGoal, arrived (< 0.85m horizontal & < 1.25m vertical), waypoints, and MPPI drift.",
-            inputSchema = schema(),
-            handler = { withContext(Dispatchers.Minecraft) { readPathStatus() } },
-        ),
-        McpTool(
-            name = "stopPathing",
-            description = "Immediately stop all active pathfinding and physics pilots (Tungsten, Baritone, " +
-                "SmartTravel, BoatPilot, and ElytraPilot).",
-            inputSchema = schema(),
-            handler = {
-                withContext(Dispatchers.Minecraft) {
-                    BaritoneService.stop(owner = "mcp")
-                    TungstenEngine.stopStandalone()
-                    mapOf("stopped" to true, "active" to TungstenEngine.isActive)
-                }
-            },
-        ),
-        McpTool(
-            name = "setRenderThrottle",
-            description = "Configure Compute Boost visual throttling and Tungsten toggles live (`enabled`, " +
-                "`boostFpsCap`, `parkour`, `idleProjectileDodge`).",
-            inputSchema = schema(
-                "enabled:bool?",
-                "boostFpsCap:int?",
-                "parkour:bool?",
-                "idleProjectileDodge:bool?",
-            ),
-            handler = { args ->
-                val req = TungstenThrottleRequest(
-                    enabled = argBoolOpt(args, "enabled"),
-                    boostFpsCap = argIntOpt(args, "boostFpsCap"),
-                    idleProjectileDodge = argBoolOpt(args, "idleProjectileDodge"),
-                    parkour = argBoolOpt(args, "parkour"),
-                )
-                withContext(Dispatchers.Minecraft) { applyTungstenThrottleRequest(req) }
-            },
-        ),
-        McpTool(
-            name = "executeBaritone",
-            description = "Execute any `.baritone` / `.b` subcommand directly (e.g. 'mine diamond_ore', " +
-                "'tungsten', 'boat 100 200', 'elytra 500 -300').",
-            inputSchema = schema("command:string"),
-            handler = { args ->
-                val cmd = argStr(args, "command").trim()
-                    .removePrefix(".").removePrefix("baritone ").removePrefix("b ")
-                require(cmd.isNotEmpty()) { "Baritone command cannot be empty" }
-                withContext(Dispatchers.Minecraft) {
-                    CommandBaritone.ownerOverride.set("screen")
-                    try {
-                        CommandManager.execute("baritone $cmd")
-                        mapOf("success" to true, "status" to BaritoneService.status.view())
-                    } finally {
-                        CommandBaritone.ownerOverride.remove()
-                    }
-                }
-            },
-        ),
-        McpTool(
-            name = "runCommand",
-            description = "Run a client command (e.g. '.toggle Sprint') or in-world slash command (e.g. '/tp @s 0 64 0').",
-            inputSchema = schema("command:string"),
-            handler = { args ->
-                val raw = argStr(args, "command").trim()
-                require(raw.isNotEmpty()) { "Command cannot be empty" }
-                withContext(Dispatchers.Minecraft) {
-                    if (raw.startsWith("/")) {
-                        val player = mc.player ?: error("Not in world")
-                        player.connection.sendCommand(raw.substring(1))
-                        mapOf("success" to true, "type" to "SERVER", "command" to raw)
-                    } else {
-                        val clean = raw.removePrefix(".")
-                        CommandManager.execute(clean)
-                        mapOf("success" to true, "type" to "CLIENT", "command" to raw)
-                    }
-                }
-            },
-        ),
-        McpTool(
-            name = "toggleModule",
-            description = "Enable, disable, or toggle any module by name across LiquidBounce, Meteor, and Wurst.",
-            inputSchema = schema("name:string", "enabled:bool?"),
-            handler = { args ->
-                val name = argStr(args, "name")
-                val desired = argBoolOpt(args, "enabled")
-                withContext(Dispatchers.Minecraft) {
-                    val mod = ModuleManager.firstOrNull { it.name.equals(name, ignoreCase = true) }
-                        ?: error("Module not found: $name")
-                    mod.enabled = desired ?: !mod.enabled
-                    mapOf("name" to mod.name, "enabled" to mod.enabled)
-                }
-            },
-        ),
-    )
-
-    private fun readLiveGameState(): Map<String, Any?> {
-        val level = mc.level
-        val player = mc.player
-        val screen = mc.gui.screen()
-        val screenName = screen?.let { CustomScreenType.recognize(it)?.routeName ?: it::class.simpleName }
-
-        val selfMap = player?.let { p ->
-            mapOf(
-                "x" to p.x,
-                "y" to p.y,
-                "z" to p.z,
-                "vx" to p.deltaMovement.x,
-                "vy" to p.deltaMovement.y,
-                "vz" to p.deltaMovement.z,
-                "yaw" to p.yRot,
-                "pitch" to p.xRot,
-                "health" to p.health,
-                "maxHealth" to p.maxHealth,
-                "food" to p.foodData.foodLevel,
-                "onGround" to p.onGround(),
-                "swimming" to p.isSwimming,
-                "inWater" to p.isInWater,
-                "fallFlying" to p.isFallFlying,
-                "sprinting" to p.isSprinting,
-                "heldItem" to BuiltInRegistries.ITEM.getKey(p.mainHandItem.item).toString(),
-                "heldCount" to p.mainHandItem.count,
-            )
-        }
-
-        val nearbyPlayers = if (level != null && player != null) {
-            level.players()
-                .filter { it !== player }
-                .map { other ->
-                    val dist = sqrt(other.distanceToSqr(player))
-                    mapOf(
-                        "name" to other.gameProfile.name,
-                        "x" to other.x,
-                        "y" to other.y,
-                        "z" to other.z,
-                        "distance" to dist,
-                        "health" to other.health,
-                    )
-                }
-                .sortedBy { it["distance"] as Double }
-                .take(16)
-        } else {
-            emptyList()
-        }
-
-        return mapOf(
-            "inGame" to inGame,
-            "isPaused" to mc.isPaused,
-            "screen" to screenName,
-            "fps" to mc.fps,
-            "tps" to ServerObserver.tps,
-            "dimension" to level?.dimension()?.identifier()?.toString(),
-            "self" to selfMap,
-            "nearbyPlayers" to nearbyPlayers,
-            "activeEngine" to TungstenEngine.activeModeLabel(),
-            "automationActive" to TungstenEngine.isActive,
         )
+        addProperty("isError", false)
     }
+}
 
-    private fun readBlockAt(x: Int, y: Int, z: Int): Map<String, Any?> {
-        val level = mc.level ?: error("Not in world")
-        val pos = BlockPos(x, y, z)
-        val state = level.getBlockState(pos)
-        val block = state.block
-        val archId = TungstenWorldSync.archetypes.archetypeIdOf(state)
-        return mapOf(
-            "x" to x,
-            "y" to y,
-            "z" to z,
-            "id" to BuiltInRegistries.BLOCK.getKey(block).toString(),
-            "name" to block.name.string,
-            "isAir" to state.isAir,
-            "isLiquid" to !state.fluidState.isEmpty,
-            "hardness" to state.getDestroySpeed(level, pos),
-            "tungstenArchetypeId" to archId,
-        )
+private fun Double.finiteOrNull(): Double? = if (isFinite()) this else null
+
+private fun Float.finiteOrNull(): Float? = if (isFinite()) this else null
+
+private fun resolveTargetModuleForPolicy(
+    toolName: String,
+    args: JsonObject,
+    allowModuleLookup: Boolean,
+): Pair<String?, List<String>> {
+    if (toolName != "toggleModule" && toolName != "setModuleSetting") {
+        return null to emptyList()
     }
-
-    private fun readSurfaceMap(radius: Int): Map<String, Any?> {
-        val level = mc.level ?: error("Not in world")
-        val player = mc.player ?: error("Not in world")
-        val px = player.blockX
-        val py = player.blockY
-        val pz = player.blockZ
-        val columns = ArrayList<Map<String, Any?>>((radius * 2 + 1) * (radius * 2 + 1))
-        for (dz in -radius..radius) {
-            for (dx in -radius..radius) {
-                var topDy: Int? = null
-                var topBlock = "minecraft:air"
-                for (dy in 6 downTo -8) {
-                    val pos = BlockPos(px + dx, py + dy, pz + dz)
-                    val state = level.getBlockState(pos)
-                    if (!state.isAir) {
-                        topDy = dy
-                        topBlock = BuiltInRegistries.BLOCK.getKey(state.block).toString()
-                        break
-                    }
-                }
-                columns.add(
-                    mapOf(
-                        "dx" to dx,
-                        "dz" to dz,
-                        "dy" to topDy,
-                        "block" to topBlock,
-                    ),
-                )
-            }
+    val rawName = extractModuleArg(toolName, args) ?: return null to emptyList()
+    if (!allowModuleLookup || Minecraft.getInstance() == null) {
+        return rawName to emptyList()
+    }
+    val trimmed = rawName.trim()
+    val matched = runCatching {
+        ModuleManager.firstOrNull { mod ->
+            mod.name.equals(trimmed, ignoreCase = true) ||
+                mod.aliases.any { alias -> alias.equals(trimmed, ignoreCase = true) }
         }
-        return mapOf(
-            "origin" to mapOf("x" to px, "y" to py, "z" to pz),
-            "radius" to radius,
-            "columns" to columns,
-        )
+    }.getOrNull()
+    return if (matched != null) matched.name to matched.aliases else rawName to emptyList()
+}
+
+private fun summarizeToolCall(toolName: String, args: JsonObject): String {
+    val keys = args.keySet()
+    if (keys.isEmpty()) return toolName
+    return when (toolName) {
+        "toggleModule", "setModuleSetting", "getModuleSettings" ->
+            extractModuleArg(toolName, args) ?: keys.joinToString(",")
+        "gotoXYZ", "smartGoto", "mineBlock", "placeBlock", "interactBlock" ->
+            "(${args.get("x")},${args.get("y")},${args.get("z")})"
+        "craftItem", "selectHotbarSlot" ->
+            args.get("itemId")?.takeIf { it.isJsonPrimitive }?.asString
+                ?: args.get("item")?.takeIf { it.isJsonPrimitive }?.asString
+                ?: keys.joinToString(",")
+        "buildBlueprint" ->
+            "origin=(${args.get("originX")},${args.get("originY")},${args.get("originZ")})"
+        else -> keys.joinToString(",")
+    }
+}
+
+private fun extractModuleArg(toolName: String, args: JsonObject): String? = when (toolName) {
+    "setModuleSetting", "getModuleSettings" ->
+        McpToolSupport.argStrOpt(args, "module") ?: McpToolSupport.argStrOpt(args, "name")
+    else ->
+        McpToolSupport.argStrOpt(args, "name") ?: McpToolSupport.argStrOpt(args, "module")
+}
+
+internal data class PathStatusTelemetry(
+    val activeMode: String = "IDLE",
+    val baritoneProcess: String = BaritoneProcess.IDLE.name,
+    val waypoints: Int = 0,
+    val predictedDriftCm: Float = 0f,
+    val boatActive: Boolean = false,
+    val elytraActive: Boolean = false,
+)
+
+internal object McpToolCatalog {
+
+    @Volatile
+    private var lastMcpGoal: BlockPos? = null
+
+    internal fun hasLastGoal(): Boolean = lastMcpGoal != null
+
+    internal fun setLastGoal(goal: BlockPos?) {
+        lastMcpGoal = goal
     }
 
-    private fun readPathStatus(): Map<String, Any?> {
+    internal fun clearLastGoal() {
+        lastMcpGoal = null
+    }
+
+    fun buildTools(): List<McpTool> =
+        McpPerceptionTools.tools() +
+            McpNavigationToolDescriptors.tools() +
+            McpSurvivalToolDescriptors.tools() +
+            McpWorldBuildToolDescriptors.tools() +
+            McpClientToolDescriptors.tools()
+
+    fun readPathStatus(): Map<String, Any?> {
         val player = mc.player
         val status = BaritoneService.status
         val target = TungstenEngine.activeTarget ?: TungstenEngine.standaloneTarget
-        val goalPos = target?.let { BlockPos(it.x, it.y, it.z) } ?: status.goal
-        val horizDist = if (player != null && goalPos != null) {
-            hypot(goalPos.x + 0.5 - player.x, goalPos.z + 0.5 - player.z)
-        } else {
-            null
-        }
-        val vertDist = if (player != null && goalPos != null) {
-            kotlin.math.abs(goalPos.y.toDouble() - player.y)
-        } else {
-            null
-        }
         val busy = TungstenEngine.isActive || status.process != BaritoneProcess.IDLE
+        return computePathStatus(
+            playerPos = player?.let { Vec3(it.x, it.y, it.z) },
+            targetPos = target?.let { BlockPos(it.x, it.y, it.z) },
+            baritoneGoal = status.goal,
+            busy = busy,
+            telemetry = PathStatusTelemetry(
+                activeMode = TungstenEngine.activeModeLabel(),
+                baritoneProcess = status.process.name,
+                waypoints = TungstenEngine.currentPlan?.waypoints?.size ?: 0,
+                predictedDriftCm = TungstenEngine.lastMppiDecision?.predictedDriftCm ?: 0f,
+                boatActive = BoatPilot.active,
+                elytraActive = ElytraPilot.active,
+            ),
+        )
+    }
+
+    internal fun computePathStatus(
+        playerPos: Vec3?,
+        targetPos: BlockPos?,
+        baritoneGoal: BlockPos?,
+        busy: Boolean,
+        telemetry: PathStatusTelemetry = PathStatusTelemetry(),
+    ): Map<String, Any?> {
+        val goalPos = targetPos ?: baritoneGoal ?: lastMcpGoal
+        val horizDist = if (playerPos != null && goalPos != null) {
+            hypot(goalPos.x + 0.5 - playerPos.x, goalPos.z + 0.5 - playerPos.z)
+        } else {
+            null
+        }
+        val vertDist = if (playerPos != null && goalPos != null) {
+            kotlin.math.abs(goalPos.y.toDouble() - playerPos.y)
+        } else {
+            null
+        }
         val arrived = !busy && horizDist != null && vertDist != null && horizDist <= 0.85 && vertDist <= 1.25
         return mapOf(
             "busy" to busy,
-            "activeMode" to TungstenEngine.activeModeLabel(),
-            "baritoneProcess" to status.process.name,
-            "pos" to player?.let { mapOf("x" to it.x, "y" to it.y, "z" to it.z) },
+            "activeMode" to telemetry.activeMode,
+            "baritoneProcess" to telemetry.baritoneProcess,
+            "pos" to playerPos?.let { mapOf("x" to it.x, "y" to it.y, "z" to it.z) },
             "goal" to goalPos?.let { mapOf("x" to it.x, "y" to it.y, "z" to it.z) },
             "distanceHorizontal" to horizDist,
             "distanceVertical" to vertDist,
             "arrived" to arrived,
-            "waypoints" to (TungstenEngine.currentPlan?.waypoints?.size ?: 0),
-            "predictedDriftCm" to (TungstenEngine.lastMppiDecision?.predictedDriftCm ?: 0f),
-            "boatActive" to BoatPilot.active,
-            "elytraActive" to ElytraPilot.active,
+            "waypoints" to telemetry.waypoints,
+            "predictedDriftCm" to telemetry.predictedDriftCm,
+            "boatActive" to telemetry.boatActive,
+            "elytraActive" to telemetry.elytraActive,
         )
     }
 }
 
-internal fun Route.mcpRoutes() = route("/mcp") {
+private object McpNavigationToolDescriptors {
+
+    fun tools(): List<McpTool> = listOf(
+        gotoTool(),
+        smartGotoTool(),
+        pathStatusTool(),
+        stopPathingTool(),
+        setRenderThrottleTool(),
+        executeBaritoneTool(),
+    )
+
+    private fun gotoTool() = McpTool(
+        name = "gotoXYZ",
+        description = "Navigate to block coordinates (x, y, z) via Tungsten physics + Baritone macro planner. " +
+            "Fire-and-poll: call pathStatus afterwards until arrived=true.",
+        inputSchema = McpToolSupport.schema("x:int", "y:int", "z:int"),
+        requiredScopes = setOf(McpScope.NAVIGATION),
+        handler = { args ->
+            val x = McpToolSupport.argInt(args, "x")
+            val y = McpToolSupport.argInt(args, "y")
+            val z = McpToolSupport.argInt(args, "z")
+            val walkOnly = McpAccessPolicy.snapshot().scopes[McpScope.MODULES] != true
+            withContext(Dispatchers.Minecraft) {
+                if (!ModuleBaritone.enabled) ModuleBaritone.enabled = true
+                val started = BaritoneService.goto(
+                    BaritoneGoal.Block(x, y, z),
+                    owner = "mcp",
+                    allowSmartUpgrade = false,
+                    walkOnly = walkOnly,
+                )
+                McpToolCatalog.setLastGoal(if (started) BlockPos(x, y, z) else null)
+                mapOf("started" to started, "walkOnly" to walkOnly, "goal" to mapOf("x" to x, "y" to y, "z" to z))
+            }
+        },
+    )
+
+    private fun smartGotoTool() = McpTool(
+        name = "smartGoto",
+        description = "Multi-modal SmartTravel to (x, y, z): automatically coordinates ElytraPilot, " +
+            "BoatPilot, and TungstenEngine final-mile physics execution.",
+        inputSchema = McpToolSupport.schema("x:int", "y:int", "z:int"),
+        requiredScopes = setOf(McpScope.NAVIGATION, McpScope.MODULES),
+        handler = { args ->
+            val x = McpToolSupport.argInt(args, "x")
+            val y = McpToolSupport.argInt(args, "y")
+            val z = McpToolSupport.argInt(args, "z")
+            withContext(Dispatchers.Minecraft) {
+                if (!ModuleBaritone.enabled) ModuleBaritone.enabled = true
+                val started = BaritoneService.smartTravel(BaritoneGoal.Block(x, y, z), owner = "mcp")
+                McpToolCatalog.setLastGoal(if (started) BlockPos(x, y, z) else null)
+                mapOf("started" to started, "goal" to mapOf("x" to x, "y" to y, "z" to z))
+            }
+        },
+    )
+
+    private fun pathStatusTool() = McpTool(
+        name = "pathStatus",
+        description = "Poll current navigation progress: active, activeMode, player position, goal, " +
+            "distanceToGoal, arrived (< 0.85m horizontal & < 1.25m vertical), waypoints, and MPPI drift.",
+        inputSchema = McpToolSupport.schema(),
+        requiredScopes = setOf(McpScope.OBSERVE),
+        handler = { withContext(Dispatchers.Minecraft) { McpToolCatalog.readPathStatus() } },
+    )
+
+    private fun stopPathingTool() = McpTool(
+        name = "stopPathing",
+        description = "Immediately stop all active pathfinding and physics pilots (Tungsten, Baritone, " +
+            "SmartTravel, BoatPilot, and ElytraPilot).",
+        inputSchema = McpToolSupport.schema(),
+        requiredScopes = setOf(McpScope.NAVIGATION),
+        handler = {
+            withContext(Dispatchers.Minecraft) {
+                BaritoneService.stop(owner = "mcp")
+                TungstenEngine.stopStandalone()
+                McpToolCatalog.clearLastGoal()
+                mapOf("stopped" to true, "active" to TungstenEngine.isActive)
+            }
+        },
+    )
+
+    private fun setRenderThrottleTool() = McpTool(
+        name = "setRenderThrottle",
+        description = "Configure Compute Boost visual throttling and Tungsten toggles live (`enabled`, " +
+            "`boostFpsCap`, `parkour`, `idleProjectileDodge`).",
+        inputSchema = McpToolSupport.schema(
+            "enabled:bool?",
+            "boostFpsCap:int?",
+            "parkour:bool?",
+            "idleProjectileDodge:bool?",
+        ),
+        requiredScopes = setOf(McpScope.NAVIGATION, McpScope.MODULES),
+        handler = { args ->
+            val req = TungstenThrottleRequest(
+                enabled = McpToolSupport.argBoolOpt(args, "enabled"),
+                boostFpsCap = McpToolSupport.argIntOpt(args, "boostFpsCap"),
+                idleProjectileDodge = McpToolSupport.argBoolOpt(args, "idleProjectileDodge"),
+                parkour = McpToolSupport.argBoolOpt(args, "parkour"),
+            )
+            withContext(Dispatchers.Minecraft) { applyTungstenThrottleRequest(req) }
+        },
+    )
+
+    private fun executeBaritoneTool() = McpTool(
+        name = "executeBaritone",
+        description = "Execute any `.baritone` / `.b` subcommand directly (e.g. 'mine diamond_ore', " +
+            "'tungsten', 'boat 100 200', 'elytra 500 -300').",
+        inputSchema = McpToolSupport.schema("command:string"),
+        requiredScopes = setOf(McpScope.NAVIGATION, McpScope.MODULES),
+        handler = { args ->
+            val cmd = McpToolSupport.argStr(args, "command").trim()
+                .removePrefix(".").removePrefix("baritone ").removePrefix("b ")
+            require(cmd.isNotEmpty()) { "Baritone command cannot be empty" }
+            withContext(Dispatchers.Minecraft) {
+                CommandBaritone.ownerOverride.set("mcp")
+                try {
+                    CommandManager.execute("baritone $cmd")
+                    mapOf("success" to true, "status" to BaritoneService.status.view())
+                } finally {
+                    CommandBaritone.ownerOverride.remove()
+                }
+            }
+        },
+    )
+}
+
+private object McpSurvivalToolDescriptors {
+
+    fun tools(): List<McpTool> = listOf(
+        selectHotbarSlotTool(),
+        clickContainerSlotTool(),
+        craftItemTool(),
+        lookAtTool(),
+        useItemTool(),
+        attackEntityTool(),
+        interactEntityTool(),
+        sendChatTool(),
+    )
+
+    private fun selectHotbarSlotTool() = McpTool(
+        name = "selectHotbarSlot",
+        description = "Select hotbar slot 0..8 directly or locate `itemId` in hotbar / pull from main " +
+            "inventory via SWAP.",
+        inputSchema = McpToolSupport.schema("slot:int?", "itemId:string?", "item:string?"),
+        requiredScopes = setOf(McpScope.INVENTORY),
+        handler = { args ->
+            val slot = McpToolSupport.argIntOpt(args, "slot")
+            val itemId = McpToolSupport.argStrOpt(args, "itemId") ?: McpToolSupport.argStrOpt(args, "item")
+            withContext(Dispatchers.Minecraft) { McpSurvivalActions.selectHotbarSlot(slot, itemId) }
+        },
+    )
+
+    private fun clickContainerSlotTool() = McpTool(
+        name = "clickContainerSlot",
+        description = "Click a slot in the player inventory or open container (`PICKUP`, `QUICK_MOVE`, " +
+            "`SWAP`, `THROW`, `CLONE`, `PICKUP_ALL`).",
+        inputSchema = McpToolSupport.schema("slotId:int", "button:int?", "action:string?", "containerId:int?"),
+        requiredScopes = setOf(McpScope.INVENTORY),
+        handler = { args ->
+            val slotId = McpToolSupport.argInt(args, "slotId")
+            val button = McpToolSupport.argIntOpt(args, "button") ?: 0
+            val action = McpToolSupport.argStrOpt(args, "action") ?: "PICKUP"
+            val containerId = McpToolSupport.argIntOpt(args, "containerId")
+            withContext(Dispatchers.Minecraft) {
+                McpSurvivalActions.clickContainerSlot(slotId, button, action, containerId)
+            }
+        },
+    )
+
+    private fun craftItemTool() = McpTool(
+        name = "craftItem",
+        description = "Craft items in 2x2 player inventory or open 3x3 CraftingMenu using real container " +
+            "clicks (logs->planks, planks->sticks/crafting_table/chest/tools, coal+stick->torch, etc.).",
+        inputSchema = McpToolSupport.schema("itemId:string?", "item:string?", "count:int?"),
+        requiredScopes = setOf(McpScope.INVENTORY),
+        handler = { args ->
+            val itemId = requireNotNull(
+                McpToolSupport.argStrOpt(args, "itemId") ?: McpToolSupport.argStrOpt(args, "item"),
+            ) { "Missing string argument 'itemId'" }
+            val count = McpToolSupport.argIntOpt(args, "count") ?: 1
+            val result = withContext(Dispatchers.Minecraft) {
+                McpSurvivalActions.craftItem(itemId, count)
+            }
+            if ((result["craftedCount"] as? Int ?: 0) > 0) {
+                McpBlueprintBuilder.awaitTicks(2)
+            }
+            result
+        },
+    )
+
+    private fun lookAtTool() = McpTool(
+        name = "lookAt",
+        description = "Aim player view at world coordinates (x, y, z) or an entity by `entityId`.",
+        inputSchema = McpToolSupport.schema("x:num?", "y:num?", "z:num?", "entityId:int?"),
+        requiredScopes = setOf(McpScope.COMBAT_ENTITY),
+        handler = { args ->
+            val x = McpToolSupport.argDoubleOpt(args, "x")
+            val y = McpToolSupport.argDoubleOpt(args, "y")
+            val z = McpToolSupport.argDoubleOpt(args, "z")
+            val entityId = McpToolSupport.argIntOpt(args, "entityId")
+            withContext(Dispatchers.Minecraft) { McpSurvivalActions.lookAt(x, y, z, entityId) }
+        },
+    )
+
+    private fun useItemTool() = McpTool(
+        name = "useItem",
+        description = "Use held item in MAIN_HAND or OFF_HAND; set `holdTicks` (e.g. 35) to eat food or " +
+            "draw a bow over real game ticks.",
+        inputSchema = McpToolSupport.schema("hand:string?", "holdTicks:int?"),
+        requiredScopes = setOf(McpScope.COMBAT_ENTITY),
+        handler = { args ->
+            val hand = McpToolSupport.argStrOpt(args, "hand") ?: "MAIN_HAND"
+            val holdTicks = McpToolSupport.argIntOpt(args, "holdTicks") ?: 0
+            McpSurvivalActions.useItem(hand, holdTicks)
+        },
+    )
+
+    private fun attackEntityTool() = McpTool(
+        name = "attackEntity",
+        description = "Aim at and attack an entity by `entityId` within vanilla reach (<= 4.5m).",
+        inputSchema = McpToolSupport.schema("entityId:int"),
+        requiredScopes = setOf(McpScope.COMBAT_ENTITY),
+        handler = { args ->
+            val entityId = McpToolSupport.argInt(args, "entityId")
+            withContext(Dispatchers.Minecraft) { McpSurvivalActions.attackEntity(entityId) }
+        },
+    )
+
+    private fun interactEntityTool() = McpTool(
+        name = "interactEntity",
+        description = "Right-click an entity by `entityId` within vanilla reach (<= 4.5m).",
+        inputSchema = McpToolSupport.schema("entityId:int", "hand:string?"),
+        requiredScopes = setOf(McpScope.COMBAT_ENTITY),
+        handler = { args ->
+            val entityId = McpToolSupport.argInt(args, "entityId")
+            val hand = McpToolSupport.argStrOpt(args, "hand") ?: "MAIN_HAND"
+            withContext(Dispatchers.Minecraft) { McpSurvivalActions.interactEntity(entityId, hand) }
+        },
+    )
+
+    private fun sendChatTool() = McpTool(
+        name = "sendChat",
+        description = "Send a plain chat message (rejects '/' and '.' command prefixes; use runCommand " +
+            "for commands).",
+        inputSchema = McpToolSupport.schema("message:string"),
+        requiredScopes = setOf(McpScope.COMBAT_ENTITY),
+        handler = { args ->
+            val raw = McpToolSupport.argStr(args, "message")
+            McpSurvivalActions.validatePlainChatMessage(raw)
+            withContext(Dispatchers.Minecraft) { McpSurvivalActions.sendChat(raw) }
+        },
+    )
+}
+
+private object McpWorldBuildToolDescriptors {
+
+    fun tools(): List<McpTool> = listOf(
+        mineBlockTool(),
+        placeBlockTool(),
+        interactBlockTool(),
+        buildBlueprintTool(),
+        buildStatusTool(),
+        cancelBuildTool(),
+    )
+
+    private fun mineBlockTool() = McpTool(
+        name = "mineBlock",
+        description = "Break block at (x, y, z) over real Survival game ticks within reach (<= 4.5m), " +
+            "optionally auto-equipping the best hotbar tool.",
+        inputSchema = McpToolSupport.schema("x:int", "y:int", "z:int", "autoTool:bool?", "maxTicks:int?"),
+        requiredScopes = setOf(McpScope.WORLD_BUILD),
+        handler = { args ->
+            val x = McpToolSupport.argInt(args, "x")
+            val y = McpToolSupport.argInt(args, "y")
+            val z = McpToolSupport.argInt(args, "z")
+            val autoTool = McpToolSupport.argBoolOpt(args, "autoTool") ?: true
+            val maxTicks = McpToolSupport.argIntOpt(args, "maxTicks") ?: 200
+            val deferred = withContext(Dispatchers.Minecraft) {
+                McpBlueprintBuilder.startMineBlock(x, y, z, autoTool, maxTicks)
+            }
+            deferred.await()
+        },
+    )
+
+    private fun placeBlockTool() = McpTool(
+        name = "placeBlock",
+        description = "Place a block at (x, y, z) within vanilla reach (<= 4.5m), checking replaceability, " +
+            "player hitbox self-intersection, solid support face, hotbar/inventory selection, optional " +
+            "directional `facing` (north/south/east/west/up/down with 2-tick server rotation sync), and `sneak`.",
+        inputSchema = McpToolSupport.schema(
+            "x:int",
+            "y:int",
+            "z:int",
+            "blockId:string?",
+            "block:string?",
+            "face:string?",
+            "autoSelect:bool?",
+            "facing:string?",
+            "sneak:bool?",
+        ),
+        requiredScopes = setOf(McpScope.WORLD_BUILD),
+        handler = { args ->
+            val x = McpToolSupport.argInt(args, "x")
+            val y = McpToolSupport.argInt(args, "y")
+            val z = McpToolSupport.argInt(args, "z")
+            val blockId = McpToolSupport.argStrOpt(args, "blockId") ?: McpToolSupport.argStrOpt(args, "block")
+            val face = McpToolSupport.argStrOpt(args, "face")
+            val autoSelect = McpToolSupport.argBoolOpt(args, "autoSelect") ?: true
+            val facing = McpToolSupport.argStrOpt(args, "facing")
+            val sneak = McpToolSupport.argBoolOpt(args, "sneak")
+            McpSurvivalActions.placeBlock(
+                x = x,
+                y = y,
+                z = z,
+                blockId = blockId,
+                face = face,
+                autoSelect = autoSelect,
+                facing = facing,
+                sneak = sneak,
+            )
+        },
+    )
+
+    private fun interactBlockTool() = McpTool(
+        name = "interactBlock",
+        description = "Right-click a block at (x, y, z) within vanilla reach (open crafting table, chest, " +
+            "furnace, door, bed, lever).",
+        inputSchema = McpToolSupport.schema("x:int", "y:int", "z:int", "face:string?", "hand:string?"),
+        requiredScopes = setOf(McpScope.WORLD_BUILD),
+        handler = { args ->
+            val x = McpToolSupport.argInt(args, "x")
+            val y = McpToolSupport.argInt(args, "y")
+            val z = McpToolSupport.argInt(args, "z")
+            val face = McpToolSupport.argStrOpt(args, "face")
+            val hand = McpToolSupport.argStrOpt(args, "hand") ?: "MAIN_HAND"
+            val result = withContext(Dispatchers.Minecraft) {
+                McpSurvivalActions.interactBlock(x, y, z, face, hand)
+            }
+            if (result["success"] == true) {
+                McpBlueprintBuilder.awaitTicks(2)
+            }
+            result
+        },
+    )
+
+    private fun buildBlueprintTool() = McpTool(
+        name = "buildBlueprint",
+        description = "Start an asynchronous bottom-up Survival structure build from origin (originX, " +
+            "originY, originZ) and `voxels` ([{dx, dy, dz, block, facing?, sneak?}], max 512). Poll via buildStatus.",
+        inputSchema = buildBlueprintSchema(),
+        requiredScopes = setOf(McpScope.WORLD_BUILD),
+        handler = { args ->
+            val originX = McpToolSupport.argInt(args, "originX")
+            val originY = McpToolSupport.argInt(args, "originY")
+            val originZ = McpToolSupport.argInt(args, "originZ")
+            val voxels = McpBlueprintBuilder.parseBlueprintVoxels(args)
+            val status = withContext(Dispatchers.Minecraft) {
+                McpBlueprintBuilder.startBlueprint(originX, originY, originZ, voxels)
+            }
+            buildJobStatusToMap(status)
+        },
+    )
+
+    private fun buildStatusTool() = McpTool(
+        name = "buildStatus",
+        description = "Poll active or last `buildBlueprint` / `mineBlock` job progress.",
+        inputSchema = McpToolSupport.schema(),
+        requiredScopes = setOf(McpScope.OBSERVE),
+        handler = { buildJobStatusToMap(McpBlueprintBuilder.status()) },
+    )
+
+    private fun cancelBuildTool() = McpTool(
+        name = "cancelBuild",
+        description = "Cancel an active `buildBlueprint` or `mineBlock` job.",
+        inputSchema = McpToolSupport.schema("reason:string?"),
+        requiredScopes = setOf(McpScope.WORLD_BUILD),
+        handler = { args ->
+            val reason = McpToolSupport.argStrOpt(args, "reason") ?: "cancelled"
+            buildJobStatusToMap(McpBlueprintBuilder.cancel(reason))
+        },
+    )
+
+    private fun buildBlueprintSchema(): JsonObject {
+        val voxelProps = JsonObject().apply {
+            add("dx", JsonObject().apply { addProperty("type", "integer") })
+            add("dy", JsonObject().apply { addProperty("type", "integer") })
+            add("dz", JsonObject().apply { addProperty("type", "integer") })
+            add("block", JsonObject().apply { addProperty("type", "string") })
+            add("facing", JsonObject().apply { addProperty("type", "string") })
+            add("sneak", JsonObject().apply { addProperty("type", "boolean") })
+        }
+        val voxelsSchema = JsonObject().apply {
+            addProperty("type", "array")
+            add(
+                "items",
+                JsonObject().apply {
+                    addProperty("type", "object")
+                    add("properties", voxelProps)
+                },
+            )
+        }
+        val props = JsonObject().apply {
+            add("originX", JsonObject().apply { addProperty("type", "integer") })
+            add("originY", JsonObject().apply { addProperty("type", "integer") })
+            add("originZ", JsonObject().apply { addProperty("type", "integer") })
+            add("voxels", voxelsSchema)
+        }
+        val required = JsonArray().apply {
+            add("originX")
+            add("originY")
+            add("originZ")
+            add("voxels")
+        }
+        return JsonObject().apply {
+            addProperty("type", "object")
+            add("properties", props)
+            add("required", required)
+        }
+    }
+
+    private fun buildJobStatusToMap(status: BuildJobStatus): Map<String, Any?> = mapOf(
+        "active" to status.active,
+        "jobType" to status.jobType,
+        "state" to status.state,
+        "totalBlocks" to status.totalBlocks,
+        "placedBlocks" to status.placedBlocks,
+        "skippedBlocks" to status.skippedBlocks,
+        "failedBlocks" to status.failedBlocks,
+        "currentTarget" to status.currentTarget,
+        "error" to status.error,
+    )
+}
+
+private object McpClientToolDescriptors {
+
+    fun tools(): List<McpTool> = listOf(
+        toggleModuleTool(),
+        setModuleSettingTool(),
+        setSmartAutomationTool(),
+        runCommandTool(),
+    )
+
+    private fun toggleModuleTool() = McpTool(
+        name = "toggleModule",
+        description = "Enable, disable, or toggle any module by name across all 6 engines (subject to " +
+            "protected denylist).",
+        inputSchema = McpToolSupport.schema("name:string", "enabled:bool?"),
+        requiredScopes = setOf(McpScope.MODULES),
+        handler = { args ->
+            val name = McpToolSupport.argStr(args, "name")
+            val desired = McpToolSupport.argBoolOpt(args, "enabled")
+            withContext(Dispatchers.Minecraft) { McpClientTools.toggleModule(name, desired) }
+        },
+    )
+
+    private fun setModuleSettingTool() = McpTool(
+        name = "setModuleSetting",
+        description = "Update a module setting by `module` and `setting` path (top-level like 'Range' or " +
+            "dotted like 'Rotation.Speed') across all 6 engines.",
+        inputSchema = setModuleSettingSchema(),
+        requiredScopes = setOf(McpScope.MODULES),
+        handler = { args ->
+            val moduleName = requireNotNull(
+                McpToolSupport.argStrOpt(args, "module") ?: McpToolSupport.argStrOpt(args, "name"),
+            ) { "Missing string argument 'module'" }
+            val settingPath = requireNotNull(
+                McpToolSupport.argStrOpt(args, "setting") ?: McpToolSupport.argStrOpt(args, "settingPath"),
+            ) { "Missing string argument 'setting'" }
+            val value = requireNotNull(args.get("value")) { "Missing argument 'value'" }
+            withContext(Dispatchers.Minecraft) {
+                McpClientTools.setModuleSetting(moduleName, settingPath, value)
+            }
+        },
+    )
+
+    private fun setSmartAutomationTool() = McpTool(
+        name = "setSmartAutomation",
+        description = "Read or update MeteorBounce Smart Automation switches (`master`, `allowUnsafe`, " +
+            "`showActions`, `paused`, `features: {autoTool, safeWalk, fastPlace, smartTravel, ...}`).",
+        inputSchema = setSmartAutomationSchema(),
+        requiredScopes = setOf(McpScope.MODULES),
+        handler = { args ->
+            val updates = if (args.size() == 0) null else args
+            withContext(Dispatchers.Minecraft) { McpClientTools.setSmartAutomation(updates) }
+        },
+    )
+
+    private fun runCommandTool() = McpTool(
+        name = "runCommand",
+        description = "Run a client command (e.g. '.toggle Sprint') or in-world slash command (e.g. '/tp @s 0 64 0').",
+        inputSchema = McpToolSupport.schema("command:string"),
+        requiredScopes = setOf(McpScope.COMMANDS),
+        handler = { args ->
+            val raw = McpToolSupport.argStr(args, "command").trim()
+            require(raw.isNotEmpty()) { "Command cannot be empty" }
+            withContext(Dispatchers.Minecraft) {
+                if (raw.startsWith("/")) {
+                    val player = mc.player ?: error("Not in world")
+                    player.connection.sendCommand(raw.substring(1))
+                    mapOf("success" to true, "type" to "SERVER", "command" to raw)
+                } else {
+                    val clean = raw.removePrefix(".")
+                    CommandManager.execute(clean)
+                    mapOf("success" to true, "type" to "CLIENT", "command" to raw)
+                }
+            }
+        },
+    )
+
+    private fun setModuleSettingSchema(): JsonObject {
+        val props = JsonObject().apply {
+            add("module", JsonObject().apply { addProperty("type", "string") })
+            add("setting", JsonObject().apply { addProperty("type", "string") })
+            add(
+                "value",
+                JsonObject().apply {
+                    addProperty("description", "Setting value (boolean, number, string, array, or object)")
+                },
+            )
+        }
+        val required = JsonArray().apply {
+            add("module")
+            add("setting")
+            add("value")
+        }
+        return JsonObject().apply {
+            addProperty("type", "object")
+            add("properties", props)
+            add("required", required)
+        }
+    }
+
+    private fun setSmartAutomationSchema(): JsonObject {
+        val props = JsonObject().apply {
+            add("master", JsonObject().apply { addProperty("type", "boolean") })
+            add("allowUnsafe", JsonObject().apply { addProperty("type", "boolean") })
+            add("showActions", JsonObject().apply { addProperty("type", "boolean") })
+            add("paused", JsonObject().apply { addProperty("type", "boolean") })
+            add("features", JsonObject().apply { addProperty("type", "object") })
+            add("updates", JsonObject().apply { addProperty("type", "object") })
+        }
+        return JsonObject().apply {
+            addProperty("type", "object")
+            add("properties", props)
+        }
+    }
+}
+
+internal fun Route.mcpRoutes() {
+    route("/mcp") { mcpEndpoint() }
+    route("/mcp/") { mcpEndpoint() }
+}
+
+private fun Route.mcpEndpoint() {
     options {
         call.respond(HttpStatusCode.NoContent)
     }
     get {
+        if (McpInteropServer.isEndpointDisabled()) {
+            call.respondText(
+                text = McpInteropServer.DISABLED_ERROR_JSON,
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.Forbidden,
+            )
+            return@get
+        }
         call.respond(HttpStatusCode.MethodNotAllowed)
     }
     post {
+        if (McpInteropServer.isEndpointDisabled()) {
+            call.respondText(
+                text = McpInteropServer.DISABLED_ERROR_JSON,
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.Forbidden,
+            )
+            return@post
+        }
         val rawBody = call.receiveText()
         val outcome = McpInteropServer.dispatchJsonRpcPayload(rawBody)
         if (outcome.jsonBody == null) {

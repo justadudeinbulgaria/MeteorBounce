@@ -198,8 +198,8 @@ internal object TungstenWorldRenderer : EventListener {
         cam: Vec3,
     ) {
         val wps = plan.waypoints
-        if (wps.isEmpty()) return
-        val first = startIdx.coerceIn(0, wps.lastIndex)
+        if (wps.isEmpty() || startIdx >= wps.size) return
+        val first = startIdx.coerceAtLeast(0)
         val window = wps.subList(first, minOf(wps.size, first + 17))
         var drawn = 0
         for (wp in window) {

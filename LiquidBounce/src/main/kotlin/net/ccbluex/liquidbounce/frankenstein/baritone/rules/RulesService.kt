@@ -27,10 +27,12 @@ import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.misc.FriendManager
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
+import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.utils.client.chat
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.client.regular
 import net.minecraft.client.Minecraft
+import net.minecraft.core.BlockPos
 import net.minecraft.world.entity.monster.Creeper
 import net.minecraft.world.entity.monster.Enemy
 import net.minecraft.world.entity.player.Player
@@ -161,7 +163,7 @@ internal object RulesService : EventListener {
             RuleOverrides.setLayer("blocks", BlockLayer.overrides(rules.blocks, BaritoneService.miningBlocks))
             RuleOverrides.reconcile()
         }
-        if (ticks % 5 == 0 && (params.replanPlayers || params.replanMobs)) {
+        if (ticks % 5 == 0) {
             replanIfDangerNearPath(rules, params)
         }
     }
@@ -230,21 +232,65 @@ internal object RulesService : EventListener {
         return overrides
     }
 
-    /** A player (or mob at Thorough) entering the avoidance radius of the next steps: plan again */
+    internal fun pathHitsThreats(
+        path: List<BlockPos>,
+        rules: RuleSet,
+        threats: List<EntityPoint>,
+    ): Boolean = path.isNotEmpty() && threats.any { e ->
+        val baseRadius = if (e.player) rules.players.radius else rules.mobs.radius
+        path.any { p ->
+            DangerField.pointNearEntity(
+                px = p.x + 0.5,
+                py = p.y.toDouble(),
+                pz = p.z + 0.5,
+                entity = e,
+                baseRadius = baseRadius,
+            )
+        }
+    }
+
+    internal fun pathHitsZones(
+        path: List<BlockPos>,
+        zones: List<Zone>,
+        dimension: String,
+        playerPos: BlockPos?,
+    ): Boolean {
+        if (path.isEmpty() || zones.isEmpty()) return false
+        return zones.any { z ->
+            val activeInDim = z.enabled && z.dimension == dimension
+            val playerOutside = playerPos == null || !z.contains(playerPos.x, playerPos.y, playerPos.z)
+            activeInDim && playerOutside && path.any { p -> z.contains(p.x, p.y, p.z) }
+        }
+    }
+
+    /** A player/mob (or active danger zone for Tungsten) intersecting the upcoming route triggers a replan. */
     private fun replanIfDangerNearPath(rules: RuleSet, params: PlanningParams) {
         val now = System.currentTimeMillis()
         if (now - lastReplanMs < REPLAN_COOLDOWN_MS) return
-        val path = BaritoneService.upcomingPath(PATH_LOOKAHEAD)
-        if (path.isEmpty()) return
-        val threats = entities(rules).filter { (it.player && !it.friend && params.replanPlayers && rules.players.enabled) ||
-            (!it.player && params.replanMobs && rules.mobs.enabled) }
-        val near = threats.any { e ->
-            val baseRadius = if (e.player) rules.players.radius else rules.mobs.radius
-            path.any { p -> DangerField.pointNearEntity(p.x + 0.5, p.y.toDouble(), p.z + 0.5, e, baseRadius) }
+        val baritonePath = BaritoneService.upcomingPath(PATH_LOOKAHEAD)
+        val tungstenPath = TungstenEngine.upcomingWaypoints(PATH_LOOKAHEAD)
+        if (baritonePath.isEmpty() && tungstenPath.isEmpty()) return
+
+        val threats = if (params.replanPlayers || params.replanMobs) {
+            entities(rules).filter { isReplanThreat(it, rules, params) }
+        } else {
+            emptyList()
         }
-        if (near) {
-            lastReplanMs = now
-            BaritoneService.replanIfSafe()
-        }
+
+        val baritoneHit = pathHitsThreats(baritonePath, rules, threats)
+        val activeZones = effectiveRules?.zones ?: rulesWithEvaluation().zones
+        val tungstenHit = pathHitsThreats(tungstenPath, rules, threats) ||
+            pathHitsZones(tungstenPath, activeZones, dimension, mc.player?.blockPosition())
+
+        if (baritoneHit) BaritoneService.replanIfSafe()
+        if (tungstenHit) TungstenEngine.invalidatePlanForDanger()
+        if (baritoneHit || tungstenHit) lastReplanMs = now
     }
 }
+
+private fun isReplanThreat(e: EntityPoint, rules: RuleSet, params: PlanningParams): Boolean =
+    if (e.player) {
+        !e.friend && params.replanPlayers && rules.players.enabled
+    } else {
+        params.replanMobs && rules.mobs.enabled
+    }

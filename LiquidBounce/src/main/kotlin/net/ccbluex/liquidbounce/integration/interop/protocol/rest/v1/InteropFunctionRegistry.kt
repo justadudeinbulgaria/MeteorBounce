@@ -21,7 +21,6 @@ package net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1
 
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
-import net.ccbluex.liquidbounce.integration.interop.mcp.mcpRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.accountRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.bridgeRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.baritoneRoutes
@@ -33,6 +32,7 @@ import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.comp
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.globalRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.localStorageRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.marketplaceRoutes
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.mcpControlRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.moduleRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.screenRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.sessionRoutes
@@ -76,12 +76,12 @@ internal fun Route.registerInteropFunctions() = route("/api/v1/client") {
     commandRoutes()
     screenshotRoutes()
     bridgeRoutes()
+    mcpControlRoutes()
     interconnectRoutes()
     smartRoutes()
     baritoneRoutes()
     elytraRoutes()
     tungstenRoutes()
-    mcpRoutes()
     registryRoutes()
     serverListRoutes()
     textureRoutes()

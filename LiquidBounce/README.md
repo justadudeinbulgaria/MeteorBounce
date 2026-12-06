@@ -16,7 +16,7 @@
 
 ---
 
-**MeteorBounce** is a unified **Minecraft 26.2** Fabric client fusing LiquidBounce, Meteor Client, Wurst7-CevAPI, ThunderHack-Recode, and Baritone into a single mod with an obsidian-violet Cosmic Console ClickGUI, real-time generative dark-cosmic menu music, native C++20 SIMD acceleration, and an Ed25519-signed auto-updater.
+**MeteorBounce** is a unified **Minecraft 26.2** Fabric client fusing LiquidBounce, Meteor Client, Wurst7-CevAPI, ThunderHack-Recode, Anubis 0.9.9, and Baritone into a single mod with an obsidian-violet Cosmic Console ClickGUI, real-time generative dark-cosmic menu music, native C++20 SIMD acceleration, and an Ed25519-signed auto-updater.
 
 - **Repository:** <https://github.com/justadudeinbulgaria/MeteorBounce>
 - **Releases:** <https://github.com/justadudeinbulgaria/MeteorBounce/releases>
@@ -33,6 +33,7 @@
 | **Crystal PvP & Utilities** | Meteor Client | Meteor Development | GPLv3 | 137 sandboxed Meteor modules bridged via `EventTransmuter` |
 | **Utility Automation** | Wurst & Wurst7-CevAPI | Wurst-Imperium, cev | GPLv3 | 319 sandboxed Wurst/CevAPI hacks bridged across 33 event types |
 | **Combat Ports** | ThunderHack-Recode | Pan4ur | GPLv3 | AutoAnchor, ThunderCrystal, PistonAura, Blocker, HoleSnap, BowPop, FastLatency |
+| **Visuals, Combat & SMP Utilities** | Anubis 0.9.9 *(archived)* | 4ldenz | GPL-3.0-only | 19 native ports (`TargetEsp`, `FloatingRelics`, `RelicParticles`, `WeaponInspect`, `ShieldBreaker`, `CrystalOptimizer`, `HoverTotem`, `AutoInvTotem`, `KeyThrow`, `FriendGuard`, `MaceSwap`, `SpearSwap`, `AntiVanish`, `PlayerDetection`, `SpawnerNametags`, `NetheriteFinder`, `PrimeChunkFinder`, `CoordSnapper`, `AntiTrap`) |
 | **Pathfinding & Automation** | Baritone | leijurv, Brady, Meteor Dev | LGPL-3.0 | Built-in `.b` pathing, mining, following, building (custom GPLv3 elytra planner) |
 | **SIMD Raycasting & HUD** | Native Subsystem + Dear ImGui | MeteorBounce / Omar Cornut | GPLv3 / MIT | C++20 SIMD hotpoint solver, native chunk cache, performance HUD telemetry |
 | **Interconnect, Music & Signed Updater** | MeteorBounce | MeteorBounce contributors | GPLv3 | 97 interconnect families, Smart layer, `CosmicAmbientSynth`, Ed25519 updater |

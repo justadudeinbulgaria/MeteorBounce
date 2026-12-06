@@ -113,7 +113,11 @@ case "$(uname -s)" in
         ;;
 esac
 mkdir -p "$NATIVE_RES"
-cp -f "$NATIVE_DIR/$NATIVE_LIB" "$NATIVE_RES/"
+rm -f "$NATIVE_RES/$NATIVE_LIB"
+cp "$NATIVE_DIR/$NATIVE_LIB" "$NATIVE_RES/$NATIVE_LIB"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    codesign --force --sign - "$NATIVE_RES/$NATIVE_LIB" >/dev/null 2>&1 || true
+fi
 
 # Other platforms: cross-compiled with zig when available (make cross), otherwise left to CI
 ZIG_BIN="${ZIG:-$(command -v zig || true)}"
@@ -149,6 +153,13 @@ echo "==> Theme (tests + type-check + build)"
 )
 
 # 3. Gradle -------------------------------------------------------------------
+ROOT_CATALOG="$ROOT/docs/companion-catalog.json"
+BUNDLED_CATALOG="$LB_DIR/src/main/resources/resources/liquidbounce/companion-catalog.json"
+if [[ ! -f "$ROOT_CATALOG" || ! -f "$BUNDLED_CATALOG" ]] || ! cmp -s "$ROOT_CATALOG" "$BUNDLED_CATALOG"; then
+    echo "[-] Companion catalog out of sync: $ROOT_CATALOG vs $BUNDLED_CATALOG" >&2
+    exit 1
+fi
+
 echo "==> Gradle build (tests + detekt + ABI)"
 (cd "$LB_DIR" && ./gradlew clean build $GRADLE_OFFLINE --no-daemon --console=plain -q)
 
@@ -179,15 +190,29 @@ for tree in meteor-client Wurst7-CevAPI baritone; do
         exit 1
     fi
 done
+EXTRA_DOCS=()
+for doc_path in "docs/companion-catalog.json" "docs/companion-catalog.json.sig" "docs/AGENT_MCP_GUIDE.md"; do
+    if [[ -f "$ROOT/$doc_path" ]]; then
+        EXTRA_DOCS+=("$doc_path")
+    fi
+done
+EXTRA_ROOT_FILES=()
+for root_file in "launch_agentic.sh" "wiki"; do
+    if [[ -e "$ROOT/$root_file" ]]; then
+        EXTRA_ROOT_FILES+=("$root_file")
+    fi
+done
 (cd "$ROOT" && zip -q -r "$OUT/$NAME-sources.zip" \
     LiquidBounce native "${UPSTREAM_TREES[@]}" scripts tools examples \
+    ${EXTRA_DOCS[@]+"${EXTRA_DOCS[@]}"} \
+    ${EXTRA_ROOT_FILES[@]+"${EXTRA_ROOT_FILES[@]}"} \
     README.md UPSTREAM.md launch_test.sh launch_test.bat build_release.sh .github \
     -x '*/.git/*' '*/.gradle/*' '*/build/*' '*/.kotlin/*' '*/node_modules/*' \
        'LiquidBounce/run/*' 'LiquidBounce/logs/*' 'LiquidBounce/mods/*' 'LiquidBounce/.fabric/*' \
        'LiquidBounce/.idea/*' 'LiquidBounce/src-theme/dist/*' 'LiquidBounce/*.zip' \
        '*.dylib' '*.so' '*.dll' '*.o' '*.class' '*.key' 'native/cross/*' 'native/hotpoint_test' \
        'native/full_test_suite' '*/__pycache__/*' '*.DS_Store' 'examples/*/build/*' 'examples/*/.gradle/*' \
-       '*/.superpowers/*' '*/docs/superpowers/*' 'scripts/artifacts/*' \
+       'docs/superpowers/*' '*/.superpowers/*' '*/docs/superpowers/*' 'scripts/artifacts/*' \
        '*baritone/dist/*' '*baritone/*/build/*' '*baritone/.idea/*')
 
 # 5. Ed25519 signing & self-verification -------------------------------------
@@ -214,6 +239,15 @@ if [[ "$SIGN_RELEASE" == "true" ]]; then
         --manifest "$OUT/release-manifest.json" \
         --sig "$OUT/release-manifest.json.sig" \
         --jar "$OUT/$NAME.jar"
+    if [[ -f "$ROOT/docs/companion-catalog.json.sig" ]]; then
+        java "$ROOT/tools/ReleaseSigner.java" verify-catalog \
+            --pubkey "$PINNED_PUBKEY" \
+            --catalog "$ROOT_CATALOG" \
+            --sig "$ROOT/docs/companion-catalog.json.sig" \
+            --repo "$REPO_SLUG"
+    else
+        echo "    skipping companion catalog signature check (docs/companion-catalog.json.sig not present)"
+    fi
     CHECKSUM_FILES+=("release-manifest.json" "release-manifest.json.sig")
 else
     echo "==> Skipping Ed25519 signing (--unsigned)"

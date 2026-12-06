@@ -22,6 +22,7 @@ package net.ccbluex.liquidbounce.features.command
 import com.mojang.brigadier.CommandDispatcher
 import net.ccbluex.liquidbounce.features.command.brigadier.ClientCommandSource
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandAltGui
+import net.ccbluex.liquidbounce.features.command.commands.client.CommandAnubis
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandCev
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandCevUi
 import net.ccbluex.liquidbounce.features.command.commands.client.CommandCustUi
@@ -57,7 +58,7 @@ class CommandTreeTest {
 
         private val COMMANDS = listOf(
             CommandHelp, CommandMeteorBounce, CommandPreset, CommandCustUi, CommandCustUiEnable,
-            CommandCustUiDisable, CommandCev, CommandThunder, CommandWorldMap, CommandOppStats,
+            CommandCustUiDisable, CommandCev, CommandThunder, CommandAnubis, CommandWorldMap, CommandOppStats,
             CommandXpGui, CommandAltGui, CommandUiUtils, CommandServerIntel, CommandKeyboard, CommandCevUi,
             CommandBaritone,
         )
@@ -70,7 +71,10 @@ class CommandTreeTest {
 
         val names = dispatcher.root.children.map { it.name }
         assertEquals(names.size, names.toSet().size, "duplicate root names: $names")
-        for (expected in listOf("help", "h", "meteorbounce", "mb", "preset", "cev", "thunder", "worldmap", "baritone", "b")) {
+        for (expected in listOf(
+            "help", "h", "meteorbounce", "mb", "preset", "cev", "thunder",
+            "anubis", "anubisplus", "an", "worldmap", "baritone", "b",
+        )) {
             check(expected in names) { "missing command '$expected'" }
         }
     }
@@ -89,7 +93,9 @@ class CommandTreeTest {
             "b set allowBreak", "b set blocksToAvoid chest,ender_chest", "b gui", "b elytra 1000 -200", "b elytra ~500 ~",
             "b profile Mining", "b profile Anarchy travel", "b profile", "b safemode off", "b safemode on",
             "b zone add spawn 200 forbid", "b zone add trap 30 avoid 20", "b zone add here", "b zone add base 40",
-            "b zone remove spawn", "b evaluate 120", "b evaluate", "b rules test")) {
+            "b zone remove spawn", "b evaluate 120", "b evaluate", "b rules test",
+            "anubis", "anubis status", "anubis credits", "anubisplus", "an", "an status", "an credits",
+            "mb anubis", "mb anubisplus", "mb credits")) {
             val parse = dispatcher.parse(input, ClientCommandSource)
             check(parse.reader.canRead().not() && parse.exceptions.isEmpty()) { "'$input' did not parse: ${parse.exceptions}" }
         }

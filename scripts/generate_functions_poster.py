@@ -11,7 +11,7 @@ with their engine origins directly from the Minecraft OpenGL framebuffer.
 How it works:
   1. Temporarily injects `FrankensteinPosterScreen.kt` and a `POST /api/v1/client/game/poster`
      endpoint into `ScreenshotFunctions.kt`.
-  2. Compiles the client (`./gradlew compileKotlin`) and launches Minecraft (`./launch_test.sh --skip-build`),
+  2. Compiles the client (`./gradlew compileKotlin`) and launches Minecraft (`./launch_test.sh --skip-build --bridge`),
      waiting until all 456 Meteor and Wurst sandbox adapters are registered.
   3. Steps through the poster's virtual GUI height in exact `guiScaledHeight` increments,
      capturing native Retina OpenGL framebuffer slices (`Screenshot.takeScreenshot`).
@@ -702,7 +702,7 @@ def temporary_poster_mod(apply_patch: bool = True) -> Iterator[None]:
 @contextmanager
 def managed_client_session(connect_only: bool = False, startup_timeout: float = 180.0) -> Iterator[MCBridgeClient]:
     """
-    Launches the client via `./launch_test.sh --skip-build` (unless `connect_only=True`),
+    Launches the client via `./launch_test.sh --skip-build --bridge` (unless `connect_only=True`),
     waits for all Meteor & Wurst adapters to finish registering, yields an `MCBridgeClient`,
     and cleanly shuts down the spawned client process on exit.
     """
@@ -717,9 +717,9 @@ def managed_client_session(connect_only: bool = False, startup_timeout: float = 
     if LATEST_LOG_PATH.exists():
         LATEST_LOG_PATH.unlink()
 
-    print("[POSTER] Launching Minecraft client (`./launch_test.sh --skip-build`)...", flush=True)
+    print("[POSTER] Launching Minecraft client (`./launch_test.sh --skip-build --bridge`)...", flush=True)
     proc = subprocess.Popen(
-        ["./launch_test.sh", "--skip-build"],
+        ["./launch_test.sh", "--skip-build", "--bridge"],
         cwd=str(REPO_ROOT),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.STDOUT,

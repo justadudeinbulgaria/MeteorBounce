@@ -100,6 +100,9 @@
         } else if (pureQuery.startsWith("@thunder ") || pureQuery === "@thunder" || pureQuery.startsWith("@th ") || pureQuery === "@th") {
             engineFilter = "thunder";
             pureQuery = pureQuery.replace(/^@thunder\s*|^@th\s*/, "").trim();
+        } else if (pureQuery.startsWith("@anubis ") || pureQuery === "@anubis" || pureQuery.startsWith("@an ") || pureQuery === "@an") {
+            engineFilter = "anubis";
+            pureQuery = pureQuery.replace(/^@anubis\s*|^@an\s*/, "").trim();
         }
 
         const matchQuery = pureQuery.replaceAll(" ", "");
@@ -220,7 +223,7 @@
     }
 
     function setFilterPrefix(prefix: string) {
-        if (query?.trim().startsWith(prefix)) {
+        if (query?.trim().toLowerCase().startsWith(prefix.toLowerCase())) {
             query = "";
         } else {
             query = `${prefix} `;
@@ -340,6 +343,7 @@
             <button type="button" class="filter-tag wurst" class:active={query?.startsWith("@wurst")} on:click={() => setFilterPrefix("@wurst")}>@Wurst</button>
             <button type="button" class="filter-tag cev" class:active={query?.startsWith("@cev")} on:click={() => setFilterPrefix("@cev")}>@CEV</button>
             <button type="button" class="filter-tag thunder" class:active={query?.startsWith("@th")} on:click={() => setFilterPrefix("@th")}>@Thunder</button>
+            <button type="button" class="filter-tag anubis" class:active={query?.toLowerCase().startsWith("@an")} on:click={() => setFilterPrefix("@an")}>@Anubis</button>
         </div>
     </div>
 
@@ -651,6 +655,12 @@
       background: rgba(234, 179, 8, 0.3);
       border-color: #eab308;
       color: #fde047;
+    }
+
+    &.anubis.active {
+      background: color-mix(in srgb, var(--engine-anubis-color) 30%, transparent);
+      border-color: var(--engine-anubis-color);
+      color: color-mix(in srgb, var(--engine-anubis-color) 60%, white);
     }
   }
 </style>

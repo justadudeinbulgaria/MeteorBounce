@@ -64,6 +64,8 @@ data class BaritoneStatus(
     val reachedGoal: Boolean = false,
     /** The elytra pilot's phase while it flies ("taking off", "cruising", …) */
     val phase: String? = null,
+    /** Stopped explicitly via [BaritoneService.stop] rather than arriving or failing */
+    val explicitlyStopped: Boolean = false,
 ) {
 
     /** BUNDLED: our nested baritone-meteor. STANDALONE: the user's own Baritone mod. */

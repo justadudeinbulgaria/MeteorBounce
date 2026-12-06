@@ -24,6 +24,7 @@ import net.ccbluex.liquidbounce.integration.backend.browser.Browser
 import net.ccbluex.liquidbounce.integration.backend.browser.BrowserSettings
 import net.ccbluex.liquidbounce.integration.backend.browser.BrowserState
 import net.ccbluex.liquidbounce.integration.backend.browser.BrowserViewport
+import net.ccbluex.liquidbounce.integration.interop.mcp.redactAuthCodeInUrl
 import net.ccbluex.liquidbounce.utils.client.browseUrl
 
 @Suppress("TooManyFunctions")
@@ -89,6 +90,7 @@ class ExternalSystemBrowser(
     override fun invalidate() {
     }
 
-    override fun toString() = "ExternalBrowser(url='$url', viewport=$viewport, visible=$visible, priority=$priority)"
+    override fun toString() =
+        "ExternalBrowser(url='${redactAuthCodeInUrl(url)}', viewport=$viewport, visible=$visible, priority=$priority)"
 
 }

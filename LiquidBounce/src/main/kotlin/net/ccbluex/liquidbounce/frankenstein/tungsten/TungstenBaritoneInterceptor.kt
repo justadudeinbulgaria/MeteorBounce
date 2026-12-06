@@ -19,10 +19,14 @@
 package net.ccbluex.liquidbounce.frankenstein.tungsten
 
 import baritone.api.BaritoneAPI
+import baritone.api.pathing.goals.Goal
 import baritone.api.pathing.goals.GoalBlock
+import baritone.api.pathing.goals.GoalComposite
 import baritone.api.pathing.goals.GoalNear
 import baritone.api.pathing.goals.GoalXZ
 import baritone.api.pathing.goals.GoalYLevel
+import baritone.api.process.PathingCommandType
+import baritone.api.utils.input.Input
 import baritone.api.utils.interfaces.IGoalRenderPos
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneProcess
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
@@ -31,7 +35,7 @@ import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.minecraft.core.BlockPos
-import kotlin.math.hypot
+import kotlin.math.abs
 import kotlin.math.min
 
 data class InterceptedBaritoneTarget(
@@ -56,6 +60,8 @@ object TungstenBaritoneInterceptor {
 
     private const val MAX_CURSOR_LOOKAHEAD = 64
     private const val GOAL_HANDOFF_RADIUS = 0.62
+    private const val GOAL_HANDOFF_VERT = 0.75
+    private const val MINING_GOAL_REACH_SQ = 2.2 * 2.2
 
     @Volatile
     private var testStationaryOverride: Boolean? = null
@@ -66,6 +72,7 @@ object TungstenBaritoneInterceptor {
         if (!runCatching { ModuleBaritone.TungstenSettings.enabled }.getOrDefault(false)) return false
         if (ElytraPilot.active || BoatPilot.active) return false
         if (isStationaryInteraction()) return false
+        if (TungstenEngine.isYieldingNoRouteFallback) return false
         return TungstenEngine.ownsGroundMovement
     }
 
@@ -101,13 +108,40 @@ object TungstenBaritoneInterceptor {
         runCatching { Api.completeGotoGoal() }
     }
 
+    /**
+     * Pure stationary-interaction handoff classifier: yields movement, rotation, and left-click
+     * back to Baritone when `builder`/`farm` pauses to interact, or when `mine` pauses / clicks /
+     * stands within direct mining reach of its ore goal. Keeps Tungsten driving ground movement
+     * while `mine` is actively pathing toward a distant ore.
+     */
+    internal fun isStationaryInteractionState(
+        builderActive: Boolean,
+        farmActive: Boolean,
+        mineActive: Boolean,
+        isPathing: Boolean,
+        clickLeftForced: Boolean,
+        requestPauseActive: Boolean,
+        withinMiningGoalReach: Boolean,
+    ): Boolean {
+        if ((builderActive || farmActive) && !isPathing) return true
+        return mineActive && (!isPathing || clickLeftForced || requestPauseActive || withinMiningGoalReach)
+    }
+
+    /**
+     * True when player feet are within the goal handoff envelope around [lastPos], tolerant of
+     * soul sand / mud / slabs where `player.y` sits up to `0.5` below `lastPos.y`.
+     */
+    internal fun isAtGoalHandoff(px: Double, py: Double, pz: Double, lastPos: BlockPos): Boolean =
+        abs(px - (lastPos.x + 0.5)) <= GOAL_HANDOFF_RADIUS &&
+            abs(pz - (lastPos.z + 0.5)) <= GOAL_HANDOFF_RADIUS &&
+            abs(py - lastPos.y) <= GOAL_HANDOFF_VERT
+
     @JvmStatic
     fun overridePathExecutorTick(positions: List<BlockPos>, currentPathPosition: Int): Int {
         if (!isInterceptingInput() || positions.size < 2) return -1
         val player = mc.player ?: return -1
         val lastPos = positions.last()
-        val distEndHoriz = hypot((lastPos.x + 0.5) - player.x, (lastPos.z + 0.5) - player.z)
-        if (player.blockPosition() == lastPos && distEndHoriz <= GOAL_HANDOFF_RADIUS) {
+        if (isAtGoalHandoff(player.x, player.y, player.z, lastPos)) {
             // Let Baritone's PathExecutor run 1 tick at the goal block so it emits PathEvent.AT_GOAL!
             return -1
         }
@@ -133,8 +167,45 @@ object TungstenBaritoneInterceptor {
     private object Api {
         fun isStationaryInteraction(): Boolean {
             val baritone = BaritoneAPI.getProvider().primaryBaritone
-            val buildingOrFarming = baritone.builderProcess.isActive || baritone.farmProcess.isActive
-            return buildingOrFarming && !baritone.pathingBehavior.isPathing
+            val behavior = baritone.pathingBehavior
+            val isPathing = behavior.isPathing
+            val mineActive = baritone.mineProcess.isActive
+            val clickLeftForced = mineActive &&
+                runCatching { baritone.inputOverrideHandler.isInputForcedDown(Input.CLICK_LEFT) }.getOrDefault(false)
+            val requestPause = mineActive &&
+                runCatching {
+                    baritone.pathingControlManager.mostRecentCommand()
+                        .map { it.commandType == PathingCommandType.REQUEST_PAUSE }
+                        .orElse(false)
+                }.getOrDefault(false)
+            val withinMineReach = mineActive && isPlayerWithinMiningGoalReach(behavior.goal)
+            return isStationaryInteractionState(
+                builderActive = baritone.builderProcess.isActive,
+                farmActive = baritone.farmProcess.isActive,
+                mineActive = mineActive,
+                isPathing = isPathing,
+                clickLeftForced = clickLeftForced,
+                requestPauseActive = requestPause,
+                withinMiningGoalReach = withinMineReach,
+            )
+        }
+
+        private fun isPlayerWithinMiningGoalReach(goal: Goal?): Boolean {
+            val player = mc.player ?: return false
+            val level = mc.level ?: return false
+            if (goal == null) return false
+            if (goal.isInGoal(player.blockX, GroundPlanPolicy.plannerFeetY(player.y), player.blockZ)) return true
+            val eye = player.eyePosition
+            val subGoals = if (goal is GoalComposite) goal.goals() else arrayOf(goal)
+            for (g in subGoals) {
+                val pos = (g as? IGoalRenderPos)?.goalPos
+                if (pos == null || level.getBlockState(pos).isAir) continue
+                val dx = (pos.x + 0.5) - eye.x
+                val dy = (pos.y + 0.5) - eye.y
+                val dz = (pos.z + 0.5) - eye.z
+                if (dx * dx + dy * dy + dz * dz <= MINING_GOAL_REACH_SQ) return true
+            }
+            return false
         }
 
         fun pollTarget(): InterceptedBaritoneTarget? {

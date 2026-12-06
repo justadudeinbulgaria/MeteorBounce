@@ -45,6 +45,9 @@ internal object PilotWorld {
             }
 
             override fun landable(x: Int, y: Int, z: Int) = ground.at(x, y, z) == Ground.SAFE
+
+            override fun isWater(x: Int, y: Int, z: Int): Boolean =
+                !level.getBlockState(pos.set(x, y, z)).fluidState.isEmpty
         }
     }
 
@@ -96,7 +99,7 @@ object TakeoffSpot {
                     val x = feet.x + dx
                     val y = feet.y + dy
                     val z = feet.z + dz
-                    if (!world.passable(x, y - 1, z) && (0 until 2 + AIR_ABOVE).all { world.passable(x, y + it, z) }) {
+                    if (isSafeTakeoffBase(world, x, y, z)) {
                         found = BlockPos(x, y, z)
                         return@ring
                     }
@@ -106,4 +109,8 @@ object TakeoffSpot {
         }
         return null
     }
+
+    private fun isSafeTakeoffBase(world: FlightWorld, x: Int, y: Int, z: Int): Boolean =
+        world.landable(x, y - 1, z) && !world.isWater(x, y - 1, z) &&
+            (0 until 2 + AIR_ABOVE).all { world.passable(x, y + it, z) }
 }

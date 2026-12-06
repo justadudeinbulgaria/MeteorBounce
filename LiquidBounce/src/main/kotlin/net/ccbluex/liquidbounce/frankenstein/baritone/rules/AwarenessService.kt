@@ -30,6 +30,7 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneProcess
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.shouldAwarenessHandleEating
 import net.ccbluex.liquidbounce.frankenstein.cruise.CruiseController
+import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
 import net.ccbluex.liquidbounce.frankenstein.interconnect.InterconnectManager
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleSmartUtility
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartContext
@@ -37,11 +38,13 @@ import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartActions
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartAutomation
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartFeature
 import net.ccbluex.liquidbounce.frankenstein.smart.moduleBaseName
+import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.integration.theme.component.hud.HudTelemetry
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.client.notification
 import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention
 import net.ccbluex.liquidbounce.config.types.group.ValueGroup
+import net.minecraft.client.Minecraft
 import net.minecraft.client.player.LocalPlayer
 import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
@@ -113,7 +116,9 @@ internal object AwarenessService : EventListener {
         get() = layerState.suppressedLinks
         set(value) {
             if (layerState.suppressedLinks == value) return
-            if (mc.player != null && mc.level != null && BaritoneService.available) {
+            val inWorld = BaritoneService.available &&
+                (Minecraft.getInstance() as Minecraft?)?.let { it.player != null && it.level != null } == true
+            if (inWorld) {
                 layerState.setSuppressedLinksSilently(value)
                 updateLayer()
             } else {
@@ -156,15 +161,21 @@ internal object AwarenessService : EventListener {
         situation = Situation(RulesService.dimension, SmartContext.danger == SmartContext.Danger.CRITICAL,
             HudTelemetry.tps?.let { it < LOW_TPS } ?: false)
         updateAutoLoad()
-        if (!BaritoneService.available) return@handler
-        // A change of the master, the pause or AllowUnsafe reaches Baritone on this tick, not up to
-        // UPDATE_TICKS later: its assumptions (safe walk, auto tool, drops, lava) follow the gate
-        val gate = SmartAutomation.snapshot().let { LinkGate(it.master, it.paused, it.allowUnsafe) }
-        val gateChanged = linkGateChanged(lastGate, gate)
-        lastGate = gate
-        if (ticks++ % UPDATE_TICKS == 0 || gateChanged) updateLayer()
-        suspendModules(player.onGround())
-        updateEating(player.isUsingItem && player.useItem.has(DataComponents.FOOD))
+        val baritoneAvailable = BaritoneService.available
+        if (baritoneAvailable) {
+            // A change of the master, the pause or AllowUnsafe reaches Baritone on this tick, not up to
+            // UPDATE_TICKS later: its assumptions (safe walk, auto tool, drops, lava) follow the gate
+            val gate = SmartAutomation.snapshot().let { LinkGate(it.master, it.paused, it.allowUnsafe) }
+            val gateChanged = linkGateChanged(lastGate, gate)
+            lastGate = gate
+            if (ticks++ % UPDATE_TICKS == 0 || gateChanged) updateLayer()
+        }
+        if (baritoneAvailable || ElytraPilot.active || TungstenEngine.isActive || suspendedModules.isNotEmpty()) {
+            suspendModules(onGround = player.onGround(), isDeadOrDying = player.isDeadOrDying)
+        }
+        if (baritoneAvailable) {
+            updateEating(player.isUsingItem && player.useItem.has(DataComponents.FOOD))
+        }
     }
 
     /**
@@ -237,17 +248,44 @@ internal object AwarenessService : EventListener {
         }
     }
 
+    internal fun shouldSuspendModules(
+        pauseModulesLinkOn: Boolean,
+        baritoneActive: Boolean,
+        rawProcess: BaritoneProcess,
+        elytraPilotActive: Boolean,
+        tungstenActive: Boolean,
+    ): Boolean {
+        if (!pauseModulesLinkOn) return false
+        val baritoneGround = baritoneActive && rawProcess != BaritoneProcess.ELYTRA
+        return baritoneGround || elytraPilotActive || tungstenActive
+    }
+
+    internal fun canSuspendModuleNow(
+        moduleName: String,
+        onGround: Boolean,
+        elytraPilotActive: Boolean,
+    ): Boolean = moduleBaseName(moduleName) !in AIRBORNE_MODULES || onGround || elytraPilotActive
+
     /**
-     * While Baritone works on the ground, modules that fight its movement are off. Flight-like modules
-     * wait until the player stands (switching them off mid-air would drop them). A module the user
-     * turns back on stays on for the rest of the task.
+     * While Baritone, ElytraPilot, or Tungsten works, modules that fight its movement are off.
+     * Flight-like modules wait until the player stands on the ground unless [ElytraPilot] owns flight
+     * (in which case ElytraFly/Fly must be suspended immediately even mid-air). A module the user
+     * turns back on stays on for the rest of the task. Never releases modules on the death screen.
      */
-    private fun suspendModules(onGround: Boolean) {
+    private fun suspendModules(onGround: Boolean, isDeadOrDying: Boolean) {
         val status = BaritoneService.status
-        // The elytra pilot's flight counts as working (its status reads ELYTRA too); Baritone's own #elytra does not
-        val working = "pauseModules" in links && status.isActive && BaritoneService.rawProcess != BaritoneProcess.ELYTRA
+        val elytraActive = ElytraPilot.active
+        val working = shouldSuspendModules(
+            pauseModulesLinkOn = "pauseModules" in links,
+            baritoneActive = status.isActive,
+            rawProcess = BaritoneService.rawProcess,
+            elytraPilotActive = elytraActive,
+            tungstenActive = TungstenEngine.isActive,
+        )
         if (!working) {
-            releaseModules()
+            if (!isDeadOrDying) {
+                releaseModules()
+            }
             return
         }
         for (name in suspendedModules.toList()) {
@@ -259,7 +297,7 @@ internal object AwarenessService : EventListener {
         val switched = ArrayList<String>()
         for (module in ClientModules.enabled(*PAUSED_MODULES)) {
             if (module.name in keptByUser) continue
-            if (moduleBaseName(module.name) in AIRBORNE_MODULES && !onGround) continue
+            if (!canSuspendModuleNow(module.name, onGround, elytraActive)) continue
             module.enabled = false
             suspendedModules += module.name
             switched += module.name
@@ -287,10 +325,19 @@ internal object AwarenessService : EventListener {
     }
 
     @Suppress("unused")
-    private val worldHandler = handler<WorldChangeEvent> {
-        // FreeCam and others turn themselves off on quit; nothing is turned back on in another world
-        suspendedModules.clear()
-        keptByUser.clear()
+    private val worldHandler = handler<WorldChangeEvent> { event ->
+        if (event.world != null) {
+            // Switching dimensions while alive: restore suspended modules cleanly instead of dropping them.
+            // If dead/respawning across dimensions, keep suspendedModules so the first alive tick restores them.
+            val dead = (Minecraft.getInstance() as Minecraft?)?.player?.isDeadOrDying == true
+            if (!dead) {
+                releaseModules()
+            }
+        } else {
+            // Leaving to title screen: modules like FreeCam disable on disconnect; drop tracking cleanly.
+            suspendedModules.clear()
+            keptByUser.clear()
+        }
         suppressedLinks = emptySet()
         if (eating) BaritonePauseArbiter.resume(EAT_OWNER)
         eating = false

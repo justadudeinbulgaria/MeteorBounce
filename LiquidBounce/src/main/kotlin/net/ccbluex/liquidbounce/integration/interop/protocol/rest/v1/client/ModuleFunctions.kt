@@ -68,12 +68,24 @@ private fun ClientModule.toJsonObject() = JsonObject().apply {
     add("aliases", interopGson.toJsonTree(aliases))
     val module = this@toJsonObject
     val isCev = module is WurstHackAdapter && module.isCev
-    addProperty("engine", ModuleEngine.of(module is MeteorModuleAdapter, module is WurstHackAdapter, isCev, module.isThunder).id)
+    addProperty(
+        "engine",
+        ModuleEngine.of(
+            isMeteor = module is MeteorModuleAdapter,
+            isWurst = module is WurstHackAdapter,
+            isCev = isCev,
+            isThunder = module.isThunder,
+            isAnubis = module.isAnubis,
+        ).id,
+    )
     if (isCev) {
         addProperty("isCev", true)
     }
     if (this@toJsonObject.isThunder) {
         addProperty("isThunder", true)
+    }
+    if (this@toJsonObject.isAnubis) {
+        addProperty("isAnubis", true)
     }
     if (SmartModulesManager.isSmartActive(this@toJsonObject)) {
         addProperty("isSmart", true)

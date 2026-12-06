@@ -28,6 +28,7 @@ import net.ccbluex.liquidbounce.additions.MouseHandlerAddition;
 import net.ccbluex.liquidbounce.event.EventManager;
 import net.ccbluex.liquidbounce.event.events.*;
 import net.ccbluex.liquidbounce.features.module.modules.render.ModuleZoom;
+import net.ccbluex.liquidbounce.frankenstein.anubis.modules.ModuleWeaponInspect;
 import net.ccbluex.liquidbounce.integration.loading.LoadingScreenBridge;
 import net.ccbluex.liquidbounce.integration.loading.LoadingScreenTracker;
 import net.minecraft.client.Minecraft;
@@ -35,6 +36,7 @@ import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.player.LocalPlayer;
+import org.lwjgl.glfw.GLFW;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -67,16 +69,24 @@ public abstract class MixinMouseHandler implements MouseHandlerAddition {
     /**
      * Hook mouse button event
      */
-    @Inject(method = "onButton", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/Gui;overlay()Lnet/minecraft/client/gui/screens/Overlay;", shift = At.Shift.BEFORE, ordinal = 0))
+    @Inject(method = "onButton", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/Gui;overlay()Lnet/minecraft/client/gui/screens/Overlay;", shift = At.Shift.BEFORE, ordinal = 0), cancellable = true)
     private void hookMouseButton(long window, MouseButtonInfo input, int action, CallbackInfo ci) {
         final var button = input.button();
+        final var inputKey = InputConstants.Type.MOUSE.getOrCreate(button);
+        final var screen = this.minecraft.gui.screen();
         EventManager.INSTANCE.callEvent(new MouseButtonEvent(
-                InputConstants.Type.MOUSE.getOrCreate(button),
+                inputKey,
                 button,
                 action,
                 input.modifiers(),
-                this.minecraft.gui.screen()
+                screen
         ));
+        if (screen == null && this.minecraft.gui.overlay() == null && action == GLFW.GLFW_PRESS) {
+            final var player = this.minecraft.player;
+            if (ModuleWeaponInspect.shouldConsumeInput(inputKey, action, false, player != null && player.isShiftKeyDown())) {
+                ci.cancel();
+            }
+        }
     }
 
     @WrapOperation(

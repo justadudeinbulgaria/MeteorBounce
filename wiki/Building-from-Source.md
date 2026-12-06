@@ -22,7 +22,7 @@ ls -lh build/libs/meteorbounce-*.jar
 
 ## Full Release Pipeline (`build_release.sh`)
 
-To compile and test the native C++20 library (248 unit tests + optional Zig cross-compile), run all Svelte theme tests and `svelte-check --fail-on-warnings`, run a clean Gradle build, and generate the complete GPL-3.0 source archive and checksums:
+To compile and test the native C++20 library (267 unit tests + optional Zig cross-compile), run all Svelte theme tests and `svelte-check --fail-on-warnings`, run a clean Gradle build, and generate the complete GPL-3.0 source archive and checksums:
 
 ```bash
 ./build_release.sh --online --unsigned
@@ -46,7 +46,7 @@ cd LiquidBounce/src-theme
 node --test tests/*.test.mjs
 npx svelte-check --tsconfig ./tsconfig.json --fail-on-warnings
 
-# Native C++20 test suite (248 tests)
+# Native C++20 test suite (267 tests)
 cd ../../native
 make clean && make all && ./full_test_suite
 

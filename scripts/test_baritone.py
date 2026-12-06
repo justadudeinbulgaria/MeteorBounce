@@ -510,6 +510,10 @@ def main() -> int:
         print(f"[*] Disabled for the test: {', '.join(restore)}")
     if c.get_screen().get("open"):
         c.close_screen()
+    c.enable_module("Baritone")
+    if c.get_game_state().get("dimension") != "minecraft:overworld":
+        c.execute_command("/execute in minecraft:overworld run tp @s 0 200 0")
+        time.sleep(4)
     # A Zones=off leaked by another script hides a stall before an avoid zone: every test here runs with it on
     zones_were = setting_value(c, "Baritone", "Zones")
     if zones_were is not True:

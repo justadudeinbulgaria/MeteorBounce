@@ -17,7 +17,7 @@ namespace frankenstein::tungsten {
 constexpr float LETHAL_ROLLOUT_COST = 1.0e9f;
 constexpr uint32_t GPU_DISPATCH_MIN_TICKS = 2048u;
 constexpr uint32_t MAX_REF_POLYLINE_POINTS = 64u;
-constexpr uint32_t MAX_GPU_SLABS = 256u;
+constexpr uint32_t MAX_GPU_SLABS = 2048u;
 
 struct TrajectoryRef {
     int32_t originX{0};
@@ -35,6 +35,7 @@ struct TrajectoryRef {
     float wArrow{1.0f};
     float wControl{0.005f};
     float wTerminal{8.0f};
+    float wBackward{0.0f};
     uint32_t settleTicks{0}; // coasting ticks appended to verify safe landing support (ProjectileDodge.java:78)
 
     uint32_t refCount{0};

@@ -30,10 +30,8 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneProcess
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
 import net.ccbluex.liquidbounce.frankenstein.cruise.CruiseCounters
-import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RuleHold
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RulesService
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
-import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenNative
 import net.ccbluex.liquidbounce.utils.aiming.RotationManager
 import net.ccbluex.liquidbounce.utils.aiming.RotationTarget
 import net.ccbluex.liquidbounce.utils.aiming.data.Rotation
@@ -46,6 +44,7 @@ import net.minecraft.client.player.LocalPlayer
 import net.minecraft.core.BlockPos
 import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket
 import net.minecraft.world.level.levelgen.Heightmap
+import java.util.concurrent.Executors
 
 /** What the status, the HUD and the debug route show about a flight */
 data class PilotStatus(
@@ -96,8 +95,12 @@ internal object ElytraPilot : EventListener {
     private val climbOut = ClimbOut()
     private var lastJump = -JUMP_INTERVAL
     private var bumpedUntil = 0
+    private var bumpReplanPending = false
     private var ticks = 0
     private var lastReplan = 0
+    private val cleanupExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "MeteorBounce elytra cleanup").apply { isDaemon = true }
+    }
     private var lastFirework = -100
     private var lastSpeed = 0.0
     private var airborneSince = 0
@@ -128,21 +131,20 @@ internal object ElytraPilot : EventListener {
     fun start(x: Int, z: Int, owner: String, targetY: Int? = null): String? {
         val player = mc.player ?: return "not in a world"
         val level = mc.level ?: return "not in a world"
-        if (!ElytraNative.available && !TungstenNative.isAvailable) return "elytra flight is not supported on this system"
+        if (!ElytraNative.available) return "elytra flight is not supported on this system"
         // The pilot steers through rotations the Baritone module provides
         if (!ModuleBaritone.enabled) return "the Baritone module is off"
         if (PilotItems.fireworks(player) == 0 && PilotItems.allFireworks(player) > 0) return "fireworks must be in the hotbar or off hand"
-        // A flight still going is superseded: cancelled (not reached), so it neither counts as arrived nor chains a walk
-        if (active) end("stopped", failed = false)
         val dimKey = level.dimension().identifier().toString()
         val maxY = level.minY + level.height
         val dimProfile = DimensionProfiles.forDimension(dimKey, level.minY, maxY, player.blockY)
+        val (newFeed, feedError) = createFeed(level, dimProfile, player)
+        if (newFeed == null) return feedError ?: "elytra pathfinder failed to initialize"
+        // A flight still going is superseded only after the new feed initializes: a refused start keeps the active flight
+        if (active) end("stopped", failed = false)
         profile = dimProfile
         explicitTargetY = targetY
         controller = FlightController(FlightParams(minSafeY = dimProfile.minSafeY.toDouble()))
-        val newFeed = ElytraChunkFeed(level, dimProfile.nativeDimension).also {
-            it.start(mc.options.renderDistance().get() + 1, player.blockX shr 4, player.blockZ shr 4)
-        }
         feed = newFeed
         route = ElytraRoute(newFeed, level.minY, dimProfile)
         machine = PilotMachine()
@@ -154,7 +156,8 @@ internal object ElytraPilot : EventListener {
         goal = BlockPos(x, DimensionProfiles.resolveGoalY(dimProfile, targetY, surfaceY, player.blockY, maxY), z)
         this.owner = owner
         stopRequested = false
-        pauseRequested = BaritonePauseArbiter.holds.any { it.owner.startsWith(RuleHold.OWNER_PREFIX) }
+        pauseRequested = BaritonePauseArbiter.isPaused
+        bumpReplanPending = false
         attempts.settled()
         groundContacts = 0
         bumps = 0
@@ -266,11 +269,14 @@ internal object ElytraPilot : EventListener {
 
     private fun inputs(player: LocalPlayer): PilotInputs {
         val speed = player.deltaMovement.length()
-        if (player.isFallFlying && (player.horizontalCollision || lastSpeed - speed > BUMP_SPEED_LOSS)) bumpedUntil = ticks + BUMP_TICKS
+        if (player.isFallFlying && (player.horizontalCollision || lastSpeed - speed > BUMP_SPEED_LOSS)) {
+            bumpedUntil = ticks + BUMP_TICKS
+            bumpReplanPending = true
+        }
         lastSpeed = speed
         val g = goal ?: BlockPos.ZERO
-        // A rule's pause ends when no rule holds Baritone any more
-        if (pauseRequested && BaritonePauseArbiter.holds.none { it.owner.startsWith(RuleHold.OWNER_PREFIX) }) pauseRequested = false
+        // Honor all BaritonePauseArbiter holds (both rule pauses and user `.b pause`) and resume when all clear
+        pauseRequested = BaritonePauseArbiter.isPaused
         return PilotInputs(
             onGround = player.onGround(),
             flying = player.isFallFlying,
@@ -343,8 +349,7 @@ internal object ElytraPilot : EventListener {
         val nearEnd = points.isNotEmpty() && (points.last() - pos).length() < ROUTE_END_REPLAN &&
             horizontalDistance(player, g) > ROUTE_END_REPLAN
         // One search at a time; near the end of a partial route at most once a second
-        val due = ticks - lastReplan >= REPLAN_TICKS || nearEnd && ticks - lastReplan >= NEAR_END_REPLAN_TICKS ||
-            ticks == bumpedUntil - BUMP_TICKS
+        val due = isCruiseReplanDue(ticks - lastReplan, nearEnd, bumpReplanPending)
         if (due && route?.searching != true) {
             CruiseCounters.replans.incrementAndGet()
             replan(player)
@@ -369,7 +374,7 @@ internal object ElytraPilot : EventListener {
                 ?.let { dec ->
                     val yNext = st.yaw + dec.action.yawDelta
                     val pNext = (st.pitch + dec.action.pitchDelta).coerceIn(-89f, 89f)
-                    val boostOk = dec.action.boost && st.boostTicks <= 0 &&
+                    val boostOk = shouldAllowMppiBoost(dec.action.boost, st, controller.params) &&
                         controller.boostClear(st, yNext, pNext, flightWorld)
                     FlightCommand(yNext, pNext, boostOk)
                 }
@@ -395,6 +400,7 @@ internal object ElytraPilot : EventListener {
             }
         }
         lastReplan = ticks
+        bumpReplanPending = false
         val zones = if (RulesService.groups.zones) RulesService.activeProfile.rules.zones else emptyList()
         // From the ground the route starts where the climb-out takes the flight, not a block over the floor
         val feet = player.blockPosition()
@@ -410,8 +416,15 @@ internal object ElytraPilot : EventListener {
 
     private fun state(player: LocalPlayer): FlightState {
         val boost = FlightController.boostLeft(ticks - lastFirework, PilotItems.rocketAttached(player))
-        return FlightState(position(player), player.deltaMovement.let { V3(it.x, it.y, it.z) }, player.yRot, player.xRot, boost,
-            PilotItems.fireworks(player))
+        val (yaw, pitch) = effectiveFlightRotation(RotationManager.currentRotation, player.yRot, player.xRot)
+        return FlightState(
+            pos = position(player),
+            motion = player.deltaMovement.let { V3(it.x, it.y, it.z) },
+            yaw = yaw,
+            pitch = pitch,
+            boostTicks = boost,
+            fireworks = PilotItems.fireworks(player),
+        )
     }
 
     private fun end(reason: String?, failed: Boolean) {
@@ -423,16 +436,26 @@ internal object ElytraPilot : EventListener {
         }
         BaritoneService.pilotFinished(reached = !failed && reason == null, failure = failure)
         val wasWalking = walking
+        val oldRoute = route
+        val oldFeed = feed
         command = null
         machine = null
-        // A route search that did not stop may still read the context: then it is left allocated
-        val stopped = route?.close() ?: true
         route = null
-        feed?.close(free = stopped)
         feed = null
         goal = null
         explicitTargetY = null
+        bumpReplanPending = false
         walking = false
+        // Mark cancelled and unregister chunk listeners immediately on the game thread so contextOpen is
+        // false synchronously, then drain worker threads off-thread without stalling rendering.
+        if (oldRoute != null || oldFeed != null) {
+            oldRoute?.beginClose()
+            oldFeed?.beginClose()
+            cleanupExecutor.execute {
+                val stopped = runCatching { oldRoute?.awaitClose() ?: true }.getOrDefault(false)
+                runCatching { oldFeed?.finishClose(free = stopped) }
+            }
+        }
         if (wasWalking) BaritoneService.stop(OWNER)
         if (failed && reason != null) {
             logger.info("[Elytra] flight failed: {}", reason)
@@ -442,6 +465,38 @@ internal object ElytraPilot : EventListener {
 
     private const val BUMP_SPEED_LOSS = 0.5
 }
+
+private fun createFeed(
+    level: ClientLevel,
+    dimProfile: DimensionFlightProfile,
+    player: LocalPlayer,
+): Pair<ElytraChunkFeed?, String?> = try {
+    val created = ElytraChunkFeed(level, dimProfile.nativeDimension).also {
+        it.start(mc.options.renderDistance().get() + 1, player.blockX shr 4, player.blockZ shr 4)
+    }
+    created to null
+} catch (e: LinkageError) {
+    logger.warn("[Elytra] failed to load native chunk feed", e)
+    null to "elytra pathfinder native library failed to load (${e.javaClass.simpleName})"
+} catch (e: Exception) {
+    logger.warn("[Elytra] failed to initialize native chunk feed", e)
+    null to "elytra pathfinder failed to initialize: ${e.message ?: e.javaClass.simpleName}"
+}
+
+internal fun isCruiseReplanDue(ticksSinceReplan: Int, nearEnd: Boolean, bumpPending: Boolean): Boolean =
+    ticksSinceReplan >= 100 || nearEnd && ticksSinceReplan >= 20 || bumpPending
+
+internal fun shouldAllowMppiBoost(wantBoost: Boolean, state: FlightState, params: FlightParams): Boolean =
+    wantBoost &&
+        state.boostTicks <= 0 &&
+        state.motion.length() < params.cruiseSpeed &&
+        state.fireworks > params.reserve
+
+internal fun effectiveFlightRotation(
+    currentRotation: Rotation?,
+    playerYaw: Float,
+    playerPitch: Float,
+): Pair<Float, Float> = (currentRotation?.yaw ?: playerYaw) to (currentRotation?.pitch ?: playerPitch)
 
 /**
  * The look as the pilot's Rotations settings ask, except what would take the glide from it: MovementCorrection Off

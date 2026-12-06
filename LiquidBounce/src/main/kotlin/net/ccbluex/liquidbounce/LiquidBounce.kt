@@ -64,6 +64,10 @@ import net.ccbluex.liquidbounce.features.spoofer.SpooferManager
 import net.ccbluex.liquidbounce.integration.audio.MenuMusicManager
 import net.ccbluex.liquidbounce.integration.backend.BrowserBackendManager
 import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpBlueprintBuilder
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpChatHistory
+import net.ccbluex.liquidbounce.integration.interop.mcp.McpNativeIndicator
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.installMcpPolicyChangeListener
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.ActiveServerList
 import net.ccbluex.liquidbounce.integration.loading.LoadingScreenTracker
 import net.ccbluex.liquidbounce.integration.screen.ScreenManager
@@ -285,6 +289,10 @@ object LiquidBounce : EventListener {
         ConfigSystem.root(ConfigTracker)
         PostRotationExecutor
         ServerObserver
+        McpChatHistory
+        McpBlueprintBuilder
+        McpNativeIndicator
+        installMcpPolicyChangeListener()
         HudTelemetry
         HudPlacement
         ModulesConfigSaver

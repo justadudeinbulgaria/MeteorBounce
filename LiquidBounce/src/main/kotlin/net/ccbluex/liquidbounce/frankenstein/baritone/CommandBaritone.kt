@@ -173,30 +173,7 @@ object CommandBaritone : CommandRegistrar {
                     1
                 }
             }
-            literal("racecar") {
-                exec {
-                    val next = !ModuleBaritone.BoatPilotSettings.racecarMode
-                    ModuleBaritone.BoatPilotSettings.racecarMode = next
-                    if (next) ModuleBaritone.BoatPilotSettings.enabled = true
-                    chat(regular("BoatPilot racecar mode: "), variable(if (next) "on" else "off"))
-                    1
-                }
-                literal("on") {
-                    exec {
-                        ModuleBaritone.BoatPilotSettings.enabled = true
-                        ModuleBaritone.BoatPilotSettings.racecarMode = true
-                        chat(regular("BoatPilot racecar mode: "), variable("on"))
-                        1
-                    }
-                }
-                literal("off") {
-                    exec {
-                        ModuleBaritone.BoatPilotSettings.racecarMode = false
-                        chat(regular("BoatPilot racecar mode: "), variable("off"))
-                        1
-                    }
-                }
-            }
+            boatRacecarCommand()
             literal("status") {
                 exec { printBoatStatus(); 1 }
             }
@@ -212,6 +189,37 @@ object CommandBaritone : CommandRegistrar {
                     suggestions { listOf("default", "safe", "tokyo", "racecar") }
                 ) { modeArg ->
                     exec { ctx -> applyBoatPreset(ctx.get(modeArg)); 1 }
+                }
+            }
+        }
+    }
+
+    private fun CmdLiteralScope.boatRacecarCommand() {
+        literal("racecar") {
+            exec {
+                val next = !ModuleBaritone.BoatPilotSettings.racecarMode
+                ModuleBaritone.BoatPilotSettings.racecarMode = next
+                if (next) {
+                    ModuleBaritone.BoatPilotSettings.enabled = true
+                    BoatPilot.clearRacecarDisengage()
+                }
+                chat(regular("BoatPilot racecar mode: "), variable(if (next) "on" else "off"))
+                1
+            }
+            literal("on") {
+                exec {
+                    ModuleBaritone.BoatPilotSettings.enabled = true
+                    ModuleBaritone.BoatPilotSettings.racecarMode = true
+                    BoatPilot.clearRacecarDisengage()
+                    chat(regular("BoatPilot racecar mode: "), variable("on"))
+                    1
+                }
+            }
+            literal("off") {
+                exec {
+                    ModuleBaritone.BoatPilotSettings.racecarMode = false
+                    chat(regular("BoatPilot racecar mode: "), variable("off"))
+                    1
                 }
             }
         }
@@ -247,6 +255,7 @@ object CommandBaritone : CommandRegistrar {
                 cfg.enabled = true
                 cfg.racecarMode = true
                 cfg.driftAggression = 125
+                BoatPilot.clearRacecarDisengage()
             }
             else -> fail("Unknown boat preset '$mode' (expected default, safe, tokyo, or racecar)")
         }
