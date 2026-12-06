@@ -56,10 +56,11 @@ browse and install SHA-512-verified Fabric performance & QoL mods from Modrinth,
 
 - **Right Shift** (or **U**) opens the ClickGUI. Use the filter bar under Search to filter
   **All**, **LiquidBounce**, **Meteor**, **Wurst**, **CEV**, **Thunder**, or **Anubis** modules,
-  and click **Arrange** to tidy panels.
-- Type `.mb` in chat for engine status, `.mb mods` for Companion Mods, `.mb mcp` for opt-in AI
-  Agent MCP controls (default-OFF unless launched with `-Dmeteorbounce.mcp=...`), `.b help` for
-  Baritone, and `.help` for commands.
+  click **Arrange** to tidy panels, or use the **AC** toolbar chip beside **Baritone** to inspect
+  passive anti-cheat detection and opt into reversible Active Adaptation & Packet Hygiene.
+- Type `.mb` in chat for engine status, `.mb ac` for anti-cheat detection/adaptation/hygiene,
+  `.mb mods` for Companion Mods, `.mb mcp` for opt-in AI Agent MCP controls (default-OFF unless
+  launched with `-Dmeteorbounce.mcp=...`), `.b help` for Baritone, and `.help` for commands.
 - Press **G** (or click **Guide & Help** on the title screen) for the built-in guide.
 
 ## Troubleshooting

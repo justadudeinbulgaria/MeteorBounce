@@ -4,6 +4,7 @@
 - **[Installation](Installation)**
 - **[Quick Start & Controls](Quick-Start-and-Controls)**
 - **[ClickGUI, HUD & Audio](ClickGUI-and-HUD)**
+- **[Anti-Cheat Adapter & Hygiene](Anti-Cheat-Adapter)**
 - **[Interconnect & Smart Layer](Interconnect-and-Smart-Layer)**
 - **[Baritone, Tungsten & Autopilot](Baritone-and-Autopilot)**
 - **[AI Agent & MCP Operability](AI-Agent-MCP)**

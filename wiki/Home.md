@@ -14,7 +14,8 @@
 | **Cosmic Console UI** | Obsidian-violet translucent glass HUD cards, live OpenGL HUD blur, full bundled Inter typography (`300–800`), 42 redrawn geometric cosmic SVGs, and non-overlapping default HUD anchors. |
 | **Generative Dark-Cosmic Audio** | Real-time JVM synthesizer (`CosmicAmbientSynth`, ~0.5% CPU) generating dissonance-free cosmic ambient music on menus with smooth `380 Hz` low-pass ducking in submenus. |
 | **Ed25519-Signed Auto-Updater & Companion Mods** | Cryptographically verifies every official GitHub release and curated companion mod catalog against a pinned Ed25519 public key before downloading or installing into `mods/`. |
-| **AI Agent & MCP Operability** | Opt-in, default-OFF local MCP server (`-Dmeteorbounce.mcp=...`) with 4 permission tiers, 38 tools, zero-config stdio bridge, persistent status pills, and Global Settings live controls. |
+| **Anti-Cheat Adapter (Opt-In)** | Passive multi-signal anti-cheat fingerprinting, ClickGUI **AC** toolbar chip beside **Baritone**, reversible Active Adaptation with exact restore, 5 opt-in Approach C packet hygiene guards, and smart per-module `SetbackWatchdog`. |
+| **AI Agent & MCP Operability** | Opt-in, default-OFF local MCP server (`-Dmeteorbounce.mcp=...`) with 4 permission tiers, 39 tools (including `getAntiCheatStatus`), zero-config stdio bridge, persistent status pills, and Global Settings live controls. |
 | **Interconnect & Smart Layer** | **97 interconnect families** (exclusive or multi-deploy with safe option sync), `SmartUtility`, `SmartVisuals`, `SmartProfiles`, and cross-engine conflict detection. |
 | **Tungsten, Baritone & Native SIMD** | **Unified Tungsten Physics Engine** (native C++20 SIMD + Apple Metal `20 Hz` MPPI & macro A* ported from **UnionClef / Tungsten**) driving built-in `.b` / `#` Baritone movement by default, Rules & Safe mode, custom GPL-3.0 Nether Elytra Pilot, Boat Pilot, Cruise Mode, and bundled natives for macOS, Linux, and Windows. |
 
@@ -30,7 +31,7 @@ See **[Signed Auto-Updater & Verification](Signed-Auto-Updater-and-Verification)
 ## Quick Links
 
 - Ready to play? Start with **[Installation](Installation)** and **[Quick Start & Controls](Quick-Start-and-Controls)**.
-- Exploring automation? Read **[Baritone & Autopilot](Baritone-and-Autopilot)**, **[Interconnect & Smart Layer](Interconnect-and-Smart-Layer)**, and **[AI Agent & MCP Operability](AI-Agent-MCP)**.
+- Exploring automation or anarchy servers? Read **[Anti-Cheat Identification & Active Adaptation](Anti-Cheat-Adapter)**, **[Baritone & Autopilot](Baritone-and-Autopilot)**, **[Interconnect & Smart Layer](Interconnect-and-Smart-Layer)**, and **[AI Agent & MCP Operability](AI-Agent-MCP)**.
 - Compiling yourself? Follow **[Building from Source](Building-from-Source)**.
 - Attribution & GPL-3.0 compliance: see **[Credits & Licenses](Credits-and-Licenses)**.
 

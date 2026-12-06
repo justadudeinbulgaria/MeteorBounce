@@ -13,7 +13,7 @@ Connect **Claude Desktop**, **Claude Code**, **Cursor**, **Antigravity**, **Wind
 3. [Zero-Config Client Plug-In Setup](#3-zero-config-client-plug-in-setup)
 4. [Permission Tiers, Scopes & Protected Denylist](#4-permission-tiers-scopes--protected-denylist)
 5. [In-Game Visual Indicators & Live Controls](#5-in-game-visual-indicators--live-controls)
-6. [Complete MCP Tool Reference (38 Tools)](#6-complete-mcp-tool-reference-38-tools)
+6. [Complete MCP Tool Reference (39 Tools)](#6-complete-mcp-tool-reference-39-tools)
 7. [Survival Play & Building Agent Loop Example](#7-survival-play--building-agent-loop-example)
 8. [MeteorBounce 6-Engine & Subsystem Directory for Agents](#8-meteorbounce-6-engine--subsystem-directory-for-agents)
 9. [Diagnostics & Troubleshooting](#9-diagnostics--troubleshooting)
@@ -193,7 +193,7 @@ Beacon schema written atomically (`0600`) to `~/.frankenstein/mcp.json` and `<Co
   "fullAgentic": false,
   "paused": false,
   "pid": 12345,
-  "clientVersion": "0.41.0",
+  "clientVersion": "0.42.0",
   "mcVersion": "26.2",
   "startedAtEpochMs": 1764950000000
 }
@@ -264,11 +264,11 @@ Whenever MeteorBounce starts with MCP enabled, it surfaces persistent visual ind
 
 ---
 
-## 6. Complete MCP Tool Reference (38 Tools)
+## 6. Complete MCP Tool Reference (39 Tools)
 
-Every `tools/list` call returns all 38 tools; any currently disallowed tool has `[LOCKED — requires <SCOPE>]` or `[PAUSED by player]` appended to its description so models adapt without guessing.
+Every `tools/list` call returns all 39 tools; any currently disallowed tool has `[LOCKED — requires <SCOPE>]` or `[PAUSED by player]` appended to its description so models adapt without guessing.
 
-### A. Perception & Inspection (`OBSERVE` — 16 Tools)
+### A. Perception & Inspection (`OBSERVE` — 17 Tools)
 
 | Tool | Arguments | Returns / Notes |
 |---|---|---|
@@ -283,6 +283,7 @@ Every `tools/list` call returns all 38 tools; any currently disallowed tool has 
 | `getChatHistory` | `limit?: integer (25, 1..100)` | Recent chat/system messages from ring buffer with `untrustedGameText: true` and `warning` |
 | `takeScreenshot` | `name?: string ("mcp")`, `includeImage?: boolean (false)`, `maxWidth?: integer (960, 320..1280)` | Writes PNG to `screenshots/<name>.png` (`[A-Za-z0-9_-]{1,64}`); if `includeImage=true`, returns text summary + downscaled MCP `image` block (`image/png` or `image/jpeg`) |
 | `getTungstenStatus` | *(none)* | Tungsten physics + Metal 4 / C++20 SIMD MPPI telemetry, rollouts/s, drift, Compute Boost state, scene mirror |
+| `getAntiCheatStatus` | *(none)* | Passive detected anti-cheat profile & confidence, Active Adapt state, strictness, active module adaptations, exempt list, Approach C packet hygiene counters, and SetbackWatchdog pause/flag telemetry |
 | `listModules` | `query?: string`, `engine?: string`, `category?: string`, `enabledOnly?: boolean (false)`, `limit?: integer (100, 1..500)` | Search across all 6 engines (`lb`, `meteor`, `wurst`, `cev`, `thunder`, `anubis`) |
 | `getModuleSettings` | `module?: string` *(or `name`)* | Full settings tree (credentials & `AutoAccount` redacted) |
 | `listWorlds` | *(none)* | Local singleplayer world saves (`folder`, `name`, `gameMode`, `difficulty`, `hardcore`, `commandsAllowed`, `lastPlayed`, `version`, `locked`, `compatible`) |
@@ -408,6 +409,7 @@ When operating under `ASSISTED` or `FULL` tiers, agents can inspect (`listModule
 
 - **Interconnect Hub (`.mb families` / `.mb multideploy` / `.mb deploy` / `.mb disarm` / `.mb sync`):** Coordinates cross-engine module families (exclusive vs multi-deploy + safe option sync for range/FOV/speed) and live conflict arbitration across aim, movement, hotbar, timer, and keybinds.
 - **Smart Automation (`setSmartAutomation`):** Controls the 12 `SmartFeature` switches (`autoTool`, `safeWalk`, `fastPlace`, `autoFish`, `holeAlert`, `totemOnDanger`, `dangerAlerts`, `activityProfiles`, `smartTravel`, `lavaWalkLink`, `noFallLink`, `smartVisuals`), plus `master`, `allowUnsafe`, `showActions`, and `paused`.
+- **Anti-Cheat Identification & Reversible Active Adaptation (`getAntiCheatStatus`):** Read-only telemetry for passive anti-cheat detection, active module adaptations, Approach C packet hygiene counters, and `SetbackWatchdog` state. (Mutating `/api/v1/client/anticheat/*` routes remain protected by `AuthPlugin` and require `authCode` or explicit `FULL` `runCommand` `.mb ac` access.)
 
 ### Companion Fabric Mods (`.mb mods status`)
 

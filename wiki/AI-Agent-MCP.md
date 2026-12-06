@@ -85,11 +85,11 @@ python3 ~/.frankenstein/meteorbounce_mcp_bridge.py --status
 
 ---
 
-## Complete 38-Tool MCP Catalog
+## Complete 39-Tool MCP Catalog
 
 | Scope | Tools |
 |---|---|
-| **`OBSERVE`** *(16)* | `getMcpPolicy`, `getGameState`, `getInventory`, `getNearbyEntities`, `getBlockAt`, `getSurfaceMap`, `findBlocks`, `scanBlocks`, `getChatHistory`, `takeScreenshot` *(supports `includeImage: true`)*, `getTungstenStatus`, `listModules`, `getModuleSettings`, `listWorlds`, `pathStatus`, `buildStatus` |
+| **`OBSERVE`** *(17)* | `getMcpPolicy`, `getGameState`, `getInventory`, `getNearbyEntities`, `getBlockAt`, `getSurfaceMap`, `findBlocks`, `scanBlocks`, `getChatHistory`, `takeScreenshot` *(supports `includeImage: true`)*, `getTungstenStatus`, `getAntiCheatStatus`, `listModules`, `getModuleSettings`, `listWorlds`, `pathStatus`, `buildStatus` |
 | **`INVENTORY`** *(3)* | `selectHotbarSlot`, `clickContainerSlot`, `craftItem` *(2×2 & 3×3 crafting grids)* |
 | **`WORLD_BUILD`** *(5)* | `mineBlock` *(multi-tick Survival)*, `placeBlock` *(<= 4.5m reach + support face)*, `interactBlock`, `buildBlueprint` *(bottom-up Survival builder up to 512 voxels)*, `cancelBuild` |
 | **`COMBAT_ENTITY`** *(5)* | `lookAt`, `useItem` *(supports `holdTicks` for eating/bow)*, `attackEntity`, `interactEntity`, `sendChat` *(plain chat only; rejects `/` and `.`)* |

@@ -37,14 +37,14 @@ java tools/ReleaseSigner.java verify \
   --pubkey "MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=" \
   --manifest release-manifest.json \
   --sig release-manifest.json.sig \
-  --jar meteorbounce-0.41.0.jar
+  --jar meteorbounce-0.42.0.jar
 ```
 
 Expected output on a genuine release:
 ```text
 VERIFIED_OK=true
 KEY_FINGERPRINT_SHA256=SHA256:3b3e98d900cf134eabc258512d2d8e08ca206c5dda7cee4884dbe8b3887d1dd2
-VERSION=0.41.0
+VERSION=0.42.0
 MINECRAFT_VERSION=26.2
-JAR_NAME=meteorbounce-0.41.0.jar
+JAR_NAME=meteorbounce-0.42.0.jar
 ```

@@ -12,7 +12,8 @@ MeteorBounce ships with a unified obsidian-violet glass theme built on Svelte 5 
 
 Press **Right Shift** (or **U**) to open the ClickGUI:
 
-- **Engine Filter Bar:** Filter instantly between **All**, **LiquidBounce**, **Meteor**, **Wurst**, **CEV**, and **Thunder**, plus **Enabled only** and **Favourites** (star any module to pin it).
+- **Engine Filter Bar:** Filter instantly between **All**, **LiquidBounce**, **Meteor**, **Wurst**, **CEV**, **Thunder**, and **Anubis**, plus **Enabled only** and **Favourites** (star any module to pin it).
+- **Baritone & Anti-Cheat Chips:** Quick toolbar chips right in the ClickGUI header — **Baritone** opens the Rules/Safe/Autopilot panel, and **AC** shows the passively detected server anti-cheat (**Left-click** opens the **Anti-Cheat Panel** modal; **Right-click** toggles reversible Active Adaptation on/off).
 - **Rich Search:** Matches module names, multi-word queries (`"auto tool"`), and descriptions (`"fall damage"` finds every NoFall variant across engines).
 - **Arrange Button:** Automatically tidies all category panels so they fit the current window size and GUI scale without overlapping.
 - **Conflict Banner:** Highlights cross-engine clashes (e.g., two modules fighting over aim, movement, hotbar, timer, or the same keybind) and lists any sandbox module auto-disabled after repeated exceptions.
