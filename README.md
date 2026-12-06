@@ -18,6 +18,7 @@
 </p>
 
 <p>
+  <a href="https://justadudeinbulgaria.github.io/MeteorBounce/"><strong>Website</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.42.0</strong></a> &nbsp;·&nbsp;
   <a href="#visual-showcase"><strong>Showcase</strong></a> &nbsp;·&nbsp;
   <a href="#quick-install"><strong>Quick Install</strong></a> &nbsp;·&nbsp;

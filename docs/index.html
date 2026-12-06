@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MeteorBounce — Unified Fabric Client for Minecraft 26.2</title>
+    <meta
+        name="description"
+        content="MeteorBounce merges LiquidBounce, Meteor Client, Wurst7-CevAPI, ThunderHack-Recode, Anubis 0.9.9, Baritone, and a native Tungsten physics engine into one Ed25519-signed Fabric client for Minecraft 26.2."
+    />
+    <meta name="theme-color" content="#0b0614" />
+    <meta property="og:title" content="MeteorBounce — Unified Fabric Client for Minecraft 26.2" />
+    <meta
+        property="og:description"
+        content="734+ modules across 6 engines, Cosmic Console Glass UI, opt-in Anti-Cheat Adapter & Packet Hygiene, native Tungsten C++20/Metal pathfinding, Companion Mods, and Ed25519-signed auto-updates."
+    />
+    <meta property="og:image" content="https://justadudeinbulgaria.github.io/MeteorBounce/media/screenshot-anticheat.png" />
+    <meta property="og:type" content="website" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 9 80 80'%3E%3Crect x='0' y='9' width='80' height='80' rx='19' fill='%23150d3b' stroke='%238641d9' stroke-width='4'/%3E%3Ctext x='40' y='60' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='34' fill='%23f6f0ff'%3EMB%3C/text%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="site/style.css" />
+</head>
+<body>
+    <!-- Live WebGL Cosmic Aurora + Starfield + Shooting Meteors + Mountain Ridges Shader -->
+    <canvas id="bg-canvas" aria-hidden="true"></canvas>
+
+    <!-- Boot-to-Title Intro Curtain (Water + Bouncing Red Meteors + Flying Sculpted MB Badge) -->
+    <div id="intro-overlay" class="title-intro-overlay is-done" data-stage="done" aria-hidden="true">
+        <div class="water-curtain">
+            <canvas id="intro-water-canvas"></canvas>
+            <div class="intro-skip-hint">Click or press Esc to skip</div>
+        </div>
+        <div id="intro-flying-badge" class="flying-badge" hidden>
+            <svg viewBox="0 9 80 80" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <defs>
+                    <clipPath id="intro-badge-clip"><rect x="0" y="9" width="80" height="80" rx="19" /></clipPath>
+                    <clipPath id="intro-water-clip"><path d="M 0 64 Q 25 60.2, 42 64.5 T 80 62.5 L 80 89 L 0 89 Z" /></clipPath>
+                    <radialGradient id="intro-bg" cx="45%" cy="54%" r="72%">
+                        <stop offset="0%" stop-color="#2e186e" />
+                        <stop offset="50%" stop-color="#150d3b" />
+                        <stop offset="100%" stop-color="#050312" />
+                    </radialGradient>
+                    <linearGradient id="intro-glass" x1="0" y1="9" x2="0" y2="44" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#ffffff" stop-opacity="0.2" />
+                        <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+                    </linearGradient>
+                    <linearGradient id="intro-water" x1="0" y1="62" x2="0" y2="89" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#2c2478" stop-opacity="0.96" />
+                        <stop offset="48%" stop-color="#161248" stop-opacity="0.98" />
+                        <stop offset="100%" stop-color="#060518" />
+                    </linearGradient>
+                    <linearGradient id="intro-crest" x1="0" y1="0" x2="80" y2="0" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#5e66ff" stop-opacity="0.62" />
+                        <stop offset="46%" stop-color="#d8d2ff" stop-opacity="1" />
+                        <stop offset="78%" stop-color="#ff6e60" stop-opacity="0.94" />
+                        <stop offset="100%" stop-color="#6c64ff" stop-opacity="0.54" />
+                    </linearGradient>
+                    <radialGradient id="intro-red" cx="50%" cy="50%" r="50%">
+                        <stop offset="0%" stop-color="#fff4ee" stop-opacity="0.98" />
+                        <stop offset="30%" stop-color="#ff4d42" stop-opacity="0.74" />
+                        <stop offset="100%" stop-color="#d91c24" stop-opacity="0" />
+                    </radialGradient>
+                    <linearGradient id="intro-trail" x1="79" y1="10" x2="58" y2="27" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#d91c24" stop-opacity="0" />
+                        <stop offset="56%" stop-color="#ff4d42" stop-opacity="0.8" />
+                        <stop offset="100%" stop-color="#fff4ee" stop-opacity="0.98" />
+                    </linearGradient>
+                    <linearGradient id="intro-rim" x1="0" y1="9" x2="80" y2="89" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stop-color="#dfd0ff" stop-opacity="0.88" />
+                        <stop offset="45%" stop-color="#8b5cf6" stop-opacity="0.68" />
+                        <stop offset="75%" stop-color="#5a56e8" stop-opacity="0.58" />
+                        <stop offset="100%" stop-color="#ff5a4d" stop-opacity="0.78" />
+                    </linearGradient>
+                </defs>
+                <g clip-path="url(#intro-badge-clip)">
+                    <rect x="0" y="9" width="80" height="80" fill="url(#intro-bg)" />
+                    <ellipse cx="40" cy="14" rx="38" ry="18" fill="url(#intro-glass)" />
+                    <circle cx="61" cy="25.5" r="22" fill="url(#intro-red)" />
+                    <path d="M 80 10 Q 71 16, 62.5 27.5 L 59.5 24 Q 69 13, 78 8 Z" fill="url(#intro-trail)" />
+                    <g transform="translate(11.5, 29.5) scale(0.34)">
+                        <path d="M 0 100 L 0 0 L 18 0 L 42 46 L 66 0 L 84 0 L 84 100 L 66 100 L 66 36 L 47 74 L 37 74 L 18 36 L 18 100 Z" fill="#f6f0ff" fill-rule="evenodd" />
+                        <path d="M 0 0 L 37 0 A 26 26 0 0 1 54.049 45.63 A 29 29 0 0 1 40 100 L 0 100 Z M 18 15 L 18 37 L 36 37 A 11 11 0 0 0 47 26 A 11 11 0 0 0 36 15 Z M 18 56 L 18 85 L 39 85 A 14.5 14.5 0 0 0 53.5 70.5 A 14.5 14.5 0 0 0 39 56 Z" transform="translate(95, 0)" fill="#8641d9" fill-rule="evenodd" />
+                    </g>
+                    <path d="M 0 64 Q 25 60.2, 42 64.5 T 80 62.5 L 80 89 L 0 89 Z" fill="url(#intro-water)" />
+                    <g clip-path="url(#intro-water-clip)" opacity="0.32">
+                        <g transform="translate(11.5, 99) scale(0.34, -0.21)">
+                            <path d="M 0 100 L 0 0 L 18 0 L 42 46 L 66 0 L 84 0 L 84 100 L 66 100 L 66 36 L 47 74 L 37 74 L 18 36 L 18 100 Z" fill="#b8b4ff" fill-rule="evenodd" />
+                            <path d="M 0 0 L 37 0 A 26 26 0 0 1 54.049 45.63 A 29 29 0 0 1 40 100 L 0 100 Z M 18 15 L 18 37 L 36 37 A 11 11 0 0 0 47 26 A 11 11 0 0 0 36 15 Z M 18 56 L 18 85 L 39 85 A 14.5 14.5 0 0 0 53.5 70.5 A 14.5 14.5 0 0 0 39 56 Z" transform="translate(95, 0)" fill="#8c78ff" fill-rule="evenodd" />
+                        </g>
+                    </g>
+                    <path d="M 0 64 Q 25 60.2, 42 64.5 T 80 62.5" fill="none" stroke="url(#intro-crest)" stroke-width="2.1" stroke-linecap="round" />
+                    <path d="M 61 16.2 Q 62.8 23.8 70.4 25.5 Q 62.8 27.2 61 34.8 Q 59.2 27.2 51.6 25.5 Q 59.2 23.8 61 16.2 Z" fill="#ff4d42" stroke="#ffe0d8" stroke-width="0.75" stroke-linejoin="round" />
+                    <circle cx="61" cy="25.5" r="2.0" fill="#fff6f2" />
+                </g>
+                <rect x="0.8" y="9.8" width="78.4" height="78.4" rx="18.2" fill="none" stroke="url(#intro-rim)" stroke-width="1.65" />
+            </svg>
+        </div>
+    </div>
+
+    <!-- Main Client-Style Title Screen Shell -->
+    <div class="title-screen">
+        <header class="header">
+            <!-- Top-Left Sculpted MB Badge + Stacked Meteor / Bounce Geometric Wordmark -->
+            <button
+                type="button"
+                id="logo-trigger"
+                class="logo-wrapper"
+                data-intro-stage="done"
+                aria-label="MeteorBounce — click to bounce logo"
+                title="Click for Mario logo bump"
+            >
+                <svg class="mb-logo-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 261.263 98" aria-hidden="true">
+                    <defs>
+                        <clipPath id="hdr-clip"><rect x="0" y="9" width="80" height="80" rx="19" /></clipPath>
+                        <clipPath id="hdr-water-clip"><path d="M 0 64 Q 25 60.2, 42 64.5 T 80 62.5 L 80 89 L 0 89 Z" /></clipPath>
+                        <radialGradient id="hdr-bg" cx="45%" cy="54%" r="72%">
+                            <stop offset="0%" stop-color="#2e186e" />
+                            <stop offset="50%" stop-color="#150d3b" />
+                            <stop offset="100%" stop-color="#050312" />
+                        </radialGradient>
+                        <linearGradient id="hdr-glass" x1="0" y1="9" x2="0" y2="44" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.18" />
+                            <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+                        </linearGradient>
+                        <linearGradient id="hdr-water" x1="0" y1="62" x2="0" y2="89" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#2c2478" stop-opacity="0.96" />
+                            <stop offset="48%" stop-color="#161248" stop-opacity="0.98" />
+                            <stop offset="100%" stop-color="#060518" />
+                        </linearGradient>
+                        <linearGradient id="hdr-crest" x1="0" y1="0" x2="80" y2="0" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#5e66ff" stop-opacity="0.58" />
+                            <stop offset="46%" stop-color="#d8d2ff" stop-opacity="0.98" />
+                            <stop offset="78%" stop-color="#ff6e60" stop-opacity="0.92" />
+                            <stop offset="100%" stop-color="#6c64ff" stop-opacity="0.52" />
+                        </linearGradient>
+                        <radialGradient id="hdr-red" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stop-color="#fff4ee" stop-opacity="0.98" />
+                            <stop offset="30%" stop-color="#ff4d42" stop-opacity="0.72" />
+                            <stop offset="100%" stop-color="#d91c24" stop-opacity="0" />
+                        </radialGradient>
+                        <linearGradient id="hdr-trail" x1="79" y1="10" x2="58" y2="27" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#d91c24" stop-opacity="0" />
+                            <stop offset="56%" stop-color="#ff4d42" stop-opacity="0.78" />
+                            <stop offset="100%" stop-color="#fff4ee" stop-opacity="0.98" />
+                        </linearGradient>
+                        <linearGradient id="hdr-rim" x1="0" y1="9" x2="80" y2="89" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#dfd0ff" stop-opacity="0.82" />
+                            <stop offset="45%" stop-color="#8b5cf6" stop-opacity="0.62" />
+                            <stop offset="75%" stop-color="#5a56e8" stop-opacity="0.52" />
+                            <stop offset="100%" stop-color="#ff5a4d" stop-opacity="0.72" />
+                        </linearGradient>
+                    </defs>
+
+                    <g data-mb-logo-badge class="mb-badge-root">
+                        <g clip-path="url(#hdr-clip)">
+                            <rect x="0" y="9" width="80" height="80" fill="url(#hdr-bg)" />
+                            <ellipse cx="40" cy="14" rx="38" ry="18" fill="url(#hdr-glass)" />
+                            <circle cx="61" cy="25.5" r="22" fill="url(#hdr-red)" />
+                            <path d="M 80 10 Q 71 16, 62.5 27.5 L 59.5 24 Q 69 13, 78 8 Z" fill="url(#hdr-trail)" />
+                            <g transform="translate(11.5, 31.2) scale(0.34)" opacity="0.42">
+                                <path d="M 0 100 L 0 0 L 18 0 L 42 46 L 66 0 L 84 0 L 84 100 L 66 100 L 66 36 L 47 74 L 37 74 L 18 36 L 18 100 Z" fill="#050312" fill-rule="evenodd" />
+                                <path d="M 0 0 L 37 0 A 26 26 0 0 1 54.049 45.63 A 29 29 0 0 1 40 100 L 0 100 Z M 18 15 L 18 37 L 36 37 A 11 11 0 0 0 47 26 A 11 11 0 0 0 36 15 Z M 18 56 L 18 85 L 39 85 A 14.5 14.5 0 0 0 53.5 70.5 A 14.5 14.5 0 0 0 39 56 Z" transform="translate(95, 0)" fill="#050312" fill-rule="evenodd" />
+                            </g>
+                            <g transform="translate(11.5, 29.5) scale(0.34)">
+                                <path d="M 0 100 L 0 0 L 18 0 L 42 46 L 66 0 L 84 0 L 84 100 L 66 100 L 66 36 L 47 74 L 37 74 L 18 36 L 18 100 Z" fill="#f6f0ff" fill-rule="evenodd" />
+                                <path d="M 0 0 L 37 0 A 26 26 0 0 1 54.049 45.63 A 29 29 0 0 1 40 100 L 0 100 Z M 18 15 L 18 37 L 36 37 A 11 11 0 0 0 47 26 A 11 11 0 0 0 36 15 Z M 18 56 L 18 85 L 39 85 A 14.5 14.5 0 0 0 53.5 70.5 A 14.5 14.5 0 0 0 39 56 Z" transform="translate(95, 0)" fill="#8641d9" fill-rule="evenodd" />
+                            </g>
+                            <path d="M 0 64 Q 25 60.2, 42 64.5 T 80 62.5 L 80 89 L 0 89 Z" fill="url(#hdr-water)" />
+                            <g clip-path="url(#hdr-water-clip)" opacity="0.3">
+                                <g transform="translate(11.5, 99) scale(0.34, -0.21)">
+                                    <path d="M 0 100 L 0 0 L 18 0 L 42 46 L 66 0 L 84 0 L 84 100 L 66 100 L 66 36 L 47 74 L 37 74 L 18 36 L 18 100 Z" fill="#b8b4ff" fill-rule="evenodd" />
+                                    <path d="M 0 0 L 37 0 A 26 26 0 0 1 54.049 45.63 A 29 29 0 0 1 40 100 L 0 100 Z M 18 15 L 18 37 L 36 37 A 11 11 0 0 0 47 26 A 11 11 0 0 0 36 15 Z M 18 56 L 18 85 L 39 85 A 14.5 14.5 0 0 0 53.5 70.5 A 14.5 14.5 0 0 0 39 56 Z" transform="translate(95, 0)" fill="#8c78ff" fill-rule="evenodd" />
+                                </g>
+                            </g>
+                            <path d="M 10 72 Q 32 70, 52 72.5 T 74 71" fill="none" stroke="#9e9bff" stroke-opacity="0.32" stroke-width="0.9" stroke-linecap="round" />
+                            <path d="M 0 64 Q 25 60.2, 42 64.5 T 80 62.5" fill="none" stroke="url(#hdr-crest)" stroke-width="2.1" stroke-linecap="round" />
+                            <path d="M 8 63.6 Q 27 60.6, 42 64.2 T 74 62.5" fill="none" stroke="#f5f2ff" stroke-opacity="0.62" stroke-width="0.75" stroke-linecap="round" />
+                            <path d="M 16 20 Q 16.8 22.8 19.6 23.6 Q 16.8 24.4 16 27.2 Q 15.2 24.4 12.4 23.6 Q 15.2 22.8 16 20 Z" fill="#d8ccff" opacity="0.58" />
+                            <path d="M 61 16.2 Q 62.8 23.8 70.4 25.5 Q 62.8 27.2 61 34.8 Q 59.2 27.2 51.6 25.5 Q 59.2 23.8 61 16.2 Z" fill="#ff4d42" stroke="#ffe0d8" stroke-width="0.75" stroke-linejoin="round" />
+                            <circle cx="61" cy="25.5" r="2.0" fill="#fff6f2" />
+                        </g>
+                        <rect x="0.8" y="9.8" width="78.4" height="78.4" rx="18.2" fill="none" stroke="url(#hdr-rim)" stroke-width="1.65" />
+                        <rect class="mb-bump-flash" x="0.8" y="9.8" width="78.4" height="78.4" rx="18.2" fill="#f6eeff" opacity="0" />
+                    </g>
+
+                    <!-- Super Mario bump star sparks bursting upper-right on impact -->
+                    <g class="mb-sparks" transform="translate(56, 26)">
+                        <g class="mb-spark" style="--dx:18px; --dy:-26px; --delay:0ms;"><path d="M 0 -6.5 Q 1.43 -1.43 6.5 0 Q 1.43 1.43 0 6.5 Q -1.43 1.43 -6.5 0 Q -1.43 -1.43 0 -6.5 Z" fill="#ff5a4d" /></g>
+                        <g class="mb-spark" style="--dx:34px; --dy:-16px; --delay:30ms;"><path d="M 0 -5.5 Q 1.21 -1.21 5.5 0 Q 1.21 1.21 0 5.5 Q -1.21 1.21 -5.5 0 Q -1.21 -1.21 0 -5.5 Z" fill="#ffe08a" /></g>
+                        <g class="mb-spark" style="--dx:42px; --dy:-2px; --delay:45ms;"><path d="M 0 -5 Q 1.1 -1.1 5 0 Q 1.1 1.1 0 5 Q -1.1 1.1 -5 0 Q -1.1 -1.1 0 -5 Z" fill="#c49bff" /></g>
+                        <g class="mb-spark" style="--dx:26px; --dy:14px; --delay:60ms;"><path d="M 0 -4.4 Q 0.97 -0.97 4.4 0 Q 0.97 0.97 0 4.4 Q -0.97 0.97 -4.4 0 Q -0.97 -0.97 0 -4.4 Z" fill="#ff6d5e" /></g>
+                        <g class="mb-spark" style="--dx:4px; --dy:-32px; --delay:20ms;"><path d="M 0 -4.8 Q 1.06 -1.06 4.8 0 Q 1.06 1.06 0 4.8 Q -1.06 1.06 -4.8 0 Q -1.06 -1.06 0 -4.8 Z" fill="#ffffff" /></g>
+                        <g class="mb-spark" style="--dx:-14px; --dy:-24px; --delay:50ms;"><path d="M 0 -4.5 Q 0.99 -0.99 4.5 0 Q 0.99 0.99 0 4.5 Q -0.99 0.99 -4.5 0 Q -0.99 -0.99 0 -4.5 Z" fill="#8e88ff" /></g>
+                    </g>
+
+                    <!-- Stacked geometric Meteor / Bounce wordmark -->
+                    <g class="mb-wordmark">
+                        <g transform="translate(95, 14) scale(0.352)">
+                            <path d="M 0 100 L 0 0 L 18 0 L 42 46 L 66 0 L 84 0 L 84 100 L 66 100 L 66 36 L 47 74 L 37 74 L 18 36 L 18 100 Z" fill="#f6f0ff" fill-rule="evenodd" />
+                            <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(92, 0)" fill="#f6f0ff" fill-rule="evenodd" />
+                            <path d="M 12 12 L 28 12 L 28 32 L 43 32 L 43 47 L 28 47 L 28 78 A 6 6 0 0 0 34 84 L 45 84 L 45 100 L 34 100 A 22 22 0 0 1 12 78 L 12 47 L 0 47 L 0 32 L 12 32 Z" transform="translate(167, 0)" fill="#f6f0ff" fill-rule="evenodd" />
+                            <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(221, 0)" fill="#f6f0ff" fill-rule="evenodd" />
+                            <path d="M 68 66 A 34 34 0 0 1 0 66 A 34 34 0 0 1 68 66 Z M 52 66 A 18 18 0 0 0 16 66 A 18 18 0 0 0 52 66 Z" transform="translate(296, 0)" fill="#f6f0ff" fill-rule="evenodd" />
+                            <path d="M 0 32 L 16 32 L 16 34.467 A 30 30 0 0 1 43.07 33.997 L 36.1 48.399 A 14 14 0 0 0 16 61 L 16 100 L 0 100 Z" transform="translate(372, 0)" fill="#f6f0ff" fill-rule="evenodd" />
+                        </g>
+                        <g transform="translate(95, 54) scale(0.352)">
+                            <path d="M 0 0 L 37 0 A 26 26 0 0 1 54.049 45.63 A 29 29 0 0 1 40 100 L 0 100 Z M 18 15 L 18 37 L 36 37 A 11 11 0 0 0 47 26 A 11 11 0 0 0 36 15 Z M 18 56 L 18 85 L 39 85 A 14.5 14.5 0 0 0 53.5 70.5 A 14.5 14.5 0 0 0 39 56 Z" fill="#8641d9" fill-rule="evenodd" />
+                            <path d="M 68 66 A 34 34 0 0 1 0 66 A 34 34 0 0 1 68 66 Z M 52 66 A 18 18 0 0 0 16 66 A 18 18 0 0 0 52 66 Z" transform="translate(78, 0)" fill="#8641d9" fill-rule="evenodd" />
+                            <path d="M 0 32 L 16 32 L 16 70 A 14 14 0 0 0 30 84 A 14 14 0 0 0 44 70 L 44 32 L 60 32 L 60 100 L 44 100 L 44 96.533 A 30 30 0 0 1 0 70 Z" transform="translate(154, 0)" fill="#8641d9" fill-rule="evenodd" />
+                            <path d="M 0 32 L 16 32 L 16 34.467 A 30 30 0 0 1 60 61 L 60 100 L 44 100 L 44 61 A 14 14 0 0 0 30 47 A 14 14 0 0 0 16 61 L 16 100 L 0 100 Z" transform="translate(222, 0)" fill="#8641d9" fill-rule="evenodd" />
+                            <path d="M 61.271 86.305 A 34 34 0 0 1 0 66 A 34 34 0 0 1 61.271 45.695 L 48.438 55.25 A 18 18 0 0 0 16 66 A 18 18 0 0 0 48.438 76.75 Z" transform="translate(290, 0)" fill="#8641d9" fill-rule="evenodd" />
+                            <path d="M 62.807 84.06 A 34 34 0 0 1 2.285 53.746 A 34 34 0 0 1 67.466 72 L 17.029 72 A 18 18 0 0 0 49.251 75.561 Z M 50.125 58 A 18 18 0 0 0 17.875 58 Z" transform="translate(359, 0)" fill="#8641d9" fill-rule="evenodd" />
+                        </g>
+                    </g>
+                </svg>
+            </button>
+
+            <!-- Top-Right Status Card (mirrors the client Account glass card) -->
+            <div class="status-card" aria-label="Latest release information">
+                <div class="status-avatar" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                        <path d="m9 12 2 2 4-4" />
+                    </svg>
+                </div>
+                <div class="status-copy">
+                    <div id="status-version" class="status-title">v0.42.0 · MC 26.2</div>
+                    <div id="status-meta" class="status-sub">
+                        <span class="verified-dot" aria-hidden="true"></span>
+                        <span>Ed25519 Signed · Fabric 0.18.4+ · Java 25</span>
+                    </div>
+                </div>
+                <div class="status-actions">
+                    <button type="button" class="status-icon-btn" data-open-modal="verify" title="Verify Ed25519 signature" aria-label="Verify Ed25519 signature">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                        </svg>
+                    </button>
+                    <a class="status-icon-btn" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases" target="_blank" rel="noopener noreferrer" title="All GitHub Releases" aria-label="All GitHub Releases">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                            <polyline points="15 3 21 3 21 9" />
+                            <line x1="10" y1="14" x2="21" y2="3" />
+                        </svg>
+                    </a>
+                </div>
+            </div>
+        </header>
+
+        <main class="content">
+            <!-- Left-Rail MainButton Stack (2-stage staggered fly-out/fly-in matching Title.svelte) -->
+            <nav id="main-buttons" class="main-buttons" data-view="primary" aria-label="Primary actions">
+                <!-- Primary View -->
+                <div class="button-group" data-group="primary">
+                    <div class="main-button-shell" style="--idx: 0">
+                        <a
+                            id="btn-download"
+                            class="main-button"
+                            href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.42.0/meteorbounce-0.42.0.jar"
+                        >
+                            <div class="button-body">
+                                <div class="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                        <polyline points="7 10 12 15 17 10" />
+                                        <line x1="12" y1="15" x2="12" y2="3" />
+                                    </svg>
+                                </div>
+                                <div class="label-group">
+                                    <div class="title">Download Latest</div>
+                                    <div id="download-subtitle" class="subtitle">v0.42.0 · MC 26.2 · Fabric 0.18.4+ JAR</div>
+                                </div>
+                            </div>
+                        </a>
+                        <a
+                            id="btn-releases"
+                            class="child-button"
+                            href="https://github.com/justadudeinbulgaria/MeteorBounce/releases"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Browse all GitHub Releases"
+                        >
+                            <span class="child-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                                    <line x1="7" y1="7" x2="7.01" y2="7" />
+                                </svg>
+                            </span>
+                            <span class="child-title">Releases</span>
+                        </a>
+                    </div>
+
+                    <div class="main-button-shell" style="--idx: 1">
+                        <a
+                            id="btn-wiki"
+                            class="main-button"
+                            href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            <div class="button-body">
+                                <div class="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                                        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                                    </svg>
+                                </div>
+                                <div class="label-group">
+                                    <div class="title">Wiki &amp; Guides</div>
+                                    <div class="subtitle">Install, ClickGUI, Anti-Cheat, Baritone &amp; MCP</div>
+                                </div>
+                            </div>
+                        </a>
+                        <a
+                            id="btn-install"
+                            class="child-button"
+                            href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Installation"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Installation Guide"
+                        >
+                            <span class="child-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <polyline points="20 6 9 17 4 12" />
+                                </svg>
+                            </span>
+                            <span class="child-title">Install</span>
+                        </a>
+                    </div>
+
+                    <div class="main-button-shell" style="--idx: 2">
+                        <button type="button" id="btn-client-tools" class="main-button">
+                            <div class="button-body">
+                                <div class="icon mb-mini-icon" aria-hidden="true">
+                                    <span class="mb-monogram">MB</span>
+                                </div>
+                                <div class="label-group">
+                                    <div class="title">Meteor Bounce</div>
+                                    <div class="subtitle">Showcase, engines, Anti-Cheat &amp; Ed25519 verify</div>
+                                </div>
+                                <div class="chevron-hint" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <polyline points="9 18 15 12 9 6" />
+                                    </svg>
+                                </div>
+                            </div>
+                        </button>
+                    </div>
+
+                    <div class="main-button-shell" style="--idx: 3">
+                        <a
+                            id="btn-github"
+                            class="main-button"
+                            href="https://github.com/justadudeinbulgaria/MeteorBounce"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            <div class="button-body">
+                                <div class="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="currentColor">
+                                        <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z" />
+                                    </svg>
+                                </div>
+                                <div class="label-group">
+                                    <div class="title">GitHub Source</div>
+                                    <div class="subtitle">GPL-3.0 source, issues &amp; build scripts</div>
+                                </div>
+                            </div>
+                        </a>
+                        <a
+                            id="btn-issues"
+                            class="child-button"
+                            href="https://github.com/justadudeinbulgaria/MeteorBounce/issues"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Report a bug or request a feature"
+                        >
+                            <span class="child-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <line x1="12" y1="8" x2="12" y2="12" />
+                                    <line x1="12" y1="16" x2="12.01" y2="16" />
+                                </svg>
+                            </span>
+                            <span class="child-title">Issues</span>
+                        </a>
+                    </div>
+                </div>
+
+                <!-- Client Tools Sub-View (exact 2nd menu from Title.svelte) -->
+                <div class="button-group" data-group="client" hidden>
+                    <div class="main-button-shell" style="--idx: 0">
+                        <button type="button" id="btn-showcase" class="main-button" data-open-modal="showcase">
+                            <div class="button-body">
+                                <div class="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                                        <circle cx="8.5" cy="8.5" r="1.5" />
+                                        <polyline points="21 15 16 10 5 21" />
+                                    </svg>
+                                </div>
+                                <div class="label-group">
+                                    <div class="title">Visual Showcase</div>
+                                    <div class="subtitle">Title screen, ClickGUI, Anti-Cheat panel &amp; HUD</div>
+                                </div>
+                            </div>
+                        </button>
+                    </div>
+
+                    <div class="main-button-shell" style="--idx: 1">
+                        <button type="button" id="btn-features" class="main-button" data-open-modal="features">
+                            <div class="button-body">
+                                <div class="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                                        <polyline points="2 17 12 22 22 17" />
+                                        <polyline points="2 12 12 17 22 12" />
+                                    </svg>
+                                </div>
+                                <div class="label-group">
+                                    <div class="title">Engines &amp; Features</div>
+                                    <div class="subtitle">6 engines, Anti-Cheat Adapter, Tungsten &amp; MCP</div>
+                                </div>
+                            </div>
+                        </button>
+                    </div>
+
+                    <div class="main-button-shell" style="--idx: 2">
+                        <button type="button" id="btn-verify" class="main-button" data-open-modal="verify">
+                            <div class="button-body">
+                                <div class="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                                        <path d="m9 12 2 2 4-4" />
+                                    </svg>
+                                </div>
+                                <div class="label-group">
+                                    <div class="title">Verify Ed25519</div>
+                                    <div class="subtitle">Pinned public key, SHA-256 &amp; Java 25 CLI check</div>
+                                </div>
+                            </div>
+                        </button>
+                    </div>
+
+                    <div class="main-button-shell" style="--idx: 3">
+                        <button type="button" id="btn-back" class="main-button">
+                            <div class="button-body">
+                                <div class="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <line x1="19" y1="12" x2="5" y2="12" />
+                                        <polyline points="12 19 5 12 12 5" />
+                                    </svg>
+                                </div>
+                                <div class="label-group">
+                                    <div class="title">Back</div>
+                                    <div class="subtitle">Return to main menu</div>
+                                </div>
+                            </div>
+                        </button>
+                    </div>
+                </div>
+            </nav>
+
+            <!-- Top-Right Release Highlight Slot (mirrors client UpdateBanner slot) -->
+            <aside class="update-slot" aria-label="Latest release highlights">
+                <button type="button" class="highlight-banner" data-open-modal="showcase" data-showcase-index="0">
+                    <div class="highlight-badge-row">
+                        <span class="highlight-pill"><span class="verified-dot"></span>NEW IN <span id="banner-version">v0.42.0</span></span>
+                        <span class="highlight-tag">MC 26.2</span>
+                    </div>
+                    <div class="highlight-title">Anti-Cheat Adapter &amp; Packet Hygiene</div>
+                    <div class="highlight-desc">
+                        Passive fingerprinting, reversible Active Adapt chip beside Baritone, 5 opt-in packet guards, and smart SetbackWatchdog.
+                    </div>
+                    <div class="highlight-cta">Preview panel screenshot →</div>
+                </button>
+            </aside>
+
+            <!-- Bottom-Left Glass Dock (exact ButtonContainer + IconTextButton + IconButton) -->
+            <div class="additional-buttons">
+                <div class="button-container">
+                    <button type="button" class="icon-text-button" data-open-modal="guide">
+                        <span class="icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                                <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+                            </svg>
+                        </span>
+                        <span class="title">Quick Guide</span>
+                    </button>
+                    <button type="button" class="icon-text-button" data-open-modal="credits">
+                        <span class="icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <circle cx="12" cy="12" r="10" />
+                                <line x1="12" y1="16" x2="12" y2="12" />
+                                <line x1="12" y1="8" x2="12.01" y2="8" />
+                            </svg>
+                        </span>
+                        <span class="title">Credits</span>
+                    </button>
+                    <a
+                        class="icon-text-button"
+                        href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Anti-Cheat-Adapter"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        <span class="icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                            </svg>
+                        </span>
+                        <span class="title">Anti-Cheat Docs</span>
+                    </a>
+                    <button
+                        type="button"
+                        id="replay-intro-btn"
+                        class="icon-button"
+                        title="Replay Boot Intro Animation"
+                        aria-label="Replay Boot Intro Animation"
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="1 4 1 10 7 10" />
+                            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+                        </svg>
+                    </button>
+                    <button
+                        type="button"
+                        id="toggle-shader-btn"
+                        class="icon-button is-active"
+                        aria-pressed="true"
+                        title="Toggle Cosmic Shader Background"
+                        aria-label="Toggle Cosmic Shader Background"
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+                        </svg>
+                    </button>
+                    <button
+                        type="button"
+                        id="toggle-audio-btn"
+                        class="icon-button"
+                        aria-pressed="false"
+                        title="Play Generative Dark-Cosmic Ambient Audio"
+                        aria-label="Play Generative Dark-Cosmic Ambient Audio"
+                    >
+                        <svg class="audio-off-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M9 18V5l12-2v13" />
+                            <circle cx="6" cy="18" r="3" />
+                            <circle cx="18" cy="16" r="3" />
+                            <line x1="2" y1="2" x2="22" y2="22" />
+                        </svg>
+                        <svg class="audio-on-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden>
+                            <path d="M9 18V5l12-2v13" />
+                            <circle cx="6" cy="18" r="3" />
+                            <circle cx="18" cy="16" r="3" />
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Bottom-Right Version Pill & GitHub Dock -->
+            <div class="social-buttons">
+                <div class="button-container">
+                    <a
+                        id="version-pill-link"
+                        class="version-pill"
+                        href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/tag/v0.42.0"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        <span class="version-dot" aria-hidden="true"></span>
+                        <span id="version-pill-text">MeteorBounce v0.42.0</span>
+                    </a>
+                    <a
+                        class="icon-button"
+                        href="https://github.com/justadudeinbulgaria/MeteorBounce"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="GitHub Repository"
+                        aria-label="GitHub Repository"
+                    >
+                        <svg viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z" />
+                        </svg>
+                    </a>
+                </div>
+            </div>
+
+            <footer class="credits-footer">
+                Meteor Bounce is an unofficial GPL-3.0 merge built on LiquidBounce, Meteor Client, Wurst7-CevAPI, ThunderHack-Recode, Anubis, Tungsten &amp; Baritone — full credits behind the Credits button.
+            </footer>
+        </main>
+    </div>
+
+    <!-- ==================== MODAL 1: VISUAL SHOWCASE ==================== -->
+    <div class="modal-backdrop" data-modal="showcase" hidden>
+        <div class="modal-panel modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-showcase-title" tabindex="-1">
+            <div class="modal-header">
+                <div>
+                    <h2 id="modal-showcase-title" class="modal-title">Visual Showcase</h2>
+                    <p class="modal-subtitle">Cosmic Console Glass UI, Unified 6-Engine ClickGUI, and opt-in Anti-Cheat Identification &amp; Adaptation.</p>
+                </div>
+                <button type="button" class="modal-x" data-close-modal aria-label="Close modal">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="showcase-stage">
+                    <img id="showcase-main-img" src="media/screenshot-anticheat.png" alt="MeteorBounce Anti-Cheat Identification and Active Adaptation panel" />
+                    <div id="showcase-caption" class="showcase-caption">
+                        <strong>Anti-Cheat Identification &amp; Adaptation (v0.42.0)</strong> — Passive multi-signal GrimAC detection, reversible Active Adapt toggle, and 5 live Approach C Packet Hygiene guards.
+                    </div>
+                </div>
+                <div class="showcase-thumbs" role="tablist" aria-label="Select screenshot">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected="true"
+                        class="thumb-btn is-active"
+                        data-thumb-index="0"
+                        data-src="media/screenshot-anticheat.png"
+                        data-caption="<strong>Anti-Cheat Identification &amp; Adaptation (v0.42.0)</strong> — Passive multi-signal GrimAC detection, reversible Active Adapt toggle, and 5 live Approach C Packet Hygiene guards."
+                    >
+                        <img src="media/screenshot-anticheat.png" alt="Anti-Cheat panel thumbnail" />
+                        <span>Anti-Cheat Panel</span>
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected="false"
+                        class="thumb-btn"
+                        data-thumb-index="1"
+                        data-src="media/screenshot-clickgui.png"
+                        data-caption="<strong>Unified Multi-Engine ClickGUI</strong> — 734+ modules across LiquidBounce, Meteor, Wurst, CEV, Thunder, and Anubis with search, filters, Interconnect Hub, and HUD Editor."
+                    >
+                        <img src="media/screenshot-clickgui.png" alt="ClickGUI thumbnail" />
+                        <span>ClickGUI</span>
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected="false"
+                        class="thumb-btn"
+                        data-thumb-index="2"
+                        data-src="media/screenshot-title.png"
+                        data-caption="<strong>Cosmic Console Title Screen</strong> — Animated GLSL purple aurora &amp; red meteor shader, translucent glass rail, generative dark-cosmic audio, and Ed25519 update banner."
+                    >
+                        <img src="media/screenshot-title.png" alt="Title Screen thumbnail" />
+                        <span>Title Screen</span>
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected="false"
+                        class="thumb-btn"
+                        data-thumb-index="3"
+                        data-src="media/screenshot-multiplayer.png"
+                        data-caption="<strong>Multiplayer &amp; ViaFabricPlus 26.2</strong> — Obsidian-violet glass server browser with inline protocol version switcher and Spoofer."
+                    >
+                        <img src="media/screenshot-multiplayer.png" alt="Multiplayer thumbnail" />
+                        <span>Multiplayer</span>
+                    </button>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <a class="modal-link-btn" href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki/ClickGUI-and-HUD" target="_blank" rel="noopener noreferrer">ClickGUI &amp; HUD Wiki →</a>
+                <button type="button" class="modal-close-btn" data-close-modal>Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL 2: ENGINES & FEATURES ==================== -->
+    <div class="modal-backdrop" data-modal="features" hidden>
+        <div class="modal-panel modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-features-title" tabindex="-1">
+            <div class="modal-header">
+                <div>
+                    <h2 id="modal-features-title" class="modal-title">Engines &amp; Core Systems</h2>
+                    <p class="modal-subtitle">One Fabric JAR for Minecraft 26.2 (Java 25) — Fabric API, Kotlin, Baritone, and cross-platform C++20/Metal natives bundled.</p>
+                </div>
+                <button type="button" class="modal-x" data-close-modal aria-label="Close modal">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="engine-badges">
+                    <span class="engine-pill" style="--ec: var(--engine-lb-color)">LiquidBounce · 278</span>
+                    <span class="engine-pill" style="--ec: var(--engine-meteor-color)">Meteor Client · 137</span>
+                    <span class="engine-pill" style="--ec: var(--engine-wurst-color)">Wurst7 · 319</span>
+                    <span class="engine-pill" style="--ec: var(--engine-cev-color)">Wurst7-CevAPI · 165</span>
+                    <span class="engine-pill" style="--ec: var(--engine-thunder-color)">ThunderHack · 8</span>
+                    <span class="engine-pill" style="--ec: var(--engine-anubis-color)">Anubis 0.9.9 · 19</span>
+                </div>
+                <div class="feature-grid">
+                    <div class="feature-card">
+                        <h3>Anti-Cheat Adapter &amp; Hygiene (v0.42.0)</h3>
+                        <p>Passive fingerprinting (GrimAC, Updated-NCP, Spartan, Vulcan, Matrix, Intave, Polar, Verus, Anarchy, Vanilla), ClickGUI <strong>AC</strong> chip beside Baritone, reversible Active Adaptation with 100% restore &amp; user pins, 5 opt-in Approach C packet guards, and per-module SetbackWatchdog with Ender Pearl &amp; Chorus Fruit immunity.</p>
+                    </div>
+                    <div class="feature-card">
+                        <h3>Unified Tungsten + Baritone + Autopilot</h3>
+                        <p>Native C++20 SIMD + Apple Metal 20 Hz MPPI controller &amp; macro A* (ported from UnionClef / Tungsten) driving <code>.b</code> / <code>#</code> Baritone movement, Rules &amp; Safe mode, Nether Elytra Pilot, Boat Pilot, and Cruise Mode across macOS, Linux, and Windows.</p>
+                    </div>
+                    <div class="feature-card">
+                        <h3>Interconnect &amp; Smart Layer</h3>
+                        <p>97 cross-engine Interconnect families (exclusive or multi-deploy with option sync), live conflict detection across aim, movement, hotbar, timer &amp; keybinds, plus <code>SmartUtility</code>, <code>SmartVisuals</code>, and <code>SmartProfiles</code>.</p>
+                    </div>
+                    <div class="feature-card">
+                        <h3>Companion Mods &amp; 39-Tool MCP</h3>
+                        <p>Ed25519-verified 23-mod curated Fabric catalog + Modrinth search in-client, plus a default-OFF local AI Agent MCP server (<code>-Dmeteorbounce.mcp=...</code>) with 4 tiers, 7 scopes, 39 tools (including <code>getAntiCheatStatus</code>), and zero-config stdio bridge.</p>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <a class="modal-link-btn" href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki" target="_blank" rel="noopener noreferrer">Read Full Wiki →</a>
+                <button type="button" class="modal-close-btn" data-close-modal>Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL 3: VERIFY ED25519 ==================== -->
+    <div class="modal-backdrop" data-modal="verify" hidden>
+        <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-verify-title" tabindex="-1">
+            <div class="modal-header">
+                <div>
+                    <h2 id="modal-verify-title" class="modal-title">Ed25519 Release Verification</h2>
+                    <p class="modal-subtitle">Every official release publishes a signed manifest verified automatically by the in-client updater against this pinned public key.</p>
+                </div>
+                <button type="button" class="modal-x" data-close-modal aria-label="Close modal">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="key-box">
+                    <div class="key-label">Pinned Ed25519 Public Key (X.509 SPKI Base64)</div>
+                    <code class="key-value">MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=</code>
+                    <div class="key-label">SHA-256 Key Fingerprint</div>
+                    <code class="key-value">SHA256:3b3e98d900cf134eabc258512d2d8e08ca206c5dda7cee4884dbe8b3887d1dd2</code>
+                </div>
+                <div class="verify-cmd-wrap">
+                    <div class="verify-cmd-head">
+                        <span>Verify locally with Java 25</span>
+                        <button type="button" id="copy-verify-btn" class="copy-btn">Copy Command</button>
+                    </div>
+                    <pre id="verify-command" class="verify-pre">java tools/ReleaseSigner.java verify \
+  --pubkey "MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=" \
+  --manifest release-manifest.json \
+  --sig release-manifest.json.sig \
+  --jar meteorbounce-0.42.0.jar</pre>
+                </div>
+                <div class="verify-links">
+                    <a id="link-manifest" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.42.0/release-manifest.json" target="_blank" rel="noopener noreferrer">release-manifest.json</a>
+                    <a id="link-sig" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.42.0/release-manifest.json.sig" target="_blank" rel="noopener noreferrer">release-manifest.json.sig</a>
+                    <a id="link-sources" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.42.0/meteorbounce-0.42.0-sources.zip" target="_blank" rel="noopener noreferrer">GPL-3.0 sources.zip</a>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <a class="modal-link-btn" href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Signed-Auto-Updater-and-Verification" target="_blank" rel="noopener noreferrer">Security Docs →</a>
+                <button type="button" class="modal-close-btn" data-close-modal>Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL 4: QUICK GUIDE ==================== -->
+    <div class="modal-backdrop" data-modal="guide" hidden>
+        <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-guide-title" tabindex="-1">
+            <div class="modal-header">
+                <div>
+                    <h2 id="modal-guide-title" class="modal-title">Quick Install &amp; Controls</h2>
+                    <p class="modal-subtitle">Zero extra required mods — Fabric API, Fabric Language Kotlin, Baritone, and multi-platform natives are bundled inside the JAR.</p>
+                </div>
+                <button type="button" class="modal-x" data-close-modal aria-label="Close modal">✕</button>
+            </div>
+            <div class="modal-body">
+                <ol class="guide-steps">
+                    <li>Install <strong>Fabric Loader 0.18.4+</strong> for <strong>Minecraft 26.2</strong> configured with <strong>Java 25</strong>.</li>
+                    <li>Click <strong>Download Latest</strong> and drop the <code>meteorbounce-*.jar</code> into your <code>mods/</code> folder.</li>
+                    <li>Launch Minecraft — optionally open <strong>Companion Mods</strong> in-game to add ViaFabricPlus, Sodium, Iris, or Lithium with SHA-512 verification.</li>
+                </ol>
+                <div class="controls-table">
+                    <div><kbd>Right Shift</kbd> / <kbd>U</kbd><span>Open unified multi-engine ClickGUI</span></div>
+                    <div><kbd>Tab</kbd><span>Switch ClickGUI, Interconnect Hub, Smart, HUD Editor, Settings</span></div>
+                    <div><kbd>G</kbd><span>Open built-in interactive MeteorBounce Guide</span></div>
+                    <div><code>.mb ac</code><span>Anti-cheat status, Active Adapt, profile, strictness &amp; hygiene</span></div>
+                    <div><code>.b goto</code> / <code>.b mine</code><span>Built-in Baritone &amp; Unified Tungsten physics pathfinding</span></div>
+                    <div><code>.mb mcp</code><span>Inspect opt-in AI Agent MCP bridge (default-OFF)</span></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <a class="modal-link-btn" href="https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Installation" target="_blank" rel="noopener noreferrer">Full Installation Wiki →</a>
+                <button type="button" class="modal-close-btn" data-close-modal>Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== MODAL 5: CREDITS ==================== -->
+    <div class="modal-backdrop" data-modal="credits" hidden>
+        <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-credits-title" tabindex="-1">
+            <div class="modal-header">
+                <div>
+                    <h2 id="modal-credits-title" class="modal-title">Credits</h2>
+                    <p class="modal-subtitle">Meteor Bounce builds on open-source Minecraft clients, pathfinders, and libraries. All credit for the underlying work goes to their authors — please support the original projects.</p>
+                </div>
+                <button type="button" class="modal-x" data-close-modal aria-label="Close modal">✕</button>
+            </div>
+            <div class="modal-body credits-list">
+                <a class="credit-entry" href="https://github.com/CCBlueX/LiquidBounce" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">LiquidBounce <span class="credit-by">by CCBlueX · GPL-3.0</span></div>
+                    <div class="credit-note">Base client, Svelte 5 WebUI, script API, and core systems</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/MeteorDevelopment/meteor-client" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">Meteor Client <span class="credit-by">by Meteor Development · GPL-3.0</span></div>
+                    <div class="credit-note">Sandboxed module engine (137 modules) bridged via EventTransmuter</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/Wurst-Imperium/Wurst7" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">Wurst <span class="credit-by">by Wurst-Imperium · GPL-3.0</span></div>
+                    <div class="credit-note">Hacks merged into the amber Wurst engine categories</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/cev-api/Wurst7-CevAPI" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">Wurst7-CevAPI <span class="credit-by">by cev · GPL-3.0</span></div>
+                    <div class="credit-note">Extended Wurst hacks, WorldMap, Opponent Inspector, and utilities</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/Pan4ur/ThunderHack-Recode" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">ThunderHack-Recode <span class="credit-by">by Pan4ur · GPL-3.0</span></div>
+                    <div class="credit-note">Ported combat modules, crystal/explosion &amp; hole utilities</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/4ldenz/Anubis-client" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">Anubis 0.9.9 <span class="credit-by">by 4ldenz · GPL-3.0-only</span></div>
+                    <div class="credit-note">19 ported PvP utilities, procedural Egyptian visuals, AntiVanish &amp; chunk finders</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/KaptainWutax/Tungsten" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">Tungsten <span class="credit-by">by KaptainWutax &amp; Hackerokuz · CC0-1.0</span></div>
+                    <div class="credit-note">Physics-accurate tick simulation &amp; pathfinder foundation</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/3ndetz/unionclef" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">UnionClef (Tungsten &amp; AltoClef) <span class="credit-by">by 3ndetz &amp; contributors · GPL-3.0 / MIT</span></div>
+                    <div class="credit-note">Ported Tungsten 1.21.11 physics/hazard rules &amp; adapted MCP server design</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/cabaletta/baritone" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">Baritone <span class="credit-by">by leijurv, Brady &amp; contributors · LGPL-3.0</span></div>
+                    <div class="credit-note">Bundled task discovery, waypoints, .b commands &amp; pathing API</div>
+                </a>
+                <a class="credit-entry" href="https://github.com/ocornut/imgui" target="_blank" rel="noopener noreferrer">
+                    <div class="credit-name">Dear ImGui &amp; Fabric <span class="credit-by">by Omar Cornut (MIT) &amp; FabricMC</span></div>
+                    <div class="credit-note">Optional native C++ telemetry overlay and Fabric mod loader toolchain</div>
+                </a>
+            </div>
+            <div class="modal-footer">
+                <a class="modal-link-btn" href="https://github.com/justadudeinbulgaria/MeteorBounce/blob/main/LiquidBounce/CREDITS.md" target="_blank" rel="noopener noreferrer">Full CREDITS.md →</a>
+                <button type="button" class="modal-close-btn" data-close-modal>Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script type="module" src="site/app.js"></script>
+</body>
+</html>
