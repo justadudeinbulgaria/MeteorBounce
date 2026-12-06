@@ -69,12 +69,14 @@
   .chip-row {
     display: flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 8px;
   }
 
   .chip {
     display: flex;
     align-items: center;
+    flex-shrink: 0;
     gap: 7px;
     height: 32px;
     box-sizing: border-box;

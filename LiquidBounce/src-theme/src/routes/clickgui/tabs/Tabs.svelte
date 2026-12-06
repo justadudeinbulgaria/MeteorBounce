@@ -4,6 +4,7 @@
     import {listen} from "../../../integration/ws";
     import type {KeyboardKeyEvent} from "../../../integration/events";
     import {focusedFieldHasText, isClickGuiScreen} from "../../../util/utils";
+    import {antiCheatPanelOpen, shortcutsOpen} from "../clickgui_store";
 
     type Tab = {
         title: string;
@@ -43,6 +44,7 @@
 
     // Tab switches tabs unless a field with text has focus (then it belongs to that field, e.g. search)
     function handleWindowKeyDown(e: KeyboardEvent) {
+        if ($antiCheatPanelOpen || $shortcutsOpen) return;
         if (e.key === "Tab" && !focusedFieldHasText()) {
             e.preventDefault();
             switchTab(!e.shiftKey);
@@ -50,6 +52,7 @@
     }
 
     listen("keyboardKey", (e: KeyboardKeyEvent) => {
+        if ($antiCheatPanelOpen || $shortcutsOpen) return;
         if (!isClickGuiScreen(e.screen) || e.action === 0) return;
         if (e.key === "key.keyboard.tab" && !focusedFieldHasText()) {
             const isShift = (e.mods & 1) !== 0;

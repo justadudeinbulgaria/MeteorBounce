@@ -22,6 +22,7 @@ package net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.accountRoutes
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.antiCheatRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.bridgeRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.baritoneRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.elytraRoutes
@@ -77,6 +78,7 @@ internal fun Route.registerInteropFunctions() = route("/api/v1/client") {
     screenshotRoutes()
     bridgeRoutes()
     mcpControlRoutes()
+    antiCheatRoutes()
     interconnectRoutes()
     smartRoutes()
     baritoneRoutes()

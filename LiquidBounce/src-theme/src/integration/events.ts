@@ -17,6 +17,7 @@ import type {
     TextComponent,
 } from "./types";
 import type {BaritoneStatusEvent} from "./baritone";
+import type {AntiCheatStatusEvent} from "./anticheat";
 import type {SmartAutomationEvent} from "./smart";
 
 
@@ -32,6 +33,7 @@ export interface EventMap {
     moduleActivation: ModuleActivationEvent;
     moduleToggle: ModuleToggleEvent;
     baritoneStatus: BaritoneStatusEvent;
+    antiCheatStatus: AntiCheatStatusEvent;
     smartAutomation: SmartAutomationEvent;
     refreshArrayList: void;
     notification: NotificationEvent;

@@ -29,6 +29,7 @@ import net.ccbluex.liquidbounce.event.events.AccountManagerLoginResultEvent
 import net.ccbluex.liquidbounce.event.events.AccountManagerMessageEvent
 import net.ccbluex.liquidbounce.event.events.AccountManagerRemovalResultEvent
 import net.ccbluex.liquidbounce.event.events.AllowAutoJumpEvent
+import net.ccbluex.liquidbounce.event.events.AntiCheatStatusEvent
 import net.ccbluex.liquidbounce.event.events.AttackEntityEvent
 import net.ccbluex.liquidbounce.event.events.BedStateChangeEvent
 import net.ccbluex.liquidbounce.event.events.BlinkPacketEvent
@@ -258,6 +259,7 @@ internal val ALL_EVENT_CLASSES: Array<Class<out Event>> = arrayOf(
     ClickGuiScaleChangeEvent::class.java,
     ThemeColorChangeEvent::class.java,
     BaritoneStatusEvent::class.java,
+    AntiCheatStatusEvent::class.java,
     SmartAutomationEvent::class.java,
     BaritoneTaskEvent::class.java,
     BrowserUrlChangeEvent::class.java,

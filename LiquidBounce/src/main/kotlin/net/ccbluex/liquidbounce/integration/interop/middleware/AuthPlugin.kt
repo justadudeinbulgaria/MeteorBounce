@@ -141,7 +141,7 @@ private fun isMcpTokenAuthenticated(call: ApplicationCall, mcpToken: String?): B
 private val SENSITIVE_SEGMENTS = setOf(
     "command", "exit", "browse", "browsepath", "filedialog", "clipboard",
     "session", "login", "logout", "cracked", "chat", "mcp", "update",
-    "companions"
+    "companions", "anticheat"
 )
 
 internal fun isSensitiveInteropUri(uri: String): Boolean {

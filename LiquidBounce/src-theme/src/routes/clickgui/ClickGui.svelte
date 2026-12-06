@@ -8,6 +8,7 @@
     import {getCategories, getModules} from "../../integration/rest";
     import {groupByCategory} from "../../integration/util";
     import {
+        antiCheatPanelOpen,
         categoryEngine,
         enabledOnly,
         engineFilter,
@@ -27,7 +28,7 @@
 
     /** ↓ with nothing focused steps into the first module of an open panel */
     function handleWindowKeyDown(e: KeyboardEvent) {
-        if (e.key !== "ArrowDown" || !nothingFocused() || $shortcutsOpen) return;
+        if (e.key !== "ArrowDown" || !nothingFocused() || $shortcutsOpen || $antiCheatPanelOpen) return;
         // The ClickGUI stays mounted (hidden) behind other tabs: only a row that is on screen counts
         const row = Array.from(document.querySelectorAll<HTMLElement>(".panel .modules.expanded .module > .name"))
             .find(r => r.getClientRects().length > 0);
@@ -45,6 +46,7 @@
     import PanelToolbar from "./PanelToolbar.svelte";
     import ConflictBanner from "./ConflictBanner.svelte";
     import ShortcutHelp from "./ShortcutHelp.svelte";
+    import AntiCheatPanel from "./AntiCheatPanel.svelte";
 
     let modules = $state<Module[]>([]);
     let icons = $state<Record<string, string>>({});
@@ -119,6 +121,9 @@
         <ConflictBanner/>
         {#if $shortcutsOpen}
             <ShortcutHelp/>
+        {/if}
+        {#if $antiCheatPanelOpen}
+            <AntiCheatPanel/>
         {/if}
 
         <!-- Remount on filter change so panels load that view's layout -->

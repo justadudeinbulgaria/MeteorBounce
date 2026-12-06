@@ -78,6 +78,9 @@ export const arrangeRequest: Writable<number> = writable(0);
 /** The keyboard shortcuts overlay is open */
 export const shortcutsOpen: Writable<boolean> = writable(false);
 
+/** The Anti-Cheat identification & adaptation modal is open */
+export const antiCheatPanelOpen: Writable<boolean> = writable(false);
+
 /** Show only modules that are on (toolbar toggle) */
 export const enabledOnly: Writable<boolean> = writable(localStorage.getItem("clickgui.enabledOnly") === "true");
 

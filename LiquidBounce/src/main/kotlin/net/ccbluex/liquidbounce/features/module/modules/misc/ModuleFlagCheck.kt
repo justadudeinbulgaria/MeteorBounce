@@ -30,20 +30,19 @@ import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.event.tickHandler
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleCategories
-import net.ccbluex.liquidbounce.features.module.ModuleManager
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatProfile
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
+import net.ccbluex.liquidbounce.frankenstein.anticheat.PositionPacketOutcome
 import net.ccbluex.liquidbounce.render.engine.type.Color4b
 import net.ccbluex.liquidbounce.utils.client.MessageMetadata
 import net.ccbluex.liquidbounce.utils.client.chat
 import net.ccbluex.liquidbounce.utils.client.notification
-import net.ccbluex.liquidbounce.utils.client.regular
 import net.ccbluex.liquidbounce.utils.math.Easing
 import net.ccbluex.liquidbounce.utils.render.WireframePlayer
 import net.minecraft.network.protocol.common.ClientboundDisconnectPacket
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket
 import net.minecraft.world.phys.Vec3
 import org.apache.commons.lang3.StringUtils
-import java.util.ArrayDeque
-import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.time.Duration.Companion.seconds
 
@@ -76,14 +75,45 @@ object ModuleFlagCheck : ClientModule(
     val flagThreshold by int("FlagThreshold", 3, 1..10, "flags")
     val timeWindowMs by int("TimeWindow", 4000, 1000..15000, "ms")
 
-    val currentPreset by enumChoice("AntiCheatPreset", AntiCheatPreset.GRIM_AC).also(::tagBy)
+    private val presetValue = enumChoice("AntiCheatPreset", AntiCheatPreset.GRIM_AC).also(::tagBy)
+    val currentPreset: AntiCheatPreset by presetValue
 
     enum class AntiCheatPreset(override val tag: String) : Tagged {
         GRIM_AC("GrimAC"),
+        NCP("NoCheatPlus"),
+        ANARCHY_STRICT("Anarchy Strict"),
         VULCAN("Vulcan"),
         POLAR("Polar"),
+        INTAVE("Intave"),
+        MATRIX("Matrix"),
+        SPARTAN("Spartan"),
         HYPIXEL("Hypixel"),
+        VANILLA("Vanilla"),
         CUSTOM("Custom")
+    }
+
+    /**
+     * Synchronizes [currentPreset] with the live active profile tracked by [AntiCheatService].
+     */
+    fun syncPresetFromService(profile: AntiCheatProfile) {
+        val mapped = when (profile) {
+            AntiCheatProfile.GRIM_AC -> AntiCheatPreset.GRIM_AC
+            AntiCheatProfile.NCP -> AntiCheatPreset.NCP
+            AntiCheatProfile.ANARCHY_STRICT -> AntiCheatPreset.ANARCHY_STRICT
+            AntiCheatProfile.VULCAN -> AntiCheatPreset.VULCAN
+            AntiCheatProfile.POLAR -> AntiCheatPreset.POLAR
+            AntiCheatProfile.INTAVE -> AntiCheatPreset.INTAVE
+            AntiCheatProfile.MATRIX -> AntiCheatPreset.MATRIX
+            AntiCheatProfile.SPARTAN -> AntiCheatPreset.SPARTAN
+            AntiCheatProfile.HYPIXEL -> AntiCheatPreset.HYPIXEL
+            AntiCheatProfile.VANILLA -> AntiCheatPreset.VANILLA
+            AntiCheatProfile.KARHU, AntiCheatProfile.VERUS -> AntiCheatPreset.CUSTOM
+            AntiCheatProfile.AUTO, AntiCheatProfile.UNKNOWN -> null
+        } ?: return
+
+        if (presetValue.get() != mapped) {
+            presetValue.set(mapped)
+        }
     }
 
     private object ResetFlags : ToggleableValueGroup(this, "ResetFlags", true) {
@@ -150,10 +180,6 @@ object ModuleFlagCheck : ClientModule(
     }
 
     private val flagCount = atomic(0)
-    private var lastYaw = 0F
-    private var lastPitch = 0F
-
-    private val recentFlagTimestamps = ArrayDeque<Long>()
 
     @Volatile
     var lastSetbackDelta: Vec3 = Vec3.ZERO
@@ -164,96 +190,53 @@ object ModuleFlagCheck : ClientModule(
         private set
 
     val totalFlags: Int
-        get() = flagCount.value
+        get() = AntiCheatService.culpritTracker.getRealFlagsTotal() + flagCount.value
 
     val flagRatePerMinute: Float
-        get() {
-            val now = System.currentTimeMillis()
-            cleanOldTimestamps(now)
-            return (recentFlagTimestamps.size * (60000.0f / timeWindowMs.coerceAtLeast(1000)))
-        }
-
-    private fun cleanOldTimestamps(now: Long) {
-        val window = timeWindowMs.toLong()
-        while (recentFlagTimestamps.isNotEmpty() && now - recentFlagTimestamps.first > window) {
-            recentFlagTimestamps.removeFirst()
-        }
-    }
+        get() = AntiCheatService.culpritTracker.getFlagRatePerMinute(System.currentTimeMillis())
 
     @Suppress("unused")
     private val packetHandler = handler<PacketEvent> { event ->
-        if (player.tickCount <= 25) {
-            return@handler
-        }
-
         when (val packet = event.packet) {
             is ClientboundPlayerPositionPacket -> {
-                val change = packet.change
-                val deltaYaw = calculateAngleDelta(change.yRot, lastYaw)
-                val deltaPitch = calculateAngleDelta(change.xRot, lastPitch)
-                val now = System.currentTimeMillis()
-
-                flagCount.incrementAndGet()
-                recentFlagTimestamps.addLast(now)
-                cleanOldTimestamps(now)
-
-                val playerPos = player.position()
-                val targetPos = change.position
-                lastSetbackDelta = Vec3(
-                    targetPos.x - playerPos.x,
-                    targetPos.y - playerPos.y,
-                    targetPos.z - playerPos.z
+                AntiCheatService.handlePositionPacket(
+                    packet = packet,
+                    allowAutoDisable = autoDisableMovement,
+                    onRealSetbackOnClientThread = { outcome ->
+                        onRealSetbackDetected(packet, outcome)
+                    },
                 )
-                lastSetbackTime = now
-
-                if (deltaYaw >= 90 || deltaPitch >= 90) {
-                    alert(AlertReason.FORCEROTATE, "(${deltaYaw.roundToLong()}° | ${deltaPitch.roundToLong()}°)")
-                } else {
-                    alert(AlertReason.LAGBACK)
-                }
-
-                // Auto-recovery: reset velocity to prevent continuous rubberbanding
-                if (autoResetVelocity) {
-                    player.deltaMovement = Vec3.ZERO
-                }
-
-                // Auto-disable movement modules if threshold reached in time window
-                if (autoDisableMovement && recentFlagTimestamps.size >= flagThreshold) {
-                    triggerWatchdogDisables()
-                }
-
-                Render.reset()
-                val position = change.position
-                Render.wireframePlayer.setPosRot(position.x, position.y, position.z, change.yRot, change.xRot)
-
-                lastYaw = player.yHeadRot
-                lastPitch = player.xRot
             }
 
             is ClientboundDisconnectPacket -> {
                 flagCount.getAndSet(0)
-                recentFlagTimestamps.clear()
             }
         }
     }
 
-    private fun triggerWatchdogDisables() {
-        val disabledModules = mutableListOf<String>()
+    private fun onRealSetbackDetected(packet: ClientboundPlayerPositionPacket, outcome: PositionPacketOutcome) {
+        val now = System.currentTimeMillis()
+        lastSetbackDelta = outcome.deltaPos
+        lastSetbackTime = now
 
-        for (module in ModuleManager) {
-            if (module.enabled && (module.category == ModuleCategories.MOVEMENT ||
-                    WATCHDOG_DISRUPTIVE_NAMES.any { module.name.lowercase().contains(it) })) {
-                module.enabled = false
-                disabledModules.add(module.name)
-            }
+        if (outcome.forcedRotation) {
+            alert(
+                AlertReason.FORCEROTATE,
+                "(${outcome.deltaYaw.roundToLong()}° | ${outcome.deltaPitch.roundToLong()}°)",
+            )
+        } else {
+            alert(AlertReason.LAGBACK)
         }
 
-        if (disabledModules.isNotEmpty()) {
-            val listStr = disabledModules.joinToString(", ")
-            chat(regular("§c[Watchdog] §eMultiple setbacks detected! Auto-disabled: §f$listStr"))
-            notification("Watchdog Triggered", "Disabled: $listStr", NotificationEvent.Severity.ERROR)
-            recentFlagTimestamps.clear()
+        // Auto-recovery: reset velocity to prevent continuous rubberbanding
+        if (autoResetVelocity) {
+            player.deltaMovement = Vec3.ZERO
         }
+
+        val change = packet.change
+        Render.reset()
+        val position = change.position
+        Render.wireframePlayer.setPosRot(position.x, position.y, position.z, change.yRot, change.xRot)
     }
 
     @Suppress("unused")
@@ -288,10 +271,11 @@ object ModuleFlagCheck : ClientModule(
     }
 
     private fun alert(reason: AlertReason, extra: String? = null) {
+        val count = totalFlags
         val message = if (StringUtils.isEmpty(extra)) {
-            message("alert", message(reason.key), flagCount)
+            message("alert", message(reason.key), count)
         } else {
-            message("alertWithExtra", message(reason.key), extra!!, flagCount)
+            message("alertWithExtra", message(reason.key), extra!!, count)
         }
 
         if (notification) {
@@ -301,13 +285,6 @@ object ModuleFlagCheck : ClientModule(
         if (chatMessage) {
             chat(message, metadata = MessageMetadata(id = "$name#${reason.key}"))
         }
-    }
-
-    private fun calculateAngleDelta(newAngle: Float, oldAngle: Float): Float {
-        var delta = newAngle - oldAngle
-        if (delta > 180) delta -= 360
-        if (delta < -180) delta += 360
-        return abs(delta)
     }
 
     @Suppress("SpellCheckingInspection")

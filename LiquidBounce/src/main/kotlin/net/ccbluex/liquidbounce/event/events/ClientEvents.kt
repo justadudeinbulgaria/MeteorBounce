@@ -28,6 +28,7 @@ import net.ccbluex.liquidbounce.config.types.list.Tagged
 import net.ccbluex.liquidbounce.event.CancellableEvent
 import net.ccbluex.liquidbounce.event.Event
 import net.ccbluex.liquidbounce.features.addon.AddonApi
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatStatusDto
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneStatus
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneStatusView
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneTransition
@@ -50,6 +51,10 @@ import net.minecraft.world.level.block.Block
 /** Sent to the web UI when Baritone's status changed, at most four times a second */
 @Tag("baritoneStatus")
 class BaritoneStatusEvent(val status: BaritoneStatusView) : Event(), WebSocketEvent
+
+/** Sent to the web UI when anti-cheat detection, active adaptation, or watchdog status changes */
+@Tag("antiCheatStatus")
+class AntiCheatStatusEvent(val status: AntiCheatStatusDto) : Event(), WebSocketEvent
 
 /** Sent to the web UI when the Smart Automation state changed, at most four times a second */
 @Tag("smartAutomation")

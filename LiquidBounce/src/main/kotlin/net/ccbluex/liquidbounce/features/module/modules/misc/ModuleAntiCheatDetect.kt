@@ -20,6 +20,7 @@ package net.ccbluex.liquidbounce.features.module.modules.misc
 
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleCategories
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatProfile
 import net.ccbluex.liquidbounce.utils.client.ServerObserver
 import net.ccbluex.liquidbounce.utils.client.chat
 import net.ccbluex.liquidbounce.utils.client.regular
@@ -51,8 +52,17 @@ object ModuleAntiCheatDetect : ClientModule("AntiCheatDetect", ModuleCategories.
     }
 
     private fun alertAboutAntiCheat() {
-        val antiCheat = ServerObserver.guessAntiCheat(mc.currentServer?.ip) ?: return
-        chat(regular(message("detected", variable(antiCheat))))
+        val report = ServerObserver.analyzeAntiCheat(mc.currentServer?.ip)
+        if (report.detectedProfile == AntiCheatProfile.UNKNOWN && report.evidence.isEmpty()) {
+            return
+        }
+        val topEvidence = report.evidence.firstOrNull()?.summary
+        val summary = if (topEvidence != null) {
+            "${report.detectedProfile.displayName} (${report.confidence}% — $topEvidence)"
+        } else {
+            "${report.detectedProfile.displayName} (${report.confidence}%)"
+        }
+        chat(regular(message("detected", variable(summary))))
     }
 
 }

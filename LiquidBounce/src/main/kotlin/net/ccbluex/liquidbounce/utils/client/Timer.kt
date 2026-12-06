@@ -23,6 +23,7 @@ import net.ccbluex.liquidbounce.event.events.GameTickEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.addon.AddonApi
 import net.ccbluex.liquidbounce.features.module.ClientModule
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatPacketHygiene
 import net.ccbluex.liquidbounce.utils.client.Timer.requestTimerSpeed
 import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention.FIRST_PRIORITY
 import net.ccbluex.liquidbounce.utils.kotlin.Priority
@@ -32,11 +33,19 @@ import net.ccbluex.liquidbounce.utils.kotlin.Priority
 object Timer : EventListener {
     private val requestHandler = RequestHandler<Float>()
 
+    internal val rawTimerSpeed: Float
+        get() = requestHandler.getActiveRequestValue() ?: 1.0f
+
     /**
      * You cannot set this manually. Use [requestTimerSpeed] instead.
      */
     val timerSpeed: Float
-        get() = requestHandler.getActiveRequestValue() ?: 1.0f
+        get() {
+            val speed = rawTimerSpeed
+            if (!speed.isFinite()) return 1.0f
+            val ceiling = AntiCheatPacketHygiene.currentTimerCeiling()
+            return if (ceiling != null && speed > ceiling) ceiling else speed
+        }
 
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent>(priority = FIRST_PRIORITY) {

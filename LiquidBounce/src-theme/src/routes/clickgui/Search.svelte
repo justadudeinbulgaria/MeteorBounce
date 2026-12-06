@@ -4,7 +4,13 @@
     import {isTextEntry} from "../../util/utils";
     import {listen} from "../../integration/ws";
     import type {ClickGuiValueChangeEvent, KeyboardKeyEvent, ModuleToggleEvent} from "../../integration/events";
-    import {highlightModuleName, interconnectFamilyMap, updateInterconnectModuleState} from "./clickgui_store";
+    import {
+        antiCheatPanelOpen,
+        highlightModuleName,
+        interconnectFamilyMap,
+        shortcutsOpen,
+        updateInterconnectModuleState
+    } from "./clickgui_store";
     import {onMount} from "svelte";
     import {convertToSpacedString, spaceSeperatedNames} from "../../theme/theme_config";
     import {isClickGuiScreen} from "../../util/utils";
@@ -52,6 +58,11 @@
         if (module.lowerAliases.some(a => a.includes(compactQuery))) return 2;
         if (phraseQuery.length >= 3 && module.lowerDescription.includes(phraseQuery)) return 3;
         return -1;
+    }
+
+    $: if ($antiCheatPanelOpen || $shortcutsOpen) {
+        hasFocus = false;
+        searchInputElement?.blur();
     }
 
     $: if (searchableModules.length > 0 && query) {
@@ -131,7 +142,7 @@
     }
 
     async function handleKeyDown(e: KeyboardKeyEvent) {
-        if (!isClickGuiScreen(e.screen) || !isShown()) {
+        if ($antiCheatPanelOpen || $shortcutsOpen || !isClickGuiScreen(e.screen) || !isShown()) {
             return;
         }
 
@@ -248,7 +259,7 @@
     }
 
     function handleWindowKeyDown(e: KeyboardEvent) {
-        if (!isShown()) return;
+        if ($antiCheatPanelOpen || $shortcutsOpen || !isShown()) return;
         const isSlash = e.key === "/";
         const isCtrlF = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f";
 
@@ -284,7 +295,7 @@
         const clickGuiSettings = await getModuleSettings("ClickGUI");
         applyValues(clickGuiSettings);
 
-        if (autoFocus) {
+        if (autoFocus && !$antiCheatPanelOpen && !$shortcutsOpen) {
             searchInputElement.focus();
         }
     });
@@ -315,7 +326,9 @@
         class:has-results={query}
         class:has-focus={hasFocus}
         bind:this={searchContainerElement}
-        on:mouseenter={() => hasFocus = true}
+        on:mouseenter={() => {
+            if (!$antiCheatPanelOpen && !$shortcutsOpen) hasFocus = true;
+        }}
         on:mouseleave={handleMouseOut}
 >
     <div class="search-input-wrapper">

@@ -23,12 +23,19 @@ import net.ccbluex.liquidbounce.api.thirdparty.IpInfoApi
 import net.ccbluex.liquidbounce.config.types.list.Tagged
 import net.ccbluex.liquidbounce.event.EventListener
 import net.ccbluex.liquidbounce.event.events.DisconnectEvent
+import net.ccbluex.liquidbounce.event.events.GameTickEvent
 import net.ccbluex.liquidbounce.event.events.PacketEvent
 import net.ccbluex.liquidbounce.event.events.ServerConnectEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.event.waitMatchesWithTimeout
 import net.ccbluex.liquidbounce.features.module.modules.exploit.ModulePlugins
 import net.ccbluex.liquidbounce.features.module.modules.misc.ModuleAntiCheatDetect
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatProfile
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatReport
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatScorer
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatSignals
+import net.ccbluex.liquidbounce.frankenstein.anticheat.PingSample
+import net.ccbluex.liquidbounce.frankenstein.anticheat.SetbackHint
 import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention.FIRST_PRIORITY
 import net.ccbluex.liquidbounce.utils.text.asPlainText
 import net.minecraft.ChatFormatting
@@ -42,13 +49,17 @@ import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket
 import net.minecraft.network.protocol.common.ClientboundPingPacket
 import net.minecraft.network.protocol.configuration.ClientboundSelectKnownPacks
 import net.minecraft.network.protocol.game.ClientboundCommandSuggestionsPacket
+import net.minecraft.network.protocol.game.ClientboundCommandsPacket
 import net.minecraft.network.protocol.game.ClientboundLoginPacket
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket
+import net.minecraft.network.protocol.game.ClientboundSystemChatPacket
 import net.minecraft.network.protocol.game.ServerboundCommandSuggestionPacket
 import net.minecraft.network.protocol.login.ClientboundHelloPacket
 import net.minecraft.resources.Identifier
 import java.net.InetAddress
-import java.util.TreeSet
+import java.util.NavigableSet
+import java.util.concurrent.ConcurrentSkipListSet
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.random.Random
 import kotlin.time.Duration
 
@@ -71,18 +82,67 @@ object ServerObserver : EventListener {
         "negativity"
     )
 
+    @Volatile
     var serverInfo: ServerData? = null
         private set
+    @Volatile
     var serverAddress: ServerAddress? = null
         private set
     var serverId: String? = null
         private set
     var serverType: ServerType? = null
         private set
-    val payloadChannels: TreeSet<Identifier> = TreeSet<Identifier>()
+    val payloadChannels: NavigableSet<Identifier> = ConcurrentSkipListSet()
 
-    val transactions = mutableListOf<Int>()
+    val transactions: MutableList<Int> = CopyOnWriteArrayList()
+    @Volatile
     var isCapturingTransactions = false
+
+    private const val MAX_PING_HISTORY = 32
+    private const val INITIAL_PING_LIMIT = 8
+    private const val MAX_CHAT_HINTS = 8
+    private const val MAX_CHAT_HINT_LENGTH = 160
+    private const val MAX_SETBACK_HINTS = 8
+    private const val PING_NOTIFY_INTERVAL = 64
+
+    private val signalLock = Any()
+    private val pingHistoryDeque = ArrayDeque<PingSample>(MAX_PING_HISTORY)
+    private val initialPingsBuffer = mutableListOf<PingSample>()
+    private val commandRootsSet = LinkedHashSet<String>()
+    private val chatHintsDeque = ArrayDeque<String>(MAX_CHAT_HINTS)
+    private val setbackHintsDeque = ArrayDeque<SetbackHint>(MAX_SETBACK_HINTS)
+    private var totalPingsReceived = 0
+    private var notifiedInitialTransactions = false
+    private var noPingGraceNotified = false
+
+    @Volatile
+    private var isConnectedSession = false
+    @Volatile
+    private var pendingCommandRootCapture = false
+    @Volatile
+    private var cachedServerBrand: String? = null
+    @Volatile
+    private var cachedIsSingleplayer = false
+    @Volatile
+    private var cachedCurrentServerIp: String? = null
+
+    @Volatile
+    var loginTimestampMs: Long = 0L
+        private set
+
+    val pingHistory: List<PingSample>
+        get() = synchronized(signalLock) { pingHistoryDeque.toList() }
+
+    val commandRoots: Set<String>
+        get() = synchronized(signalLock) { commandRootsSet.toSet() }
+
+    val chatHints: List<String>
+        get() = synchronized(signalLock) { chatHintsDeque.toList() }
+
+    val setbackHints: List<SetbackHint>
+        get() = synchronized(signalLock) { setbackHintsDeque.toList() }
+
+    val onSignalsUpdated: CopyOnWriteArrayList<() -> Unit> = CopyOnWriteArrayList()
 
     // defines how many packets are recorded to get the average
     private const val AVERAGE_OF = 15
@@ -90,6 +150,7 @@ object ServerObserver : EventListener {
     // stores last intervals between WorldTimeUpdateS2CPackets
     private val intervals = ArrayDeque<Double>(AVERAGE_OF + 1)
     private val chronometer = Chronometer()
+    @Volatile
     private var wasDisconnected = true
 
     var tps = Double.NaN
@@ -99,6 +160,7 @@ object ServerObserver : EventListener {
     var hostingInformation: IpInfoApi.IpData? = null
         private set
 
+    @Volatile
     var plugins: Set<String>? = null
         private set
 
@@ -172,6 +234,7 @@ object ServerObserver : EventListener {
                 null
             }
         }
+        notifySignalsUpdated()
         return !this.plugins.isNullOrEmpty()
     }
 
@@ -261,20 +324,57 @@ object ServerObserver : EventListener {
              */
             is ClientboundCustomPayloadPacket -> {
                 val payload = packet.payload
-                payloadChannels.add(payload.type().id)
-            }
-
-            is ClientboundPingPacket -> if (isCapturingTransactions) {
-                transactions.add(packet.id)
-                if (transactions.size >= 5) {
-                    ModuleAntiCheatDetect.completed()
-                    isCapturingTransactions = false
+                if (payloadChannels.add(payload.type().id)) {
+                    notifySignalsUpdated()
                 }
             }
 
+            is ClientboundPingPacket -> handlePingPacket(packet)
+
             is ClientboundLoginPacket -> {
-                transactions.clear()
-                isCapturingTransactions = true
+                this.plugins = null
+                this.payloadChannels.clear()
+                this.cachedServerBrand = null
+                this.cachedIsSingleplayer = false
+                this.cachedCurrentServerIp = null
+                synchronized(signalLock) {
+                    transactions.clear()
+                    pingHistoryDeque.clear()
+                    initialPingsBuffer.clear()
+                    commandRootsSet.clear()
+                    chatHintsDeque.clear()
+                    setbackHintsDeque.clear()
+                    totalPingsReceived = 0
+                    notifiedInitialTransactions = false
+                    noPingGraceNotified = false
+                    isCapturingTransactions = true
+                    loginTimestampMs = System.currentTimeMillis()
+                }
+                this.pendingCommandRootCapture = true
+                this.isConnectedSession = true
+                notifySignalsUpdated()
+            }
+
+            is ClientboundCommandsPacket -> {
+                // Schedule passive command-root capture on the next render tick after MC 26.2 PacketProcessor
+                // has applied the incoming command tree to mc.connection.commands.
+                this.pendingCommandRootCapture = true
+            }
+
+            is ClientboundSystemChatPacket -> {
+                if (!packet.overlay()) {
+                    val matched = AntiCheatScorer.extractMatchingChatHint(packet.content().string)
+                        ?.take(MAX_CHAT_HINT_LENGTH)
+                    if (matched != null) {
+                        synchronized(signalLock) {
+                            if (chatHintsDeque.size >= MAX_CHAT_HINTS) {
+                                chatHintsDeque.removeFirst()
+                            }
+                            chatHintsDeque.addLast(matched)
+                        }
+                        notifySignalsUpdated()
+                    }
+                }
             }
 
         }
@@ -282,7 +382,67 @@ object ServerObserver : EventListener {
     }
 
     @Suppress("unused")
+    private val tickHandler = handler<GameTickEvent> {
+        if (!isConnectedSession) return@handler
+        val conn = mc.connection ?: return@handler
+
+        val nextBrand = conn.serverBrand()
+        val singleplayer = mc.hasSingleplayerServer() || mc.isLocalServer
+        val nextServerIp = mc.currentServer?.ip
+        val metadataChanged = nextBrand != cachedServerBrand ||
+            singleplayer != cachedIsSingleplayer ||
+            nextServerIp != cachedCurrentServerIp
+        cachedServerBrand = nextBrand
+        cachedIsSingleplayer = singleplayer
+        cachedCurrentServerIp = nextServerIp
+
+        if (pendingCommandRootCapture) {
+            pendingCommandRootCapture = false
+            val liveRoots = conn.commands.root.children.mapTo(LinkedHashSet()) { it.name }
+            val changed = synchronized(signalLock) {
+                if (liveRoots != commandRootsSet) {
+                    commandRootsSet.clear()
+                    commandRootsSet.addAll(liveRoots)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (changed) {
+                notifySignalsUpdated()
+            }
+        } else if (metadataChanged) {
+            notifySignalsUpdated()
+        }
+
+        val now = System.currentTimeMillis()
+        val graceExpired = synchronized(signalLock) {
+            val elapsed = if (loginTimestampMs > 0L) now - loginTimestampMs else 0L
+            if (!singleplayer &&
+                !noPingGraceNotified &&
+                loginTimestampMs > 0L &&
+                pingHistoryDeque.isEmpty() &&
+                elapsed >= AntiCheatSignals.NO_PING_GRACE_MS
+            ) {
+                noPingGraceNotified = true
+                true
+            } else {
+                false
+            }
+        }
+        if (graceExpired) {
+            ModuleAntiCheatDetect.completed()
+            notifySignalsUpdated()
+        }
+    }
+
+    @Suppress("unused")
     private val disconnectHandler = handler<DisconnectEvent> {
+        this.isConnectedSession = false
+        this.pendingCommandRootCapture = false
+        this.cachedServerBrand = null
+        this.cachedIsSingleplayer = false
+        this.cachedCurrentServerIp = null
         this.wasDisconnected = true
         this.intervals.clear()
         this.tps = Double.NaN
@@ -295,57 +455,177 @@ object ServerObserver : EventListener {
         this.serverId = null
         this.serverType = null
         this.payloadChannels.clear()
-        this.transactions.clear()
+        synchronized(signalLock) {
+            this.transactions.clear()
+            this.pingHistoryDeque.clear()
+            this.initialPingsBuffer.clear()
+            this.commandRootsSet.clear()
+            this.chatHintsDeque.clear()
+            this.setbackHintsDeque.clear()
+            this.totalPingsReceived = 0
+            this.notifiedInitialTransactions = false
+            this.noPingGraceNotified = false
+            this.isCapturingTransactions = false
+            this.loginTimestampMs = 0L
+        }
+        notifySignalsUpdated()
     }
 
     /**
-     * Reference: https://github.com/CCBlueX/LiquidBounce/blob/legacy/src/main/java/net/ccbluex/liquidbounce/features/module/modules/misc/AnticheatDetector.kt
-     * @author RtxOP
+     * Records a confirmed anti-cheat setback hint for multi-signal correlation.
      */
-    fun guessAntiCheat(address: String?): String? {
-        if (transactions.size < 5) {
-            return null
+    fun recordSetbackHint(hint: SetbackHint) {
+        synchronized(signalLock) {
+            if (setbackHintsDeque.size >= MAX_SETBACK_HINTS) {
+                setbackHintsDeque.removeFirst()
+            }
+            setbackHintsDeque.addLast(hint)
+        }
+        notifySignalsUpdated()
+    }
+
+    /**
+     * Builds an immutable snapshot of all passively observed server anti-cheat signals.
+     * Side-effect free and safe to invoke from render, Netty, or Ktor HTTP threads.
+     */
+    fun collectAntiCheatSignals(
+        addressOverride: String? = null,
+        manualOverride: AntiCheatProfile? = null
+    ): AntiCheatSignals {
+        val nowMs = System.currentTimeMillis()
+        val onRenderThread = runCatching { mc.isSameThread }.getOrDefault(false)
+        val hasLiveConnection = !onRenderThread || runCatching { mc.connection != null }.getOrDefault(false)
+
+        val loginTs: Long
+        val pings: List<PingSample>
+        val initialPings: List<PingSample>
+        val storedRoots: Set<String>
+        val chats: List<String>
+        val setbacks: List<SetbackHint>
+        synchronized(signalLock) {
+            loginTs = loginTimestampMs
+            pings = pingHistoryDeque.toList()
+            initialPings = initialPingsBuffer.toList()
+            storedRoots = commandRootsSet.toSet()
+            chats = chatHintsDeque.toList()
+            setbacks = setbackHintsDeque.toList()
         }
 
-        val diffs = transactions.windowed(2) { it[1] - it[0] }
-        val first = transactions.first()
+        val overrideAddress = addressOverride?.takeIf { it.isNotBlank() }
+        if (!isConnectedSession || loginTs == 0L || !hasLiveConnection) {
+            return AntiCheatSignals(
+                serverAddress = overrideAddress,
+                manualOverride = manualOverride,
+                nowMs = nowMs
+            )
+        }
 
-        return when {
-            address?.endsWith("hypixel.net", true) == true -> "Watchdog"
+        val singleplayer = if (onRenderThread) {
+            runCatching { mc.hasSingleplayerServer() || mc.isLocalServer }.getOrDefault(cachedIsSingleplayer)
+        } else {
+            cachedIsSingleplayer
+        }
+        val brand = if (onRenderThread) {
+            runCatching { mc.connection?.serverBrand() }.getOrNull() ?: cachedServerBrand
+        } else {
+            cachedServerBrand
+        }
+        val liveIp = if (onRenderThread) runCatching { mc.currentServer?.ip }.getOrNull() else null
+        val roots = if (storedRoots.isEmpty() && onRenderThread) {
+            runCatching {
+                mc.connection?.commands?.root?.children?.mapTo(LinkedHashSet()) { it.name }.orEmpty()
+            }.getOrDefault(emptySet())
+        } else {
+            storedRoots
+        }
 
-            diffs.all { it == diffs.first() } -> when (diffs.first()) {
-                1 -> when (first) {
-                    in -23772..-23762 -> "Vulcan"
-                    in 95..105, in -20005..-19995 -> "Matrix"
-                    in -32773..-32762 -> "Grizzly"
-                    else -> "Verus"
-                }
-                -1 -> when {
-                    first in -8287..-8280 -> "Errata"
-                    first < -3000 -> "Intave"
-                    first in -5..0 -> "Grim"
-                    first in -3000..-2995 -> "Karhu"
-                    else -> "Polar"
-                }
-                else -> null
+        return AntiCheatSignals(
+            serverAddress = overrideAddress ?: liveIp ?: cachedCurrentServerIp ?: serverAddress?.host ?: serverInfo?.ip,
+            serverBrand = brand,
+            isSingleplayer = singleplayer,
+            payloadChannels = payloadChannels.mapTo(LinkedHashSet()) { it.toString() },
+            pingHistory = pings,
+            initialPings = initialPings,
+            commandRoots = roots,
+            plugins = plugins?.toSet().orEmpty(),
+            setbackHints = setbacks,
+            chatHints = chats,
+            connectedDurationMs = (nowMs - loginTs).coerceAtLeast(0L),
+            manualOverride = manualOverride,
+            nowMs = nowMs
+        )
+    }
+
+    /**
+     * Runs the deterministic multi-signal [AntiCheatScorer] over the live server snapshot.
+     */
+    fun analyzeAntiCheat(
+        addressOverride: String? = null,
+        manualOverride: AntiCheatProfile? = null
+    ): AntiCheatReport = AntiCheatScorer.score(
+        collectAntiCheatSignals(addressOverride = addressOverride, manualOverride = manualOverride)
+    )
+
+    /**
+     * Legacy string summary delegating to the multi-signal [AntiCheatScorer].
+     */
+    fun guessAntiCheat(address: String?): String? {
+        val report = analyzeAntiCheat(addressOverride = address)
+        return if (report.detectedProfile == AntiCheatProfile.UNKNOWN && report.evidence.isEmpty()) {
+            null
+        } else {
+            report.detectedProfile.displayName
+        }
+    }
+
+    private fun handlePingPacket(packet: ClientboundPingPacket) {
+        val sample = PingSample(id = packet.id, timestampMs = System.currentTimeMillis())
+        var triggerModuleCompleted = false
+        var shouldNotify = false
+
+        synchronized(signalLock) {
+            isCapturingTransactions = true
+            val prevId = pingHistoryDeque.lastOrNull()?.id
+            if (pingHistoryDeque.size >= MAX_PING_HISTORY) {
+                pingHistoryDeque.removeFirst()
+            }
+            pingHistoryDeque.addLast(sample)
+
+            if (initialPingsBuffer.size < INITIAL_PING_LIMIT) {
+                initialPingsBuffer.add(sample)
             }
 
-            transactions.take(2).let { it[0] == it[1] }
-                && transactions.drop(2).windowed(2).all { it[1] - it[0] == 1 }
-                -> "Verus"
+            if (transactions.size >= MAX_PING_HISTORY) {
+                transactions.removeAt(0)
+            }
+            transactions.add(packet.id)
+            totalPingsReceived++
 
-            diffs.take(2).let { it[0] >= 100 && it[1] == -1 }
-                && diffs.drop(2).all { it == -1 }
-                -> "Polar"
+            if (transactions.size >= 5 && !notifiedInitialTransactions) {
+                notifiedInitialTransactions = true
+                triggerModuleCompleted = true
+            }
 
-            transactions.first() < -3000 && transactions.contains(0)
-                -> "Intave"
+            val wrapped = prevId != null && (sample.id.toLong() - prevId.toLong()) >= 32767L
+            shouldNotify = triggerModuleCompleted ||
+                wrapped ||
+                totalPingsReceived == 10 ||
+                totalPingsReceived == 20 ||
+                totalPingsReceived == MAX_PING_HISTORY ||
+                totalPingsReceived % PING_NOTIFY_INTERVAL == 0
+        }
 
-            transactions.take(3) == listOf(-30767, -30766, -25767)
-                && transactions.drop(3).windowed(2).all { it[1] - it[0] == 1 }
-                -> "Old Vulcan"
+        if (triggerModuleCompleted) {
+            mc.execute { ModuleAntiCheatDetect.completed() }
+        }
+        if (shouldNotify) {
+            notifySignalsUpdated()
+        }
+    }
 
-            else -> "Unknown"
+    private fun notifySignalsUpdated() {
+        for (listener in onSignalsUpdated) {
+            runCatching { listener() }
         }
     }
 

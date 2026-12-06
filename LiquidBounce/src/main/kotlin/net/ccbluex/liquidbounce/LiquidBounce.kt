@@ -61,6 +61,7 @@ import net.ccbluex.liquidbounce.features.misc.ClientProtection
 import net.ccbluex.liquidbounce.features.misc.FriendManager
 import net.ccbluex.liquidbounce.features.module.ModuleManager
 import net.ccbluex.liquidbounce.features.spoofer.SpooferManager
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
 import net.ccbluex.liquidbounce.integration.audio.MenuMusicManager
 import net.ccbluex.liquidbounce.integration.backend.BrowserBackendManager
 import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
@@ -289,6 +290,7 @@ object LiquidBounce : EventListener {
         ConfigSystem.root(ConfigTracker)
         PostRotationExecutor
         ServerObserver
+        AntiCheatService.ensureInitialized()
         McpChatHistory
         McpBlueprintBuilder
         McpNativeIndicator

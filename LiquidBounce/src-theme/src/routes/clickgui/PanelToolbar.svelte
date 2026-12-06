@@ -1,5 +1,6 @@
 <script lang="ts">
     import {
+        antiCheatPanelOpen,
         arrangeRequest,
         enabledOnly,
         engineFilter,
@@ -9,6 +10,7 @@
     } from "./clickgui_store";
     import {setItem} from "../../integration/persistent_storage";
     import BaritoneChip from "./BaritoneChip.svelte";
+    import AntiCheatChip from "./AntiCheatChip.svelte";
 
     interface Props {
         counts: Record<EngineFilter, number>;
@@ -71,26 +73,40 @@
             class="arrange help"
             aria-label="Keyboard shortcuts"
             title="Keyboard shortcuts"
-            onclick={() => $shortcutsOpen = !$shortcutsOpen}
+            onclick={() => {
+                const next = !$shortcutsOpen;
+                if (next) $antiCheatPanelOpen = false;
+                $shortcutsOpen = next;
+            }}
     >?</button>
 
     <BaritoneChip/>
+    <AntiCheatChip/>
 </div>
 
 <style lang="scss">
   .toolbar {
     position: fixed;
-    left: 50%;
+    left: 16px;
+    right: 16px;
     top: 124px;
-    transform: translateX(-50%);
+    transform: none;
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     align-items: center;
     gap: 8px;
     z-index: 999998;
+    pointer-events: none;
+
+    > :global(*) {
+      pointer-events: auto;
+    }
   }
 
   .segments,
   .arrange {
+    flex-shrink: 0;
     height: 32px;
     box-sizing: border-box;
     background-color: color-mix(in srgb, var(--clickgui-search-background-color) 88%, transparent);

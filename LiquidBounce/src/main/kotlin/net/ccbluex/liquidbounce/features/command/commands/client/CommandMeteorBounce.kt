@@ -213,6 +213,7 @@ object CommandMeteorBounce : CommandRegistrar {
             familyAction("disarm", ::disarmFamily)
             familyAction("sync", ::syncOptions)
             registerMcpSubcommands(::say)
+            registerAcSubcommands(::say)
             cevShortcuts()
         }
     }

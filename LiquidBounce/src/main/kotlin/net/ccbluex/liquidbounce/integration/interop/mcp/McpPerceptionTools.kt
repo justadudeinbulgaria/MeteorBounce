@@ -34,12 +34,15 @@ import net.ccbluex.liquidbounce.config.gson.interopGson
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleEngine
 import net.ccbluex.liquidbounce.features.module.ModuleManager
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatStatusDto
 import net.ccbluex.liquidbounce.frankenstein.bridge.MeteorModuleAdapter
 import net.ccbluex.liquidbounce.frankenstein.bridge.WurstHackAdapter
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenWorldSync
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.buildTungstenStatusView
 import net.ccbluex.liquidbounce.integration.screen.CustomScreenType
+import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.ServerObserver
 import net.ccbluex.liquidbounce.utils.client.inGame
 import net.ccbluex.liquidbounce.utils.entity.armorItems
@@ -217,6 +220,8 @@ internal object McpPerceptionTools {
 
     fun readGameState(): Map<String, Any?> = McpWorldPerception.readGameState()
 
+    fun readAntiCheatStatus(): AntiCheatStatusDto = AntiCheatService.statusPayload()
+
     internal fun buildGameStatePayload(
         world: McpWorldStateSnapshot,
         player: McpPlayerStateSnapshot?,
@@ -376,6 +381,22 @@ private object McpPerceptionToolDescriptors {
             requiredScopes = setOf(McpScope.OBSERVE),
             handler = { withContext(Dispatchers.Minecraft) { buildTungstenStatusView() } },
         ),
+        antiCheatStatusTool(),
+    )
+
+    private fun antiCheatStatusTool(): McpTool = McpTool(
+        name = "getAntiCheatStatus",
+        description = "Read-only anti-cheat detection report (detected/active profile, confidence, " +
+            "evidence, server brand, ping rate, Active Adapt status, packet hygiene stats, and setback watchdog telemetry).",
+        inputSchema = McpToolSupport.schema(),
+        requiredScopes = setOf(McpScope.OBSERVE),
+        handler = {
+            if (NullableBypass.mc() != null) {
+                withContext(Dispatchers.Minecraft) { McpPerceptionTools.readAntiCheatStatus() }
+            } else {
+                McpPerceptionTools.readAntiCheatStatus()
+            }
+        },
     )
 
     fun blockTools(): List<McpTool> = listOf(

@@ -341,6 +341,7 @@ class McpPerceptionToolsTest {
                 "getChatHistory",
                 "takeScreenshot",
                 "getTungstenStatus",
+                "getAntiCheatStatus",
                 "listModules",
                 "getModuleSettings",
                 "listWorlds",
