@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://justadudeinbulgaria.github.io/MeteorBounce/sitemap.xml
