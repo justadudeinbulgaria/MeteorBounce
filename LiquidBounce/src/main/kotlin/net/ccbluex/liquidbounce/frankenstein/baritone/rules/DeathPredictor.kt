@@ -70,6 +70,8 @@ data class SelfSnapshot(
     val inFlightArrowOwnerNames: Set<String> = emptySet(),
     /** Fall damage multiplier of the landing block (Honey/Hay = 0.2, Bed = 0.5, Slime = 0.0, default = 1.0) */
     val landingFallMultiplier: Double = DeathPredictor.FALL_MULT_DEFAULT,
+    /** Synthetic empty-chunk proxy lobby (e.g. Velocity LimboAuth/queue) where falling deals no damage */
+    val inVoidLimbo: Boolean = false,
 )
 
 enum class ExplosiveKind(val power: Float, val label: String) {
@@ -164,7 +166,7 @@ object DeathPredictor {
                 "${e.kind.label} ${HudFormat.oneDecimal(e.distance)} m",
             )
         }
-        if (self.fallHeight > SAFE_FALL && !self.waterBelow && !self.noFall && !self.bucketClutch) {
+        if (self.fallHeight > SAFE_FALL && !self.waterBelow && !self.noFall && !self.bucketClutch && !self.inVoidLimbo) {
             val multiplier = self.landingFallMultiplier.coerceIn(0.0, FALL_MULT_DEFAULT)
             tally.add((self.fallHeight - SAFE_FALL).toDouble() * multiplier, "${self.fallHeight}-block fall")
         }
@@ -182,8 +184,11 @@ object DeathPredictor {
     private fun addPredicted(tally: Tally, self: SelfSnapshot) {
         tally.add(self.predictedTntDamage, "Primed TNT (predicted)")
         tally.add(self.predictedProjectileDamage, "incoming projectile")
-        // Already burning in lava: the lava term above covers it
-        val landingHurts = !self.inLava && (!self.fireResistance || self.predictedLandingHazardLabel == LANDING_VOID)
+        // Already burning in lava: the lava term above covers it; synthetic void limbo lobbies deal no void damage
+        val isVoid = self.predictedLandingHazardLabel == LANDING_VOID
+        val landingHurts = !self.inLava &&
+            !(self.inVoidLimbo && isVoid) &&
+            (!self.fireResistance || isVoid)
         if (landingHurts) {
             tally.add(self.predictedLandingHazardDamage, self.predictedLandingHazardLabel ?: "landing hazard")
         }

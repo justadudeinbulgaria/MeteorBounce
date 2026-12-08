@@ -19,7 +19,7 @@
 
 <p>
   <a href="https://justadudeinbulgaria.github.io/MeteorBounce/"><strong>Website</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.43.0</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.43.1</strong></a> &nbsp;·&nbsp;
   <a href="#visual-showcase"><strong>Showcase</strong></a> &nbsp;·&nbsp;
   <a href="#quick-install"><strong>Quick Install</strong></a> &nbsp;·&nbsp;
   <a href="#genuine-release-verification-ed25519"><strong>Verify Signature</strong></a> &nbsp;·&nbsp;
@@ -75,12 +75,12 @@
 | **Generative Dark-Cosmic Audio** | Synthesized live on the JVM (`CosmicAmbientSynth`, ~0.5% CPU): 3 Cosmic Realms, 12 consonant open voicings, dissonance-free 4-voice voice leading, harmony-synchronized releases, and `380 Hz` submenu low-pass ducking — zero copyrighted audio files. |
 | **Ed25519-Signed Auto-Updater** | Checks official releases over an isolated non-caching HTTPS client with per-hop GitHub host validation, verifies Ed25519 manifest signatures against a pinned key before parsing, enforces MC `26.2` compatibility & JAR SHA-256 integrity, and installs safely into `mods/`. |
 | **Interconnect & Smart Layer** | **97 Interconnect families** (exclusive or multi-deploy with safe option sync), `SmartVisuals`, `SmartUtility`, `SmartProfiles`, and live cross-engine conflict detection for aim, movement, hotbar, timer, and keybinds. |
-| **ServerContext & Client OpSec** | Zero-packet passive server/anti-cheat fingerprinting (`ServerObserver`), default `VANILLA_STEALTH` stripping non-vanilla `KnownPack`s & Fabric channels, locale-aware Sign/Anvil/Dialog `VanillaTranslationSandbox`, OkHttp DNS-pinned Resource Pack SSRF & per-server cache isolation, transfer cookie isolation, telemetry blocking, opportunistic unsigned chat, and default Hardened-AC passive-only locking (`.mb opsec override on`). |
+| **ServerContext & Client OpSec** | Zero-packet passive server/anti-cheat fingerprinting (`ServerObserver`), account-aware **Official Vanilla Blend** vs. **Offline Anti-Tracking** (`OpSec → AccountProfileMode`) with a one-time per-UUID ClickGUI safety notice on official accounts, default `VANILLA_STEALTH` stripping non-vanilla `KnownPack`s & Fabric channels, locale-aware Sign/Anvil/Dialog `VanillaTranslationSandbox`, OkHttp DNS-pinned Resource Pack SSRF & per-server cache isolation, transfer cookie isolation, telemetry blocking, opportunistic unsigned chat, default Hardened-AC passive-only locking (`.mb opsec override on`), and a Two-Tier AES-256-GCM **Server Auth Vault** (`.mb auth`). |
 | **Autonomy, GoalPlanner & EnchantPredictor** | Hierarchical Survival `GoalPlanner` + SMP-safe `ChestMemoryStore` + mob hunting + smelting (`.mb goal`), `SurvivalSupervisor` + `ResourceLeaseArbiter`, exact GrimAC + `oxidized-mc/physics` native parity, and cross-platform pure-Kotlin `EnchantPredictor` (BitSet narrowing + 48-bit LCG sync + `EnchantmentScreen` Cosmic Console overlay). |
 | **Anti-Cheat Adapter (Opt-In)** | Passive multi-signal fingerprinting (**GrimAC**, **Updated-NCP**, **Spartan**, **Vulcan**, **Matrix**, **Intave**, **Polar**, **Verus**, **Hypixel**, **Anarchy**, **Vanilla**), ClickGUI **AC** toolbar chip beside **Baritone**, reversible **Active Adaptation** with exact restore & user pins, 5 opt-in **Approach C Packet Hygiene** guards, and smart per-module `SetbackWatchdog` with Ender Pearl / Chorus Fruit immunity. |
 | **Tungsten, Baritone & Autopilot** | **Unified Tungsten Physics Engine** (ported from **UnionClef / Tungsten** into native C++20 SIMD + Apple Metal `20 Hz` MPPI & macro A*, on by default) driving Baritone `.b` / `#` movement, Rules & Safe mode, area hazard evaluation, custom GPL-3.0 **Nether Elytra Pilot**, **Boat Pilot**, **Cruise Mode**, and native chunk caching. |
 | **Companion Mod Downloader** | Ed25519-verified curated catalog (23 performance/QoL Fabric mods) + live Modrinth search in the Cosmic Console UI and `.mb mods`, with SHA-512 verification, JAR collision guards, Windows locked-JAR staging, and Mod Menu / ViaFabricPlus / Dynamic FPS integration. |
-| **Native C++20 SIMD & Metal** | Cross-compiled libraries bundled for **macOS (arm64 + x86_64 + Metal)**, **Linux (x86_64 & arm64)**, and **Windows (x86_64)** via Java 25 FFM (267/267 native tests passing), with automatic Kotlin fallbacks everywhere else. |
+| **Native C++20 SIMD & Metal** | Cross-compiled libraries bundled for **macOS (arm64 + x86_64 + Metal)**, **Linux (x86_64 & arm64)**, and **Windows (x86_64)** via Java 25 FFM (294/294 native tests passing), with automatic Kotlin fallbacks everywhere else. |
 
 ---
 
@@ -93,7 +93,7 @@
 
 ### Steps
 1. Create a **Minecraft 26.2** Fabric profile configured to run on **Java 25**.
-2. Download `meteorbounce-0.43.0.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
+2. Download `meteorbounce-0.43.1.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
 3. Drop the JAR into your `mods` folder and launch:
 
 | Platform | Default `mods` Folder |
@@ -120,7 +120,7 @@ java tools/ReleaseSigner.java verify \
   --pubkey "MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=" \
   --manifest release-manifest.json \
   --sig release-manifest.json.sig \
-  --jar meteorbounce-0.43.0.jar
+  --jar meteorbounce-0.43.1.jar
 ```
 
 On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Windows (when the active JAR is file-locked), it stages the verified JAR safely inside `mods/meteorbounce-updates/` to prevent duplicate-mod-ID crashes. Pass `-Dmeteorbounce.disableUpdater=true` to disable update checks completely. See [Signed Auto-Updater & Verification](https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Signed-Auto-Updater-and-Verification) for full security details.
@@ -146,7 +146,7 @@ MeteorBounce includes a **flag-gated, visually transparent Model Context Protoco
 
 - **Default-OFF Security:** Normal launches reject `/mcp` with `403 Forbidden` and write no discovery beacons. Enable explicitly with `-Dmeteorbounce.mcp=observe|survival|assisted|full` (JVM arg), `./launch_test.sh --mcp survival`, or `./launch_agentic.sh` (Full Agentic mode).
 - **Scoped Tiers & Live Kill Switch:** **4 tiers** (`OBSERVE`, `SURVIVAL`, `ASSISTED`, `FULL`) and **7 toggleable scopes**, protected 11-module denylist (including `OpSec`) + always-on credential redaction, automatic Hardened-AC passive-only gate blocking non-`OBSERVE` MCP tools, persistent Title/HUD status pills (with native fallback), **Global Settings → AI Agent / MCP Bridge** (including a session-only red **`Enable All (No Denylist) — This Session`** override), and `.mb mcp` controls.
-- **51 MCP Tools:** World/block/entity/inventory/chat/anti-cheat (`getAntiCheatStatus`, `getSmartStatus`, `getServerContext`) perception, multimodal `takeScreenshot(includeImage=true)`, 2×2 & 3×3 `craftItem`, multi-tick Survival `mineBlock` & `placeBlock`, batched `buildBlueprint`, hierarchical `planGoal`/`startGoal`/`goalStatus`/`pauseGoal`/`resumeGoal`/`cancelGoal`, `getChestMemory`/`withdrawFromChest`/`smeltItem`/`huntMob`, `gotoXYZ`, `smartGoto`, `executeBaritone`, `setSmartAutomation`, and all 6 module engines (`lb`, `meteor`, `wurst`, `cev`, `thunder`, `anubis`).
+- **59 MCP Tools:** World/block/entity/inventory/chat/screen/anti-cheat (`getAntiCheatStatus`, `getSmartStatus`, `getServerContext`, `getOpenScreen`, `getAuthStatus`) perception, multimodal `takeScreenshot(includeImage=true)`, 2×2 & 3×3 `craftItem`, multi-tick Survival `mineBlock` & `placeBlock`, batched `buildBlueprint`, hierarchical `planGoal`/`startGoal`/`goalStatus`/`pauseGoal`/`resumeGoal`/`cancelGoal`, `getChestMemory`/`withdrawFromChest`/`smeltItem`/`huntMob`, UI/chat/input interaction (`clickScreenButton`, `typeScreenText`, `closeScreen`, `clickChatAction`, `moveInput`), blind `serverAuth` via the encrypted Server Auth Vault, `gotoXYZ`, `smartGoto`, `executeBaritone`, `setSmartAutomation`, and all 6 module engines (`lb`, `meteor`, `wurst`, `cev`, `thunder`, `anubis`).
 
 Read the full plug-in configs, safety model, tool reference, and Survival building loop in [`docs/AGENT_MCP_GUIDE.md`](docs/AGENT_MCP_GUIDE.md) and the wiki page [`wiki/AI-Agent-MCP.md`](wiki/AI-Agent-MCP.md).
 
@@ -163,7 +163,7 @@ cd LiquidBounce
 ls -lh build/libs/meteorbounce-*.jar
 ```
 
-Or run the complete release pipeline (native build + 267 native tests, Svelte tests + typecheck + build, clean Gradle build, checksums, and GPL-3.0 corresponding source archive):
+Or run the complete release pipeline (native build + 294 native tests, Svelte tests + typecheck + build, clean Gradle build, checksums, and GPL-3.0 corresponding source archive):
 
 ```sh
 # Community source build (no private signing key required)
@@ -208,6 +208,9 @@ MeteorBounce is built on the work of these open-source projects and their contri
 | [**Tungsten**](https://github.com/KaptainWutax/Tungsten) ([1.21 fork](https://github.com/Hackerokuz/Tungsten)) | KaptainWutax, Hackerokuz & contributors | CC0-1.0 | Physics-accurate tick simulation & pathfinder foundation powering the active Baritone movement layer |
 | [**UnionClef**](https://github.com/3ndetz/unionclef) ([AltoClef](https://github.com/gaucho-matrero/altoclef)) | 3ndetz & AltoClef contributors | GPL-3.0 / MIT | Ported Tungsten 1.21.11 physics, hazard, break/place & fast-planner rules (`native/src/tungsten`) and adapted MCP server design (`McpInteropServer`) |
 | [**Baritone**](https://github.com/cabaletta/baritone) ([Meteor fork](https://github.com/MeteorDevelopment/baritone)) | leijurv, Brady & contributors | LGPL-3.0 | Bundled `.b` / `#` commands, task discovery (`mine`/`build`/`farm`/`explore`), waypoints, `IBaritone` API & fallback pathing (`nether-pathfinder` replaced by GPL-3.0 implementation) |
+| [**GrimAC**](https://github.com/GrimAnticheat/Grim) | GrimAnticheat & contributors | GPL-3.0 | MC 26.2 movement, collision, boat, elytra & 65,536-entry `ModernVanillaMath` physics parity adapted into `native/src/tungsten/` & Apple Metal kernels |
+| [**oxidized-mc/physics**](https://github.com/oxidized-mc/physics) | Dogukan Metan & contributors | MIT | Block speed-factor (`slow_blocks.rs`) and movement/collision parity reference in `native/src/tungsten/PlayerPhysics.cpp` |
+| [**MCEF**](https://github.com/CCBlueX/mcef) | CinemaMod, CCBlueX & contributors | LGPL-3.0 | Embedded Chromium browser backend rendering LiquidBounce's Svelte 5 ClickGUI & WebHUD |
 | [**Dear ImGui**](https://github.com/ocornut/imgui) | Omar Cornut | MIT | Optional native performance telemetry HUD |
 | [**Fabric**](https://fabricmc.net) | FabricMC | Apache-2.0 | Fabric Loader, Fabric API, Fabric Language Kotlin |
 

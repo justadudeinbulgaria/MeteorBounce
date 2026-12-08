@@ -41,6 +41,7 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.rules.PlayerSnapshot
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.Prediction
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RuleSnapshots
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.SelfSnapshot
+import net.ccbluex.liquidbounce.frankenstein.baritone.rules.VoidLimboTracker
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.blockFallMultiplier
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.combat.CombatManager
@@ -155,6 +156,7 @@ object SmartContext : EventListener {
         lastCombatAt = 0L
         lastMiningAt = 0L
         lastBuildingAt = 0L
+        VoidLimboTracker.reset()
         snapshot = SmartContextSnapshot.EMPTY
     }
 
@@ -239,10 +241,11 @@ private object SmartContextCollector {
 
     fun collect(player: LocalPlayer, level: ClientLevel, meta: TickMeta): SmartContextSnapshot {
         val armorPieces = ARMOR_SLOTS.map(player::getItemBySlot)
-        val gliding = player.isFallFlying || player.hasEffect(MobEffects.SLOW_FALLING)
+        val inVoidLimbo = VoidLimboTracker.isVoidLimbo(player, level)
+        val gliding = VoidLimboTracker.isFloatingOrGliding(player) || inVoidLimbo
         val forecast = runCatching { nativeForecast.forecastFor(player, gliding) }.getOrNull()
-        val fall = scanFall(player, level)
-        val vitals = collectVitals(player, armorPieces, fall, forecast)
+        val fall = scanFall(player, level, inVoidLimbo)
+        val vitals = collectVitals(player, armorPieces, fall, forecast, inVoidLimbo)
 
         val scan = ThreatScan()
         scanNearbyPlayers(player, level, scan)
@@ -258,6 +261,7 @@ private object SmartContextCollector {
             fall = fall,
             forecast = forecast,
             inCombat = inCombat,
+            inVoidLimbo = inVoidLimbo,
         )
         val prediction = DeathPredictor.predict(selfSnap, scan.explosives, scan.players)
         val threats = SmartThreatsInput(
@@ -327,6 +331,7 @@ private object SmartContextCollector {
         armorPieces: List<ItemStack>,
         fall: FallScan,
         forecast: NativeThreatForecast.Forecast?,
+        inVoidLimbo: Boolean,
     ): SmartVitalsInput {
         val lowestArmorPct = armorPieces.mapNotNull { stack ->
             if (stack.isDamageableItem && stack.maxDamage > 0) {
@@ -343,10 +348,10 @@ private object SmartContextCollector {
         }
         val curvedFallHeight = forecast?.landingFallHeight
         val waterBelow = if (curvedFallHeight != null) forecast.landingInWater else fall.waterBelow
-        val voidImminent = fall.voidImminent || forecast?.landingLabel == DeathPredictor.LANDING_VOID
+        val voidImminent = !inVoidLimbo && (fall.voidImminent || forecast?.landingLabel == DeathPredictor.LANDING_VOID)
         return SmartVitalsInput(
             inWorld = true,
-            creativeOrSpectator = player.isCreative || player.isSpectator,
+            creativeOrSpectator = VoidLimboTracker.isInvulnerable(player),
             isDeadOrDying = player.isDeadOrDying,
             health = player.health,
             maxHealth = player.maxHealth,
@@ -373,11 +378,14 @@ private object SmartContextCollector {
         )
     }
 
-    private fun scanFall(player: LocalPlayer, level: ClientLevel): FallScan {
+    private fun scanFall(player: LocalPlayer, level: ClientLevel, inVoidLimbo: Boolean): FallScan {
+        if (inVoidLimbo || VoidLimboTracker.isFloatingOrGliding(player)) {
+            return FallScan(fallHeight = 0, waterBelow = false, voidImminent = false)
+        }
         val belowMinY = player.y < level.minY && player.deltaMovement.y < 0.0
         val feet = player.blockPosition()
         if (!level.hasChunkAt(feet)) {
-            return FallScan(fallHeight = 0, waterBelow = false, voidImminent = belowMinY)
+            return FallScan(fallHeight = 0, waterBelow = false, voidImminent = false)
         }
 
         val cursor = BlockPos.MutableBlockPos()
@@ -514,9 +522,10 @@ private object SmartContextCollector {
         }
     }
 
+    @Suppress("LongParameterList")
     private fun buildSelfSnapshot(
         player: LocalPlayer, level: ClientLevel, vitals: SmartVitalsInput, armorPieces: List<ItemStack>,
-        fall: FallScan, forecast: NativeThreatForecast.Forecast?, inCombat: Boolean,
+        fall: FallScan, forecast: NativeThreatForecast.Forecast?, inCombat: Boolean, inVoidLimbo: Boolean,
     ): SelfSnapshot {
         val inv = player.inventory
         val totemsHeld = (if (player.mainHandItem.`is`(Items.TOTEM_OF_UNDYING)) 1 else 0) +
@@ -529,7 +538,8 @@ private object SmartContextCollector {
             toughness = player.getAttribute(Attributes.ARMOR_TOUGHNESS)?.value?.toFloat() ?: 0f,
             blastProtection = armorPieces.sumOf { it.getEnchantment(Enchantments.BLAST_PROTECTION) },
             inLava = vitals.isInLava, onFire = vitals.isOnFire, poison = vitals.hasPoison, wither = vitals.hasWither,
-            falling = !player.onGround() && !vitals.isFallFlying && player.fallDistance > 3.0,
+            falling = !player.onGround() && !VoidLimboTracker.isFloatingOrGliding(player) &&
+                !inVoidLimbo && player.fallDistance > 3.0,
             fallHeight = vitals.fallHeight, waterBelow = vitals.waterBelow, noFall = ClientModules.on("NoFall"),
             creativeOrSpectator = vitals.creativeOrSpectator, freeSlots = 0, heldToolPercent = null,
             armourPercent = vitals.lowestArmorDurabilityPct, dimension = level.dimension().identifier().toString(),
@@ -538,6 +548,7 @@ private object SmartContextCollector {
             fireResistance = vitals.hasFireResistance,
             protection = armorPieces.sumOf { it.getEnchantment(Enchantments.PROTECTION) },
             landingFallMultiplier = fall.landingFallMultiplier,
+            inVoidLimbo = inVoidLimbo,
         )
         if (forecast == null) return base
         return base.copy(

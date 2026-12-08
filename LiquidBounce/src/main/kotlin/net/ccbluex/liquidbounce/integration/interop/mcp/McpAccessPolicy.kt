@@ -18,6 +18,7 @@
  */
 package net.ccbluex.liquidbounce.integration.interop.mcp
 
+import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthController
 import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
 import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.client.env
@@ -102,6 +103,18 @@ object McpAccessPolicy {
             "(use the individual scope/module toggle or the red \"Enable All (No Denylist) — This Session\" button) " +
             "or via `.mb mcp`."
 
+    /**
+     * Modules permanently isolated from MCP modification even under `McpTier.FULL`, `COMMANDS`,
+     * or `sessionUnlockAll`. Credential management is strictly human-only; MCP uses blind `serverAuth`.
+     */
+    val PERMANENT_DENYLIST: Set<String> = setOf(
+        "autoaccount",
+        "autologin",
+        "autoregister",
+        "packetlogger",
+        "debugrecorder",
+    )
+
     val DEFAULT_DENYLIST: Set<String> = setOf(
         "macros",
         "spammer",
@@ -119,7 +132,6 @@ object McpAccessPolicy {
     private val defaultDenylistDisplay: List<String> = listOf(
         "Macros",
         "Spammer",
-        "AutoAccount",
         "AutoChatGame",
         "SelfDestruct",
         "HUD",
@@ -382,12 +394,13 @@ object McpAccessPolicy {
         if (toolName == "getMcpPolicy") return McpCheckResult(allowed = true)
 
         val isMutating = requiredScopes.isEmpty() || requiredScopes.any { it != McpScope.OBSERVE }
+        val isPreAuthExempt = toolName == "serverAuth" && ServerAuthController.isPreAuthLockExempt()
         val missingScopes = requiredScopes.filter { snap.scopes[it] != true }
         val denial: String? = when {
             snap.paused && isMutating ->
                 "MCP agent control is paused by the player. Ask the human user to resume " +
                     "MCP in ClickGUI → Global Settings → AI Agent / MCP Bridge or via `.mb mcp resume`."
-            OpSecHardenedLock.isLocked && isMutating ->
+            OpSecHardenedLock.isLocked && isMutating && !isPreAuthExempt ->
                 OpSecHardenedLock.lockReason() ?: HARDENED_AC_LOCK_DENIAL
             missingScopes.isNotEmpty() ->
                 buildScopeDenialMessage(toolName, snap.tier, missingScopes)
@@ -476,9 +489,18 @@ object McpAccessPolicy {
         targetModuleName: String?,
         targetModuleAliases: Collection<String>,
     ): String? {
-        if (snap.sessionUnlockAll) return null
         val candidates = buildCandidateKeys(targetModuleName, targetModuleAliases)
         if (candidates.isEmpty()) return null
+
+        val permanentHit = candidates.firstOrNull { it in PERMANENT_DENYLIST }
+        if (permanentHit != null) {
+            val display = targetModuleName ?: permanentHit
+            return "Tool '$toolName' cannot modify '$display': '$display' is permanently human-only " +
+                "to isolate encrypted credentials (cannot be unlocked via COMMANDS or sessionUnlockAll). " +
+                "Risk: ${describeModuleRisk(permanentHit)}. Use the blind 'serverAuth' MCP tool instead."
+        }
+
+        if (snap.sessionUnlockAll) return null
 
         val extraKeys = snap.extraBlockedModules.mapTo(HashSet()) { normalizeModuleKey(it) }
         val extraHit = candidates.firstOrNull { it in extraKeys }
@@ -591,7 +613,10 @@ private fun describeModuleRisk(normalizedName: String): String = when (normalize
     "hud" -> "disabling HUD would hide the active MCP indicator badge from the player"
     "opsec" -> "modifying OpSec could weaken client-side stealth protections or disable the Hardened Anti-Cheat lock"
     "selfdestruct" -> "SelfDestruct unloads the client and wipes session state"
-    "autoaccount" -> "AutoAccount handles sensitive account credentials and session switching"
+    "autoaccount", "autologin", "autoregister" ->
+        "AutoAccount handles sensitive account credentials and session switching"
+    "packetlogger", "debugrecorder" ->
+        "PacketLogger and DebugRecorder inspect raw outgoing packets including auth commands"
     "macros", "spammer", "autochatgame", "spam - meteor" ->
         "this module can execute arbitrary client/server commands, spam chat, or trigger server bans"
     else ->

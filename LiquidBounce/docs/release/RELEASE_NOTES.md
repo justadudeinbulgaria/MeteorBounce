@@ -1,6 +1,6 @@
 # MeteorBounce {{VERSION}}
 
-Major autonomy, opsec, enchanting, and UI release of **MeteorBounce** for **Minecraft 26.2** (Fabric Loader 0.18.4+, Java 25) — merging **LiquidBounce**, **Meteor Client**, **Wurst / Wurst7-CevAPI**, **ThunderHack-Recode** combat ports, **Anubis 0.9.9**, **Baritone**, and a native **Tungsten** physics pathfinding engine (ported from **UnionClef / Tungsten**) into one Fabric client with a Cosmic Console Glass UI, real-time generative dark-cosmic menu music, Ed25519-signed auto-updates, an in-client Companion Mod Downloader, opt-in **Anti-Cheat Identification & Reversible Active Adaptation**, **Client-Side OpSec Hardening**, **Autonomous Survival Goal Planning**, **EnchantPredictor**, and flag-gated **51-Tool AI Agent MCP** operability.
+Maintenance & hardening revision of **MeteorBounce 0.43** for **Minecraft 26.2** (Fabric Loader 0.18.4+, Java 25) — introducing **Account-Aware OpSec (Official Vanilla Blend)** with a one-time per-account ClickGUI safety notice, a **Two-Tier Encrypted Server Auth Vault** with blind MCP auto-authentication, **59 AI Agent MCP tools**, real-world multiplayer survivability & anti-cheat detection fixes, and a clean-room procedural ASCII/CRT UI activity indicator.
 
 - **Repository:** <https://github.com/justadudeinbulgaria/MeteorBounce>
 - **Documentation & Wiki:** <https://github.com/justadudeinbulgaria/MeteorBounce/wiki>
@@ -13,46 +13,43 @@ This release is cryptographically signed with our official Ed25519 release key a
 - **Public Key Fingerprint:** `SHA256:3b3e98d900cf134eabc258512d2d8e08ca206c5dda7cee4884dbe8b3887d1dd2`
 - **Signed Artifacts:** `release-manifest.json` + `release-manifest.json.sig` (and `docs/companion-catalog.json.sig` on `main`)
 
-## Highlights in {{VERSION}}
+## What's New in {{VERSION}}
 
-### Unified `ServerContext`, Passive Fingerprinting & MC 26.2 Client-Side OpSec (`ModuleOpSec`)
-- **Zero-Packet Passive Fingerprinting (`ServerObserver` & `PassiveFingerprintAnalyzer`):** Passively fingerprints server software (`Vanilla`, `Fabric`, `Paper`, `Purpur`, `Velocity`, `BungeeCord`, etc.) and predictive anti-cheats from incoming `ClientboundPingPacket` cadence (`>= 8` samples over `>= 400ms` at `>= 15 Hz`), interleaved dual-stream Grim+Vulcan detection, `BrandPayload` vs Brigadier command namespace / login flags / channel / `SelectKnownPacks` / Paper shared-RNG contradictions.
-- **MC 26.2 Anti-Fingerprinting & Privacy Defenses (Default ON, Singleplayer Passthrough):**
-  - `VANILLA_STEALTH` & `TRUSTED_FABRIC` policies stripping non-vanilla `KnownPack`s before `KnownPacksManager` selection and blocking/rewriting Fabric Networking API channels (`minecraft:register`, `minecraft:unregister`, `c:register`, `c:version`, `fabric:*`) without deadlocking Configuration.
-  - **Locale-Aware `VanillaTranslationSandbox`:** Sandboxes Sign, Anvil, and Dialog screens strictly against the active vanilla locale + `PackSource.SERVER` packs + vanilla keybinds to defeat SNITCH/Unhacked translation & keybind probes without falling for mixed vanilla anti-blocker traps.
-  - **Resource Pack SSRF, DNS-Rebinding & Cache Isolation:** OkHttp DNS-pinned HTTP transport + `PinnedSSLSocketFactory` for HTTPS, manual `30x` redirect re-validation (blocking `300`/`305`), zero proxy DNS leaks, full IPv4/IPv6 private/CGNAT/ULA/NAT64/6to4/mapped CIDR blocking, ExploitPreventer-compatible dual-key `(accountUUID, serverHash)` `DownloadQueue` cache isolation, and invalid-URL validation before `ResourceSpoofer`.
-  - **Cookies, Telemetry & Unsigned Chat:** Instance-bound cross-domain `ClientboundTransferPacket` cookie isolation & atomic session reset, Mojang telemetry suppression, and race-free opportunistic unsigned chat gated on `enforcesSecureChat`.
-- **Default Hardened-AC Passive-Only Lock:** Multiplayer joins enter a silent 40-tick `PROBING_JOIN` lock and escalate to passive S2C overlays on `HARDENED_ANTICHEAT` until explicitly overridden by the human (`.mb opsec override on`, auto-reset on disconnect or cross-server transfer). Preserves ClickGUI `enabled` toggles non-destructively across LiquidBounce, Meteor, and Wurst, blocks active Render hacks (`FreeCam`, `RemoteView`) and active probes (`AntiVanish` command probe), stops active Baritone/Tungsten/pilots/goals/MCP builders, and protects `OpSec` in `McpAccessPolicy.DEFAULT_DENYLIST`.
-- **HUD, CLI & MCP:** New Cosmic Console `ServerContextHudComponent`, `.mb opsec` (`status`, `override`, `mode`, `trust`), and read-only MCP tool **`getServerContext`**.
+### Account-Aware `OpSec` (Official Vanilla Blend) & Per-UUID ClickGUI Safety Notice
+- **Dynamic Official vs. Offline OpSec Profile (`OpSecPolicy` & `ModuleOpSec`):** Automatically distinguishes official authenticated accounts (`Microsoft` / `Session`, non-`legacy`) from offline/cracked (`Cracked`) and disposable (`TheAltening`) sessions without mutating saved `modules.json` toggles.
+  - On official accounts (`OFFICIAL_VANILLA` blend), stock Mojang chat signing and vanilla resource-pack headers/cache behavior are preserved so your client blends in naturally on official servers and pack CDNs, while keeping core stealth & exploit protections active (`stripKnownPacks`, `blockFabricChannels`, `vanillaTranslationSandbox`, `blockResourcePackSsrf`, `blockMojangTelemetry`, `isolateServerCookies`, `lockOnHardenedAc`).
+  - On offline/cracked accounts (`OFFLINE_PRIVACY`), full per-server resource-pack cache isolation, `X-Minecraft-*` HTTP header stripping, and opportunistic unsigned chat remain active.
+  - Power users can override anytime via `OpSec → AccountProfileMode` (`Auto` / `OfficialVanilla` / `OfflinePrivacy`).
+- **Telemetry & CLI:** `officialAccount` and `accountProfile` are surfaced live across `ServerContextSnapshot`, `.mb opsec status`, REST `/api/v1/client/bridge/status`, and MCP `getServerContext`, refreshing immediately on `SessionEvent`.
+- **One-Time Per-Account ClickGUI Safety Warning (`OfficialAccountWarningModal`):** Displays a one-time obsidian-violet safety notice the first time ClickGUI opens on each official account UUID (bounded 64-UUID persistence via `persistent_storage` + `localStorage`), summarizing ban risks for detectable modules and active OpSec protections. Never fires on Cracked or TheAltening sessions.
 
-### Autonomy Track 3 — Hierarchical Survival `GoalPlanner`, Chest Memory & 10 MCP Goal Tools
-- **Hierarchical Crafting & Resource Planner (`GoalPlanner` & `GoalTaskManager`):** Plans and autonomously executes multi-step Survival item and kit goals (e.g., `.mb goal iron_pickaxe`, `.mb goal nether_kit`) — combining inventory auditing, remembered chest withdrawal, block gathering, tree felling, crafting-table placement & 3×3 crafting, furnace smelting, passive/hostile mob hunting, and workstation reclamation.
-- **SMP-Safe `ChestMemoryStore`:** Passively remembers opened container contents partitioned by `(endpointKey, sessionTransferEpoch)` with zero speculative probing.
-- **HUD, CLI & 10 New MCP Tools:** `GoalProgressHudComponent`, `.mb goal` commands, and 10 scoped MCP tools (`planGoal`, `startGoal`, `goalStatus`, `pauseGoal`, `resumeGoal`, `cancelGoal`, `getChestMemory`, `withdrawFromChest`, `smeltItem`, `huntMob`).
+### Two-Tier Encrypted Server Auth Vault & Blind MCP Auto-Auth
+- **Encrypted Credential Storage (`ServerAuthVault` & `AuthVaultCrypto`):** AES-256-GCM encrypted vault with PBKDF2-HMAC-SHA256 key derivation, full header AAD binding, atomic `0700`/`0600` file permissions, and zero-plaintext secret wiping on `SelfDestruct`.
+  - **User Tier** (master-passphrase encrypted) + **MCP Auto-Auth Tier** (local machine key) let users manage offline-server `/login` and `/register` credentials via `.mb auth` or the native `AuthVaultScreen` (Title Screen / Alt Manager).
+- **Blind MCP Authentication (`serverAuth` & `getAuthStatus`):** Allows AI agents to authenticate on supported offline auth servers (AuthMe, nLogin, OpeNLogin, Velocity limbo queues) without ever reading or seeing passwords — including right through an active Hardened-AC `OpSecHardenedLock` with automatic immediate re-lock afterwards.
+- **Secret Hygiene:** Auth commands and vault/dialog screen inputs are excluded from `command_history.txt`, chat history buffers, `getOpenScreen`, and `ModulePacketLogger`; `PacketLogger` and `DebugRecorder` are added to `McpAccessPolicy.PERMANENT_DENYLIST`.
 
-### Cross-Platform `ModuleEnchantPredictor` (MC 26.2)
-- **Pure-Kotlin RNG Engine:** Zero-packet `2^16` BitSet narrowing (`xpSeed` candidate solver) plus 48-bit player LCG sync & multi-roll lookahead (automatically locked to zero-packet single-roll probabilities on `PAPER_OR_PURPUR` and `HARDENED_ANTICHEAT` profiles).
-- **`EnchantmentScreen` Telemetry Overlay:** Obsidian-violet Cosmic Console side panel and slot tooltips shown strictly inside `EnchantmentScreen` with live enchantment probabilities, candidate counts, and bookshelf/slot inspection.
+### 59-Tool AI Agent MCP Expansion (`+8` Tools)
+- Added 6 interactive screen, chat, and movement tools (`getOpenScreen`, `clickScreenButton`, `typeScreenText`, `closeScreen`, `clickChatAction`, `moveInput`) plus 2 blind auth tools (`getAuthStatus`, `serverAuth`), expanding the flag-gated MCP catalog from **51 to 59 tools**.
+- Strengthened `McpCommandContext` Layer-2 guards across `.toggle`, `.value`, `.mb mcp`, and `OpSec`, honoring custom command prefixes.
 
-### Autonomy Tracks 1–2 — GrimAC Physics Parity, `SurvivalSupervisor` & Native Hardening
-- **Native C++20 SIMD / Apple Metal Hardening:** Exact GrimAC + `oxidized-mc/physics` movement parity, hardened Tungsten executor, Boat/Elytra/Cruise pilots, and `TungstenLoopSafeguard`.
-- **Unified Autonomy Arbitration:** `SmartContextSnapshot`, `ResourceLeaseArbiter`, `ModuleSurvivalSupervisor`, `SURVIVAL_CONTROLLER`, and `getSmartStatus` MCP telemetry.
+### Real-World Multiplayer Survivability & Detection Fixes
+- **Anti-Cheat & ServerContext Accuracy:** Refined `AntiCheatScorer` and `ServerObserver` proxy/backend transition handling and `OpSecHardenedLock` re-lock behavior across Velocity/BungeeCord backend transfers.
+- **Void / Limbo Protection (`VoidLimboGuard`):** Prevents false-positive panic/death heuristics (`DeathPredictor`, `RuleEngine`, `SmartContext`) while suspended in authentication or queue limbo dimensions.
 
-### Clean-Room ClickGUI & HUD Pass 3
-- Upgraded Cosmic Console ClickGUI with refined search, interactive sliders, profile/config management, live ESP preview, KeyBinds overview, and HUD layout polish.
+### Clean-Room Retro ASCII/CRT UI Activity Indicator
+- Added a compact bottom-right procedural Canvas 2D ASCII/CRT status indicator (`LesterActivityIndicator`, 100% original GPL-3.0 code) showing live working progress and chromatic glitch-to-checkmark completion feedback for ClickGUI config applies, MCP build/tool bursts, Companion Mod downloads, and account logins (`prefers-reduced-motion` aware, zero HUD toast overlap).
 
-### 51-Tool AI Agent MCP Catalog
-- Expanded from 39 to **51 MCP tools** (`getSmartStatus`, `getServerContext`, and 10 Track 3 goal/chest/smelt/hunt tools), with Hardened-AC lock blocking all non-`OBSERVE` MCP tools even under `FULL` tier and `OpSec` protected in the 11-module default denylist.
-
-## Carried Forward from v0.42.0
-- **Passive Anti-Cheat Adapter & Reversible Active Adaptation:** Multi-signal fingerprinting, ClickGUI **AC** toolbar chip, reversible adaptations with user pins, 5 opt-in Approach C Packet Hygiene guards, and `SetbackWatchdog`.
-- **Anubis 0.9.9 Engine Integration:** 19 native Kotlin ports across Visuals, Combat, and World Finders.
-- **Ed25519-Verified Companion Mod Downloader:** 23 curated Fabric mods + live Modrinth search with SHA-512 verification.
-- **Baritone, Unified Tungsten & Autopilot:** Native C++20 SIMD / Apple Metal `20 Hz` MPPI & macro A* bundled for macOS (universal arm64 + x86_64 + Metal), Linux (x86_64 & arm64), and Windows (x86_64).
+## Carried Forward from v0.43.0
+- **Unified `ServerContext`, Passive Fingerprinting & MC 26.2 OpSec (`ModuleOpSec`)**
+- **Autonomy Track 3 — Hierarchical Survival `GoalPlanner`, SMP-Safe `ChestMemoryStore` & 10 MCP Goal Tools**
+- **Cross-Platform Pure-Kotlin `ModuleEnchantPredictor` & `EnchantmentScreen` Overlay**
+- **Autonomy Tracks 1–2 — Native C++20 SIMD / Apple Metal GrimAC Physics Parity & `SurvivalSupervisor`**
+- **Clean-Room Cosmic Console ClickGUI & HUD Pass 3, Anubis 0.9.9 (19 ports), Anti-Cheat Adapter & Packet Hygiene, and Ed25519-Verified Companion Mod Downloader**
 
 ## Install or Upgrade
 
-- **Existing `v0.42.0` users:** MeteorBounce's Ed25519-signed in-client updater will display a **Verified Genuine** update banner on the Title Screen for one-click install.
+- **Existing `v0.42.0` / `v0.43.0` users:** MeteorBounce's Ed25519-signed in-client updater will display a **Verified Genuine** update banner on the Title Screen for one-click install.
 - **Manual install:** Minecraft 26.2.x, Fabric Loader 0.18.4+, Java 25 — drop `meteorbounce-{{VERSION}}.jar` into `mods/` (remove any older `meteorbounce-*.jar`). See `README.md` or the [Installation Wiki](https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Installation).
 
 ## Known Limitations
@@ -64,4 +61,4 @@ This release is cryptographically signed with our official Ed25519 release key a
 
 ## Source & Credits
 
-GPL-3.0. Complete corresponding source: `meteorbounce-{{VERSION}}-sources.zip`. Full credits for LiquidBounce (CCBlueX), Meteor Client (Meteor Development), Wurst (Wurst-Imperium), Wurst7-CevAPI (cev), ThunderHack-Recode (Pan4ur), Anubis 0.9.9 (4ldenz, GPL-3.0-only), Tungsten (KaptainWutax & Hackerokuz, CC0-1.0), UnionClef / AltoClef (3ndetz & contributors, GPL-3.0 / MIT), Baritone (leijurv, Brady & contributors, LGPL-3.0), and Dear ImGui (Omar Cornut, MIT) are in `README.md` and `CREDITS.md`.
+GPL-3.0. Complete corresponding source: `meteorbounce-{{VERSION}}-sources.zip`. Full credits for LiquidBounce (CCBlueX), Meteor Client (Meteor Development), Wurst (Wurst-Imperium), Wurst7-CevAPI (cev), ThunderHack-Recode (Pan4ur), Anubis 0.9.9 (4ldenz, GPL-3.0-only), Tungsten (KaptainWutax & Hackerokuz, CC0-1.0), UnionClef / AltoClef (3ndetz & contributors, GPL-3.0 / MIT), Baritone (leijurv, Brady & contributors, LGPL-3.0), GrimAC (GPL-3.0), oxidized-mc/physics (MIT), MCEF (LGPL-3.0), and Dear ImGui (Omar Cornut, MIT) are in `README.md` and `CREDITS.md`.

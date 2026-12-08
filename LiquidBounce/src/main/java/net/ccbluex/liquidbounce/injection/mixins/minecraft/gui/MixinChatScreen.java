@@ -20,6 +20,8 @@ package net.ccbluex.liquidbounce.injection.mixins.minecraft.gui;
 
 import net.ccbluex.liquidbounce.event.EventManager;
 import net.ccbluex.liquidbounce.event.events.ChatSendEvent;
+import net.ccbluex.liquidbounce.features.command.CommandManager;
+import net.ccbluex.liquidbounce.features.command.McpCommandContext;
 import net.ccbluex.liquidbounce.features.module.modules.misc.betterchat.ModuleBetterChat;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -45,7 +47,10 @@ public abstract class MixinChatScreen extends MixinScreen {
     @Inject(method = "handleChatInput", at = @At("HEAD"), cancellable = true)
     private void handleChatMessage(String chatText, boolean addToHistory, CallbackInfo ci) {
         if (EventManager.INSTANCE.callEvent(new ChatSendEvent(chatText)).isCancelled()) {
-            minecraft.gui.hud.getChat().addRecentChat(chatText);
+            String prefix = CommandManager.GlobalSettings.INSTANCE.getPrefix();
+            if (!McpCommandContext.isSensitiveChatOrCommand(chatText, prefix)) {
+                minecraft.gui.hud.getChat().addRecentChat(chatText);
+            }
             ci.cancel();
         }
     }

@@ -20,6 +20,7 @@ package net.ccbluex.liquidbounce.features.command.commands.client
 
 import com.mojang.brigadier.arguments.BoolArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
+import net.ccbluex.liquidbounce.features.command.McpCommandContext
 import net.ccbluex.liquidbounce.features.command.arguments.ClientStringArgumentType
 import net.ccbluex.liquidbounce.features.command.brigadier.ClientCommandSource
 import net.ccbluex.liquidbounce.features.command.brigadier.CmdLiteralScope
@@ -84,6 +85,7 @@ private fun CmdLiteralScope.registerMcpPolicySubcommands(say: (Component) -> Uni
     literal("tier") {
         argument("tier", ClientStringArgumentType.word(), mcpTierSuggestions) { tierArg ->
             exec { ctx ->
+                check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                 McpCommandHandlers.setTier(ctx.get(tierArg), say)
                 1
             }
@@ -93,6 +95,7 @@ private fun CmdLiteralScope.registerMcpPolicySubcommands(say: (Component) -> Uni
         argument("scope", ClientStringArgumentType.word(), mcpScopeSuggestions) { scopeArg ->
             argument("enabled", BoolArgumentType.bool()) { enabledArg ->
                 exec { ctx ->
+                    check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                     McpCommandHandlers.setScope(ctx.get(scopeArg), ctx.get(enabledArg), say)
                     1
                 }
@@ -102,6 +105,7 @@ private fun CmdLiteralScope.registerMcpPolicySubcommands(say: (Component) -> Uni
     literal("allow") {
         argument("module", StringArgumentType.greedyString(), mcpAllowSuggestions) { moduleArg ->
             exec { ctx ->
+                check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                 McpCommandHandlers.allowModule(ctx.get(moduleArg), say)
                 1
             }
@@ -110,6 +114,7 @@ private fun CmdLiteralScope.registerMcpPolicySubcommands(say: (Component) -> Uni
     literal("block") {
         argument("module", StringArgumentType.greedyString(), mcpBlockSuggestions) { moduleArg ->
             exec { ctx ->
+                check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                 McpCommandHandlers.blockModule(ctx.get(moduleArg), say)
                 1
             }
@@ -120,6 +125,7 @@ private fun CmdLiteralScope.registerMcpPolicySubcommands(say: (Component) -> Uni
 private fun CmdLiteralScope.registerMcpActionSubcommands(say: (Component) -> Unit) {
     literal("unlock-all") {
         exec {
+            check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
             McpCommandHandlers.unlockAll(say)
             1
         }
@@ -132,6 +138,7 @@ private fun CmdLiteralScope.registerMcpActionSubcommands(say: (Component) -> Uni
     }
     literal("resume") {
         exec {
+            check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
             McpCommandHandlers.resume(say)
             1
         }

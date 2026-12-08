@@ -344,6 +344,15 @@ object CommandManager : EventListener {
         return pathTokenCount
     }
 
+    internal fun isMcpCommandContext(): Boolean = McpCommandContext.isMcpCommandContext()
+
+    internal fun executeFromMcp(cmd: String) {
+        McpCommandContext.assertAllowedFromMcp(cmd, GlobalSettings.prefix)
+        McpCommandContext.runInMcpContext {
+            execute(cmd)
+        }
+    }
+
     /**
      * Executes a command.
      *

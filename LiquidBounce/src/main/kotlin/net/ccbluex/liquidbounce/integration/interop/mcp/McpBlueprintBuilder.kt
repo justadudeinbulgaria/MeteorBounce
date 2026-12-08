@@ -246,7 +246,10 @@ internal object McpBlueprintBuilder : EventListener {
     internal fun hasActiveMcpWork(): Boolean {
         val hasLocalWork = synchronized(lock) {
             val hasJob = activeBuild != null || activeMine != null
-            val hasHoldOrWaiter = activeUseHold != null || activeSneakHold || tickWaiters.isNotEmpty()
+            val hasHoldOrWaiter = activeUseHold != null ||
+                McpMoveHoldController.hasActiveHold() ||
+                activeSneakHold ||
+                tickWaiters.isNotEmpty()
             hasJob || hasHoldOrWaiter
         }
         return hasLocalWork ||
@@ -457,6 +460,7 @@ internal object McpBlueprintBuilder : EventListener {
         val waiterReason = if (reason == "emergency_stop") "MCP emergency stop" else reason
         cancelPendingTickWaiters(waiterReason)
         releaseActiveUseHold()
+        McpMoveHoldController.release()
         releaseSneakHoldSafe()
         cancelInternal(reason, allowStopNav = false)
         if (shouldStopNav) {

@@ -30,7 +30,7 @@ cd ../examples/liquidbounce-addon
 cp build/libs/example-addon-1.0.0.jar ~/.minecraft/mods/
 ```
 
-To compile against a jar somewhere else: `./gradlew build -PmeteorbounceJar=/path/to/meteorbounce-0.43.0.jar`.
+To compile against a jar somewhere else: `./gradlew build -PmeteorbounceJar=/path/to/meteorbounce-0.43.1.jar`.
 
 What an add-on needs:
 

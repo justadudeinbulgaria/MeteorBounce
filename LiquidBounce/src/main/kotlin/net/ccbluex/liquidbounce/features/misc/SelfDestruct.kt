@@ -31,6 +31,8 @@ import net.ccbluex.liquidbounce.event.events.ClientShutdownEvent
 import net.ccbluex.liquidbounce.features.command.CommandManager
 import net.ccbluex.liquidbounce.features.module.ModuleManager
 import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
+import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthController
+import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthVaults
 import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModManager
 import net.ccbluex.liquidbounce.integration.interop.BridgeSessionDiscovery
 import net.ccbluex.liquidbounce.integration.interop.mcp.McpBlueprintBuilder
@@ -73,6 +75,8 @@ object SelfDestruct {
         // Cancel all async tasks
         ioScope.cancel()
         runCatching { AntiCheatService.onSelfDestruct() }
+        runCatching { ServerAuthController.clearSessionSecrets() }
+        runCatching { ServerAuthVaults.active.clearSessionSecrets() }
         runCatching { McpBlueprintBuilder.emergencyStop() }
         runCatching { BridgeSessionDiscovery.clearLiveSession(removeBridgeScript = true) }
 

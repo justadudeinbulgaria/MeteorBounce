@@ -18,112 +18,69 @@
  */
 package net.ccbluex.liquidbounce.features.module.modules.misc
 
-import net.ccbluex.liquidbounce.config.types.list.Tagged
-import net.ccbluex.liquidbounce.event.Event
-import net.ccbluex.liquidbounce.event.events.ChatReceiveEvent
-import net.ccbluex.liquidbounce.event.events.TitleEvent
-import net.ccbluex.liquidbounce.event.sequenceHandler
-import net.ccbluex.liquidbounce.event.tickUntil
-import net.ccbluex.liquidbounce.event.waitTicks
 import net.ccbluex.liquidbounce.features.command.commands.module.CommandAutoAccount
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleCategories
+import net.ccbluex.liquidbounce.frankenstein.auth.AuthActionKind
+import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthController
 import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.client.chat
 
-
 /**
- * Auto account module
+ * Auto account module (upgraded to the two-tier AES-256-GCM encrypted ServerAuthVault).
  *
- * Automatically handles logins or registrations on servers when requested.
+ * Stores zero plaintext passwords in `modules.json`. Supports per-`(server, username)` multi-account
+ * auto-login, opt-in auto-register, passive manual-login capture with 10-login previous-password
+ * retention, MC 26.2 `DialogScreen` submission, and custom regex/command fallbacks.
  *
- * Command: [CommandAutoAccount]
+ * Command: [CommandAutoAccount] and `.mb auth`
  */
 object ModuleAutoAccount : ClientModule(
     "AutoAccount",
     ModuleCategories.MISC,
-    aliases = listOf("AutoLogin", "AutoRegister")
+    aliases = listOf("AutoLogin", "AutoRegister"),
 ) {
 
-    private val password by text("Password", "a1b2c3d4")
-        .doNotIncludeAlways()
-    private val delay by intRange("Delay", 3..5, 0..50, "ticks")
+    internal val autoLoginSetting by boolean("AutoLogin", true)
+    internal val autoRegisterSetting by boolean("AutoRegister", false)
+    internal val useMcpVaultFallback by boolean("UseMcpVaultFallback", true)
+    internal val captureManualLoginsSetting by boolean("CaptureManualLogins", true)
+    internal val handleServerDialogsSetting by boolean("HandleServerDialogs", true)
+    internal val handlePremiumPromptSetting by boolean("HandlePremiumPrompt", false)
+    internal val allowDuringOpSecLock by boolean("AllowDuringOpSecLock", true)
+    internal val joinSettleDelayRange by intRange("JoinSettleDelay", 20..35, 0..80, "ticks")
 
-    private val registerCommand by text("RegisterCommand", "register")
-    private val loginCommand by text("LoginCommand", "login")
+    internal val registerCommandSetting by text("RegisterCommand", "register")
+    internal val loginCommandSetting by text("LoginCommand", "login")
+    internal val customRegisterRegexSetting by regex("RegisterRegex", Regex("/register"))
+    internal val customLoginRegexSetting by regex("LoginRegex", Regex("/login"))
+    internal val repeatPasswordOnRegisterSetting by boolean("RepeatPasswordOnRegister", true)
 
-    private val registerRegex by regex("RegisterRegex", Regex("/register"))
+    override val running: Boolean
+        get() = !SelfDestruct.isDestructed &&
+            enabled &&
+            (allowDuringOpSecLock || !OpSecHardenedLock.isModuleBlocked(this))
 
-    private val loginRegex by regex("LoginRegex", Regex("/login"))
-
-    private val repeatPasswordOnRegister by boolean("RepeatPasswordOnRegister", true)
-
-    private val messageSources by multiEnumChoice("MessageSource", MessageSource.entries, canBeNone = false)
-
-    private enum class MessageSource(override val tag: String) : Tagged {
-        CHAT("Chat"),
-        TITLE("Title"),
-        SUBTITLE("Subtitle"),
+    override fun onRegistration() {
+        ServerAuthController.register()
     }
 
-    // We can receive chat messages before the world is initialized,
-    // so we have to handle events even before that
-    override val running
-        get() = !SelfDestruct.isDestructed && enabled && !OpSecHardenedLock.isModuleBlocked(this)
-
-    private var sending = false
-
-    override fun onDisabled() {
-        sending = false
-    }
-
-    private suspend inline fun action(operation: () -> Unit) {
-        sending = true
-        tickUntil { mc.connection != null }
-        waitTicks(delay.random())
-        operation()
-        sending = false
+    override fun onEnabled() {
+        ServerAuthController.register()
     }
 
     fun login() {
-        chat("login")
-        network.sendCommand("$loginCommand $password")
-    }
-
-    fun register() {
-        chat("register")
-        network.sendCommand(
-            if (repeatPasswordOnRegister) "$registerCommand $password $password" else "$registerCommand $password",
-        )
-    }
-
-    private inline fun <reified T : Event> createMessageHandler(
-        messageSource: MessageSource,
-        crossinline textProvider: (T) -> String?,
-    ) {
-        sequenceHandler<T> { event ->
-            if (sending || messageSource !in messageSources) {
-                return@sequenceHandler
-            }
-
-            val msg = textProvider(event) ?: return@sequenceHandler
-
-            when {
-                registerRegex.containsMatchIn(msg) -> {
-                    action(::register)
-                }
-                loginRegex.containsMatchIn(msg) -> {
-                    action(::login)
-                }
-            }
+        val report = ServerAuthController.triggerHumanAction(AuthActionKind.LOGIN)
+        if (report.status != "SUBMITTED") {
+            chat("§e[AutoAccount] ${report.status}: ${report.serverMessage ?: ""}")
         }
     }
 
-    init {
-        createMessageHandler<ChatReceiveEvent>(MessageSource.CHAT) { it.message }
-        createMessageHandler<TitleEvent.Title>(MessageSource.TITLE) { it.text?.tryCollapseToString() }
-        createMessageHandler<TitleEvent.Subtitle>(MessageSource.SUBTITLE) { it.text?.tryCollapseToString() }
+    fun register() {
+        val report = ServerAuthController.triggerHumanAction(AuthActionKind.REGISTER)
+        if (report.status != "SUBMITTED") {
+            chat("§e[AutoAccount] ${report.status}: ${report.serverMessage ?: ""}")
+        }
     }
-
 }

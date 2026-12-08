@@ -129,7 +129,6 @@ class McpAccessPolicyTest {
             "mAcRoS",
             "HUD",
             "Spammer",
-            "AutoAccount",
             "AutoChatGame",
             "SelfDestruct",
             "Spam - Meteor",
@@ -168,6 +167,14 @@ class McpAccessPolicyTest {
             targetModuleAliases = listOf("MacroAlias", "Macros"),
         )
         assertFalse(aliasMatch.allowed, "Alias matching a denylisted module must be blocked")
+
+        val permanentCheck = McpAccessPolicy.checkToolAccess(
+            toolName = "toggleModule",
+            requiredScopes = setOf(McpScope.MODULES),
+            targetModuleName = "AutoAccount",
+        )
+        assertFalse(permanentCheck.allowed, "AutoAccount must always be blocked")
+        assertTrue(requireNotNull(permanentCheck.denialMessage).contains("serverAuth"))
     }
 
     @Test

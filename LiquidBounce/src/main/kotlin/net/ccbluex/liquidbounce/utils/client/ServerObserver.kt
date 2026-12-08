@@ -138,6 +138,7 @@ object ServerObserver : EventListener {
     private const val MAX_CHAT_HINT_LENGTH = 160
     private const val MAX_SETBACK_HINTS = 8
     private const val PING_NOTIFY_INTERVAL = 64
+    private const val MIN_HARDENED_AC_CONFIDENCE = 50
 
     private val signalLock = Any()
     private val contextTracker = ServerContextTracker(signalLock)
@@ -708,7 +709,10 @@ object ServerObserver : EventListener {
 
     private fun scoreActiveAntiCheat(prelim: ServerContextSnapshot): String? {
         val signals = collectAntiCheatSignals()
-        return AntiCheatScorer.score(signals, prelim).detectedProfile.takeIf { it.isRealAntiCheat }?.displayName
+        val report = AntiCheatScorer.score(signals, prelim)
+        return report.detectedProfile
+            .takeIf { it.isRealAntiCheat && report.confidence >= MIN_HARDENED_AC_CONFIDENCE }
+            ?.displayName
     }
 
     private fun handlePingPacket(packet: ClientboundPingPacket) {
@@ -1148,6 +1152,8 @@ private class ServerContextTracker(private val lock: Any) {
         posture = posture,
         hardenedLockActive = feed.hardenedLockActive,
         hardenedLockOverridden = feed.hardenedLockOverridden,
+        officialAccount = feed.officialAccount,
+        accountProfile = feed.accountProfile,
         blockedProbes = feed.counters,
         capturedAtMs = nowMs
     )

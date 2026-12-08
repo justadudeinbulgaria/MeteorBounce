@@ -19,6 +19,9 @@
 
 package net.ccbluex.liquidbounce.frankenstein.modules
 
+import net.ccbluex.liquidbounce.event.events.SessionEvent
+import net.ccbluex.liquidbounce.event.handler
+import net.ccbluex.liquidbounce.features.command.McpCommandContext
 import net.ccbluex.liquidbounce.features.command.arguments.ClientStringArgumentType
 import net.ccbluex.liquidbounce.features.command.brigadier.ClientCommandSource
 import net.ccbluex.liquidbounce.features.command.brigadier.CmdLiteralScope
@@ -28,6 +31,7 @@ import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleCategories
 import net.ccbluex.liquidbounce.frankenstein.goals.planner.ChestMemoryPartitioner
 import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecAccountProfileMode
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecMode
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecStatusFeed
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.PassiveFingerprintAnalyzer
@@ -58,6 +62,9 @@ object ModuleOpSec : ClientModule("OpSec", ModuleCategories.MISC, state = true) 
     var stealthMode by enumChoice("StealthMode", OpSecMode.VANILLA_STEALTH)
         .onChanged { ServerObserver.refreshServerContext() }
 
+    var accountProfileMode by enumChoice("AccountProfileMode", OpSecAccountProfileMode.AUTO)
+        .onChanged { ServerObserver.refreshServerContext() }
+
     val lockOnHardenedAc by boolean("LockOnHardenedAc", true)
         .onChanged {
             OpSecHardenedLock.onPolicySettingsChanged()
@@ -86,6 +93,11 @@ object ModuleOpSec : ClientModule("OpSec", ModuleCategories.MISC, state = true) 
     override val tag: String
         get() = if (OpSecHardenedLock.isLocked) "Locked" else OpSecPolicy.effectiveMode().tag
 
+    @Suppress("unused")
+    private val sessionHandler = handler<SessionEvent> {
+        ServerObserver.refreshServerContext()
+    }
+
     override fun onEnabled() {
         OpSecHardenedLock.onPolicySettingsChanged()
         ServerObserver.refreshServerContext()
@@ -108,6 +120,8 @@ object ModuleOpSec : ClientModule("OpSec", ModuleCategories.MISC, state = true) 
                 hardenedLockActive = OpSecHardenedLock.isLocked,
                 hardenedLockOverridden = OpSecHardenedLock.isSessionOverridden,
                 isTrustedFabricServer = runCatching { OpSecPolicy.isTrustedFabricActive() }.getOrDefault(false),
+                officialAccount = OpSecPolicy.isOfficialAuthenticatedAccount(),
+                accountProfile = OpSecPolicy.effectiveAccountProfile(),
                 counters = OpSecCounters.snapshot(),
             )
         }
@@ -122,6 +136,7 @@ object ModuleOpSec : ClientModule("OpSec", ModuleCategories.MISC, state = true) 
     fun toSettingsSnapshot(): OpSecSettingsSnapshot = OpSecSettingsSnapshot(
         enabled = enabled,
         stealthMode = stealthMode,
+        accountProfileMode = accountProfileMode,
         lockOnHardenedAc = lockOnHardenedAc,
         stripKnownPacks = stripKnownPacks,
         blockFabricChannels = blockFabricChannels,
@@ -198,11 +213,13 @@ internal object OpSecCommandRegistrar {
     private fun registerOverrideSubcommand(scope: CmdLiteralScope, say: (Component) -> Unit) {
         scope.literal("override") {
             exec {
+                check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                 OpSecCliHandlers.toggleOverride(say)
                 1
             }
             argument("state", ClientStringArgumentType.word(), overrideSuggestions) { stateArg ->
                 exec { ctx ->
+                    check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                     OpSecCliHandlers.setOverride(ctx.get(stateArg), say)
                     1
                 }
@@ -224,11 +241,13 @@ internal object OpSecCommandRegistrar {
             }
             literal("add") {
                 exec {
+                    check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                     OpSecCliHandlers.modifyTrusted(rawTarget = null, add = true, say = say)
                     1
                 }
                 argument("server", ClientStringArgumentType.word()) { serverArg ->
                     exec { ctx ->
+                        check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                         OpSecCliHandlers.modifyTrusted(rawTarget = ctx.get(serverArg), add = true, say = say)
                         1
                     }
@@ -236,11 +255,13 @@ internal object OpSecCommandRegistrar {
             }
             literal("remove") {
                 exec {
+                    check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                     OpSecCliHandlers.modifyTrusted(rawTarget = null, add = false, say = say)
                     1
                 }
                 argument("server", ClientStringArgumentType.word()) { serverArg ->
                     exec { ctx ->
+                        check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                         OpSecCliHandlers.modifyTrusted(rawTarget = ctx.get(serverArg), add = false, say = say)
                         1
                     }
@@ -253,6 +274,7 @@ internal object OpSecCommandRegistrar {
         scope.literal("mode") {
             argument("mode", ClientStringArgumentType.word(), modeSuggestions) { modeArg ->
                 exec { ctx ->
+                    check(!McpCommandContext.isMcpCommandContext()) { McpCommandContext.MCP_BLOCK_ERROR }
                     OpSecCliHandlers.setMode(ctx.get(modeArg), say)
                     1
                 }
@@ -288,6 +310,7 @@ internal object OpSecCliHandlers {
             "=== OpSec & ServerContext ===",
             "Server: $endpoint | Software: ${ctx.inferredSoftware.displayName}$brandPart$spoofBadge",
             "Posture: ${ctx.posture.displayName} | Mode: ${effectiveMode.tag} (configured: ${configuredMode.tag})",
+            "Account Profile: ${ctx.accountProfile.displayName} (official=${ctx.officialAccount})",
             "Hardened Lock: $lockText",
             "Ping Cadence: $pingRate/s (40t: ${ctx.pingAnalysis.initial40TickPings}, " +
                 "streams: ${ctx.pingAnalysis.distinctNegativeStreams}$dualTag) | AC: $acText",

@@ -19,12 +19,18 @@
 
 package net.ccbluex.liquidbounce.frankenstein.opsec.defense
 
+import net.ccbluex.liquidbounce.config.gson.serializer.minecraft.accountType
+import net.ccbluex.liquidbounce.features.account.AccountService
+import net.ccbluex.liquidbounce.features.account.SessionWithService
 import net.ccbluex.liquidbounce.features.spoofer.SpooferClient
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.EffectiveOpSecAccountProfile
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecAccountProfileMode
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecMode
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.PassiveFingerprintAnalyzer
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerContextSnapshot
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerSoftware
 import net.ccbluex.liquidbounce.utils.client.ServerObserver
+import net.minecraft.client.Minecraft
 import java.util.Locale
 
 /**
@@ -34,6 +40,7 @@ import java.util.Locale
 data class OpSecSettingsSnapshot(
     val enabled: Boolean = true,
     val stealthMode: OpSecMode = OpSecMode.VANILLA_STEALTH,
+    val accountProfileMode: OpSecAccountProfileMode = OpSecAccountProfileMode.AUTO,
     val lockOnHardenedAc: Boolean = true,
     val stripKnownPacks: Boolean = true,
     val blockFabricChannels: Boolean = true,
@@ -61,11 +68,71 @@ object OpSecPolicy {
     @Volatile
     var settingsProvider: () -> OpSecSettingsSnapshot = { defaultSettings }
 
+    @Volatile
+    var officialAccountProvider: () -> Boolean = ::detectLiveOfficialAccount
+
     /**
      * Returns the current immutable [OpSecSettingsSnapshot], falling back safely to
      * [defaultSettings] if the upstream module provider throws during early startup.
      */
     fun current(): OpSecSettingsSnapshot = runCatching { settingsProvider() }.getOrDefault(defaultSettings)
+
+    /**
+     * Returns `true` when the active session is an authenticated official Microsoft/Session account
+     * (never true for Cracked offline sessions, TheAltening alts, or offline dev mode).
+     */
+    fun isOfficialAuthenticatedAccount(): Boolean =
+        runCatching { officialAccountProvider() }.getOrDefault(false)
+
+    /**
+     * Resolves the effective runtime account profile for OpSec behavior blending.
+     */
+    @JvmOverloads
+    fun effectiveAccountProfile(settings: OpSecSettingsSnapshot = current()): EffectiveOpSecAccountProfile =
+        when (settings.accountProfileMode) {
+            OpSecAccountProfileMode.OFFICIAL_VANILLA -> EffectiveOpSecAccountProfile.OFFICIAL_VANILLA
+            OpSecAccountProfileMode.OFFLINE_PRIVACY -> EffectiveOpSecAccountProfile.OFFLINE_PRIVACY
+            OpSecAccountProfileMode.AUTO -> if (isOfficialAuthenticatedAccount()) {
+                EffectiveOpSecAccountProfile.OFFICIAL_VANILLA
+            } else {
+                EffectiveOpSecAccountProfile.OFFLINE_PRIVACY
+            }
+        }
+
+    /**
+     * Returns `true` when resource-pack caches should be split per server hostname.
+     * Official accounts blend into stock Vanilla / per-account caching to avoid multi-proxy anomalies.
+     */
+    @JvmOverloads
+    fun shouldIsolatePackCachePerServer(settings: OpSecSettingsSnapshot = current()): Boolean =
+        settings.enabled &&
+            settings.isolatePackCachePerServer &&
+            effectiveAccountProfile(settings) == EffectiveOpSecAccountProfile.OFFLINE_PRIVACY
+
+    /**
+     * Returns `true` when `X-Minecraft-Username` / `X-Minecraft-UUID` pack download headers should
+     * be stripped. Official accounts preserve stock Vanilla headers for CDN/server compatibility.
+     */
+    @JvmOverloads
+    fun shouldStripPackHttpMetadata(settings: OpSecSettingsSnapshot = current()): Boolean =
+        settings.enabled &&
+            settings.stripPackHttpMetadata &&
+            effectiveAccountProfile(settings) == EffectiveOpSecAccountProfile.OFFLINE_PRIVACY
+
+    /**
+     * Returns `true` when chat signing key-pair setup should be suppressed on servers that do not
+     * enforce secure chat. Official accounts keep normal Mojang chat signing to blend with Vanilla.
+     */
+    @JvmOverloads
+    fun shouldSuppressUnsignedChat(
+        enforcesSecureChat: Boolean,
+        isSingleplayer: Boolean,
+        settings: OpSecSettingsSnapshot = current(),
+    ): Boolean = !isSingleplayer &&
+        settings.enabled &&
+        settings.opportunisticUnsignedChat &&
+        !enforcesSecureChat &&
+        effectiveAccountProfile(settings) == EffectiveOpSecAccountProfile.OFFLINE_PRIVACY
 
     /**
      * Returns `true` only when `TRUSTED_FABRIC` is selected, the active server is explicitly
@@ -167,45 +234,55 @@ object OpSecPolicy {
         }
     }
 
-    private fun matchesTrustedServer(endpointKey: String, trustedServers: Set<String>): Boolean {
-        val normalizedEndpoint = PassiveFingerprintAnalyzer.normalizeEndpointKey(endpointKey)
-        if (normalizedEndpoint.isEmpty() || trustedServers.isEmpty()) return false
-        val endpointHost = extractHostOnly(normalizedEndpoint)
-        return trustedServers.any { entry -> matchesServerEntry(entry, normalizedEndpoint, endpointHost) }
-    }
+}
 
-    private fun matchesServerEntry(rawEntry: String, normalizedEndpoint: String, endpointHost: String): Boolean {
-        val trimmed = rawEntry.trim().lowercase(Locale.ROOT)
-        if (trimmed.isEmpty()) return false
-        val normalizedEntry = PassiveFingerprintAnalyzer.normalizeEndpointKey(trimmed)
-        if (normalizedEntry.isEmpty()) return false
-        val specifiesPort = trimmed.startsWith('[') && "]:" in trimmed ||
-            (!trimmed.startsWith('[') && trimmed.count { it == ':' } == 1)
-        return if (specifiesPort) {
-            normalizedEntry == normalizedEndpoint
-        } else {
-            extractHostOnly(normalizedEntry) == endpointHost
-        }
-    }
+private val OFFICIAL_SERVICES = setOf(AccountService.MICROSOFT, AccountService.SESSION)
 
-    private fun serverAdvertisedFabric(ctx: ServerContextSnapshot, trustedChannels: Set<String>): Boolean {
-        if (ctx.inferredSoftware == ServerSoftware.FABRIC) return true
-        val lowerBrand = ctx.rawBrand?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        if ("fabric" in lowerBrand || "quilt" in lowerBrand) return true
-        return ctx.decodedServerChannels.any { rawChannel ->
-            val ch = rawChannel.trim().lowercase(Locale.ROOT)
-            ch in fabricAdvertisedChannels ||
-                ch.startsWith("fabric:") ||
-                matchesTrustedChannel(ch, trustedChannels)
-        }
-    }
+private fun detectLiveOfficialAccount(): Boolean {
+    val client = Minecraft.getInstance() ?: return false
+    if (client.isOfflineDeveloperMode) return false
+    val user = client.user ?: return false
+    val service = SessionWithService.getService(user)
+    return service in OFFICIAL_SERVICES && user.accountType != "legacy"
+}
 
-    private fun extractHostOnly(normalizedEndpoint: String): String {
-        if (normalizedEndpoint.startsWith('[')) {
-            val closeIdx = normalizedEndpoint.indexOf(']')
-            if (closeIdx > 1) return normalizedEndpoint.substring(1, closeIdx)
-        }
-        return normalizedEndpoint.substringBeforeLast(':')
-    }
+private fun matchesTrustedServer(endpointKey: String, trustedServers: Set<String>): Boolean {
+    val normalizedEndpoint = PassiveFingerprintAnalyzer.normalizeEndpointKey(endpointKey)
+    if (normalizedEndpoint.isEmpty() || trustedServers.isEmpty()) return false
+    val endpointHost = extractHostOnly(normalizedEndpoint)
+    return trustedServers.any { entry -> matchesServerEntry(entry, normalizedEndpoint, endpointHost) }
+}
 
+private fun matchesServerEntry(rawEntry: String, normalizedEndpoint: String, endpointHost: String): Boolean {
+    val trimmed = rawEntry.trim().lowercase(Locale.ROOT)
+    if (trimmed.isEmpty()) return false
+    val normalizedEntry = PassiveFingerprintAnalyzer.normalizeEndpointKey(trimmed)
+    if (normalizedEntry.isEmpty()) return false
+    val specifiesPort = trimmed.startsWith('[') && "]:" in trimmed ||
+        (!trimmed.startsWith('[') && trimmed.count { it == ':' } == 1)
+    return if (specifiesPort) {
+        normalizedEntry == normalizedEndpoint
+    } else {
+        extractHostOnly(normalizedEntry) == endpointHost
+    }
+}
+
+private fun serverAdvertisedFabric(ctx: ServerContextSnapshot, trustedChannels: Set<String>): Boolean {
+    if (ctx.inferredSoftware == ServerSoftware.FABRIC) return true
+    val lowerBrand = ctx.rawBrand?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if ("fabric" in lowerBrand || "quilt" in lowerBrand) return true
+    return ctx.decodedServerChannels.any { rawChannel ->
+        val ch = rawChannel.trim().lowercase(Locale.ROOT)
+        ch in setOf("c:version", "c:register", "fabric:registry/sync") ||
+            ch.startsWith("fabric:") ||
+            OpSecPolicy.matchesTrustedChannel(ch, trustedChannels)
+    }
+}
+
+private fun extractHostOnly(normalizedEndpoint: String): String {
+    if (normalizedEndpoint.startsWith('[')) {
+        val closeIdx = normalizedEndpoint.indexOf(']')
+        if (closeIdx > 1) return normalizedEndpoint.substring(1, closeIdx)
+    }
+    return normalizedEndpoint.substringBeforeLast(':')
 }

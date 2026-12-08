@@ -10,6 +10,7 @@
     import {listen} from "../../../integration/ws";
     import type {McpStateChangeEvent} from "../../../integration/events";
     import type {McpScopeName, McpStatusSnapshot, McpTier} from "../../../integration/types";
+    import {trackUiTask} from "../../../components/lester_activity_store";
 
     let { compact = false }: { compact?: boolean } = $props();
 
@@ -109,7 +110,7 @@
         busy = true;
         actionError = null;
         try {
-            const next = await operation();
+            const next = await trackUiTask("SYNCING MCP", operation, "MCP SYNCED");
             if (destroyed) return;
             status = next;
         } catch (err) {

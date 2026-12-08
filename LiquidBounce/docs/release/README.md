@@ -58,7 +58,7 @@ browse and install SHA-512-verified Fabric performance & QoL mods from Modrinth,
   **All**, **LiquidBounce**, **Meteor**, **Wurst**, **CEV**, **Thunder**, or **Anubis** modules,
   click **Arrange** to tidy panels, or use the **AC** toolbar chip beside **Baritone** to inspect
   passive anti-cheat detection and opt into reversible Active Adaptation & Packet Hygiene.
-- Type `.mb` in chat for engine status, `.mb opsec` for ServerContext & OpSec hardening (or `.mb opsec override on` on hardened anti-cheat servers), `.mb goal` for hierarchical Survival crafting/resource goals, `.mb ac` for anti-cheat detection/adaptation/hygiene, `.mb mods` for Companion Mods, `.mb mcp` for opt-in AI Agent MCP controls (default-OFF unless launched with `-Dmeteorbounce.mcp=...`), `.b help` for Baritone, and `.help` for commands.
+- Type `.mb` in chat for engine status, `.mb opsec` for ServerContext & account-aware OpSec hardening (or `.mb opsec override on` on hardened anti-cheat servers), `.mb auth` for the encrypted Server Auth Vault, `.mb goal` for hierarchical Survival crafting/resource goals, `.mb ac` for anti-cheat detection/adaptation/hygiene, `.mb mods` for Companion Mods, `.mb mcp` for opt-in AI Agent MCP controls (default-OFF unless launched with `-Dmeteorbounce.mcp=...`), `.b help` for Baritone, and `.help` for commands.
 - Press **G** (or click **Guide & Help** on the title screen) for the built-in guide.
 
 ## Troubleshooting

@@ -60,6 +60,25 @@ enum class OpSecMode(override val tag: String) : Tagged {
 }
 
 /**
+ * User-configurable OpSec account profile selector.
+ * `AUTO` switches dynamically to [EffectiveOpSecAccountProfile.OFFICIAL_VANILLA] on authenticated
+ * Microsoft/Mojang sessions and [EffectiveOpSecAccountProfile.OFFLINE_PRIVACY] on cracked/alt sessions.
+ */
+enum class OpSecAccountProfileMode(override val tag: String) : Tagged {
+    AUTO("Auto"),
+    OFFICIAL_VANILLA("OfficialVanilla"),
+    OFFLINE_PRIVACY("OfflinePrivacy")
+}
+
+/**
+ * Resolved runtime OpSec behavior profile for the active Minecraft account.
+ */
+enum class EffectiveOpSecAccountProfile(val displayName: String) {
+    OFFICIAL_VANILLA("Official (Vanilla Blend)"),
+    OFFLINE_PRIVACY("Offline (Anti-Tracking)")
+}
+
+/**
  * Immutable snapshot of per-session blocked probes and privacy protections applied.
  */
 data class OpSecCountersSnapshot(
@@ -98,6 +117,8 @@ data class OpSecStatusFeed(
     val hardenedLockActive: Boolean = false,
     val hardenedLockOverridden: Boolean = false,
     val isTrustedFabricServer: Boolean = false,
+    val officialAccount: Boolean = false,
+    val accountProfile: EffectiveOpSecAccountProfile = EffectiveOpSecAccountProfile.OFFLINE_PRIVACY,
     val counters: OpSecCountersSnapshot = OpSecCountersSnapshot()
 )
 
@@ -126,6 +147,8 @@ data class ServerContextSnapshot(
     val posture: ServerPosture = ServerPosture.VANILLA_OR_TRUSTED_FABRIC,
     val hardenedLockActive: Boolean = false,
     val hardenedLockOverridden: Boolean = false,
+    val officialAccount: Boolean = false,
+    val accountProfile: EffectiveOpSecAccountProfile = EffectiveOpSecAccountProfile.OFFLINE_PRIVACY,
     val blockedProbes: OpSecCountersSnapshot = OpSecCountersSnapshot(),
     val capturedAtMs: Long = 0L
 )

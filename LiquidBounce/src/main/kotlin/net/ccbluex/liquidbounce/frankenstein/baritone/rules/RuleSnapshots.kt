@@ -139,6 +139,8 @@ internal class RuleSnapshots {
             (p.lastHurtByMob as? Player)?.let { lastHitBy[it.gameProfile.name] = lastHitMs!! }
         }
         lastHurtTime = p.hurtTime
+        val floatingOrGliding = glidingOrDeploying(p)
+        val inVoidLimbo = mc.level?.let { VoidLimboTracker.isVoidLimbo(p, it) } == true
         val base = SelfSnapshot(
             health = p.health,
             absorption = p.absorptionAmount,
@@ -154,14 +156,18 @@ internal class RuleSnapshots {
             poison = p.hasEffect(MobEffects.POISON),
             wither = p.hasEffect(MobEffects.WITHER),
             // The elytra pilot deploys before a fall can hurt: its take-off from the air is not a fall
-            falling = !p.onGround() && !p.isFallFlying && p.fallDistance > 3.0 && !pilotDeploys(),
-            fallHeight = DeathPredictor.fallHeight(
-                p.onGround(), p.fallDistance, p.deltaMovement.y, airBelow(),
-                gliding = p.isFallFlying || p.hasEffect(MobEffects.SLOW_FALLING) || pilotDeploys(),
-            ),
+            falling = !p.onGround() && !floatingOrGliding && !inVoidLimbo && p.fallDistance > 3.0,
+            fallHeight = if (inVoidLimbo) {
+                0
+            } else {
+                DeathPredictor.fallHeight(
+                    p.onGround(), p.fallDistance, p.deltaMovement.y, airBelow(),
+                    gliding = floatingOrGliding,
+                )
+            },
             waterBelow = waterBelow(),
             noFall = ClientModules.on("NoFall"),
-            creativeOrSpectator = p.isCreative || p.isSpectator,
+            creativeOrSpectator = VoidLimboTracker.isInvulnerable(p),
             freeSlots = freeSlots,
             heldToolPercent = percent(p.mainHandItem),
             armourPercent = armourPieces.mapNotNull(::percent).minOrNull(),
@@ -175,8 +181,9 @@ internal class RuleSnapshots {
             bucketClutch = bucketClutch(),
             crashSpeed = crashSpeed(),
             landingFallMultiplier = landingFallMultiplier(),
+            inVoidLimbo = inVoidLimbo,
         )
-        val forecast = nativeForecast.forecastFor(p, glidingOrDeploying(p)) ?: return base
+        val forecast = nativeForecast.forecastFor(p, floatingOrGliding || inVoidLimbo) ?: return base
         return applyNativeForecast(base, forecast)
     }
 
@@ -316,9 +323,9 @@ internal fun blockFallMultiplier(block: Block): Double = DeathPredictor.fallDama
 /** A glide about to end in terrain: the pilot's own judgement, or one second ahead at the current look */
 private val manualCrashCheck = FlightController(FlightParams(simTicks = 20))
 
-/** Elytra glide, slow falling, or the pilot about to deploy: no fall damage */
+/** Elytra glide, slow falling, flight/no-gravity, or the pilot about to deploy: no fall damage */
 private fun glidingOrDeploying(p: Player): Boolean =
-    p.isFallFlying || p.hasEffect(MobEffects.SLOW_FALLING) || pilotDeploys()
+    VoidLimboTracker.isFloatingOrGliding(p) || pilotDeploys()
 
 /** The pilot opens the elytra in these phases (not while walking out or waiting out a pause), when it can glide */
 private fun pilotDeploys(): Boolean =

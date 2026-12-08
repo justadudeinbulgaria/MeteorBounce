@@ -23,6 +23,7 @@ import com.mojang.brigadier.suggestion.SuggestionProvider
 import net.ccbluex.liquidbounce.config.ConfigSystem
 import net.ccbluex.liquidbounce.features.command.CommandException
 import net.ccbluex.liquidbounce.features.command.CommandRegistrar
+import net.ccbluex.liquidbounce.features.command.McpCommandContext
 import net.ccbluex.liquidbounce.features.command.arguments.ClientStringArgumentType
 import net.ccbluex.liquidbounce.features.command.brigadier.ClientCommandSource
 import net.ccbluex.liquidbounce.features.command.brigadier.get
@@ -58,6 +59,7 @@ object CommandValue : CommandRegistrar {
                     ) { value ->
                         exec { ctx ->
                             val valueKey = ctx.get(path)
+                            assertPathAllowedForMcp(valueKey)
                             val valueString = ctx.get(value)
 
                             val configValue = ConfigSystem.findValueByKey(valueKey)
@@ -87,6 +89,7 @@ object CommandValue : CommandRegistrar {
                 ) { path ->
                     exec { ctx ->
                         val valueKey = ctx.get(path)
+                        assertPathAllowedForMcp(valueKey)
 
                         val configValue = ConfigSystem.findValueByKey(valueKey)
                             ?: throw CommandException(t("reset.valueNotFound", valueKey))
@@ -109,6 +112,7 @@ object CommandValue : CommandRegistrar {
                 ) { valueGroupPath ->
                     exec { ctx ->
                         val valueGroupKey = ctx.get(valueGroupPath)
+                        assertPathAllowedForMcp(valueGroupKey)
                         val valueGroup = ConfigSystem.findValueGroupByKey(valueGroupKey)
                             ?: throw CommandException(t("reset-all.valueGroupNotFound", valueGroupKey))
 
@@ -124,6 +128,12 @@ object CommandValue : CommandRegistrar {
                     }
                 }
             }
+        }
+    }
+
+    private fun assertPathAllowedForMcp(path: String) {
+        if (McpCommandContext.isMcpCommandContext()) {
+            check(!McpCommandContext.isProtectedValuePath(path)) { McpCommandContext.MCP_BLOCK_ERROR }
         }
     }
 

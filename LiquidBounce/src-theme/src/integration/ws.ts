@@ -60,12 +60,21 @@ function dispatchEvent<NAME extends keyof EventMap>(eventName: NAME, eventData: 
     listeners.get(eventName)?.forEach(dispatch);
 }
 
-export function listenAlways<NAME extends keyof EventMap>(eventName: NAME, callback: (event: EventMap[NAME]) => void) {
+export function listenAlways<NAME extends keyof EventMap>(
+    eventName: NAME,
+    callback: (event: EventMap[NAME]) => void
+): () => void {
     if (!alwaysListeners.has(eventName)) {
         alwaysListeners.set(eventName, []);
     }
 
     alwaysListeners.get(eventName)!!.push(callback);
+    return () => {
+        const list = alwaysListeners.get(eventName);
+        if (!list) return;
+        const idx = list.indexOf(callback);
+        if (idx !== -1) list.splice(idx, 1);
+    };
 }
 
 /**

@@ -139,11 +139,10 @@ object OpSecNetworkFilter {
     fun shouldSuppressChatSessionUpdate(
         enforcesSecureChat: Boolean = ServerObserver.serverContext.enforcesSecureChat,
         isSingleplayer: Boolean = ServerObserver.serverContext.isSingleplayer
-    ): Boolean {
-        if (isSingleplayer) return false
-        val settings = OpSecPolicy.current()
-        return settings.enabled && settings.opportunisticUnsignedChat && !enforcesSecureChat
-    }
+    ): Boolean = OpSecPolicy.shouldSuppressUnsignedChat(
+        enforcesSecureChat = enforcesSecureChat,
+        isSingleplayer = isSingleplayer,
+    )
 
     /**
      * Unified entry point invoked by `MixinConnection` for outbound multiplayer packets.

@@ -2,22 +2,31 @@
     import ClickGui from "./ClickGui.svelte";
     import GlobalSettings from "./tabs/GlobalSettings.svelte";
     import Tabs from "./tabs/Tabs.svelte";
-    import type {ConfigurableSetting, TogglableSetting} from "../../integration/types";
+    import type {ConfigurableSetting, Session, TogglableSetting} from "../../integration/types";
     import {onMount} from "svelte";
     import {
         getClientInfo,
         getGameWindow,
         getModuleSettings,
         getModules,
+        getSession,
         setHudEditorSelected,
         setTyping
     } from "../../integration/rest";
+    import {setItem} from "../../integration/persistent_storage";
     import {listen} from "../../integration/ws";
     import {isTextEntry} from "../../util/utils";
-    import type {ClickGuiValueChangeEvent, ScaleFactorChangeEvent} from "../../integration/events";
+    import type {ClickGuiValueChangeEvent, ScaleFactorChangeEvent, SessionEvent} from "../../integration/events";
     import HudEditor from "./tabs/hud_editor/HudEditor.svelte";
     import InterconnectTab from "./tabs/InterconnectTab.svelte";
     import SmartTab from "./tabs/SmartTab.svelte";
+    import OfficialAccountWarningModal from "./OfficialAccountWarningModal.svelte";
+    import {
+        OFFICIAL_ACCOUNT_WARNING_STORAGE_KEY,
+        acknowledgeOfficialAccountUuid,
+        loadAcknowledgedAccountUuids,
+        shouldShowOfficialAccountWarning
+    } from "./official_account_warning";
     import {
         gridSize,
         os,
@@ -40,6 +49,54 @@
     let activeTab = $state(0);
     let minecraftScaleFactor = $state(2);
     let clickGuiScaleFactor = $state(1);
+    let officialWarningSession = $state<Session | null>(null);
+    let destroyed = false;
+
+    function getBrowserStorage(): Storage | null {
+        try {
+            return typeof localStorage !== "undefined" ? localStorage : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function evaluateOfficialAccountWarning(session: Session | null | undefined) {
+        if (destroyed) {
+            return;
+        }
+        const acknowledged = loadAcknowledgedAccountUuids(getBrowserStorage());
+        officialWarningSession = shouldShowOfficialAccountWarning(session, acknowledged)
+            ? (session ?? null)
+            : null;
+    }
+
+    async function refreshOfficialAccountWarning() {
+        try {
+            evaluateOfficialAccountWarning(await getSession());
+        } catch {
+            // Session endpoint may be unavailable in static previews
+        }
+    }
+
+    async function handleAcknowledgeOfficialWarning() {
+        const current = officialWarningSession;
+        officialWarningSession = null;
+        if (!current) {
+            return;
+        }
+        const {serialized, normalizedUuid} = acknowledgeOfficialAccountUuid(
+            current.uuid,
+            getBrowserStorage()
+        );
+        if (!normalizedUuid) {
+            return;
+        }
+        try {
+            await setItem(OFFICIAL_ACCOUNT_WARNING_STORAGE_KEY, serialized);
+        } catch {
+            // Persistent storage sync is best-effort; localStorage already updated
+        }
+    }
 
     $effect(() => {
         $scaleFactor = minecraftScaleFactor * clickGuiScaleFactor;
@@ -74,6 +131,7 @@
         refreshInterconnectFamilies();
         // Engine badges in the Interconnect tab need the module list even before ClickGUI was shown
         rememberEngines(await getModules());
+        await refreshOfficialAccountWarning();
     });
 
     // Every text field in the GUI (search, numbers, colours, lists, Interconnect) marks typing while
@@ -87,6 +145,7 @@
         document.addEventListener("focusin", onFocusIn);
         document.addEventListener("focusout", onFocusOut);
         return () => {
+            destroyed = true;
             document.removeEventListener("focusin", onFocusIn);
             document.removeEventListener("focusout", onFocusOut);
             setTyping(false);
@@ -104,6 +163,14 @@
     listen("moduleToggle", (e: { moduleName: string; enabled: boolean }) => {
         updateInterconnectModuleState(e.moduleName, e.enabled);
     });
+
+    listen("session", (e: SessionEvent) => {
+        if (e?.session) {
+            evaluateOfficialAccountWarning(e.session);
+        } else {
+            void refreshOfficialAccountWarning();
+        }
+    });
 </script>
 
 <div
@@ -111,6 +178,12 @@
         class:darken={$darken}
 >
     <Tabs {tabs} bind:activeTab/>
+    {#if officialWarningSession}
+        <OfficialAccountWarningModal
+                session={officialWarningSession}
+                onAcknowledge={handleAcknowledgeOfficialWarning}
+        />
+    {/if}
 </div>
 
 <style lang="scss">

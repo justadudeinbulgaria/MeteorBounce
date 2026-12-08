@@ -504,7 +504,8 @@ private object McpPerceptionToolDescriptors {
         McpTool(
             name = "getChatHistory",
             description = "Read up to `limit` (default 25, max 100) recent chat/system messages from the " +
-                "in-memory ring buffer, wrapped with an untrustedGameText prompt-injection notice.",
+                "in-memory ring buffer (including any clickable component `clickActions` usable with " +
+                "`clickChatAction`), wrapped with an untrustedGameText prompt-injection notice.",
             inputSchema = McpToolSupport.schema("limit:int?"),
             requiredScopes = setOf(McpScope.OBSERVE),
             handler = { args ->

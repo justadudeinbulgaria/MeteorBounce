@@ -23,6 +23,7 @@ import net.ccbluex.liquidbounce.features.command.CommandRegistrar
 import net.ccbluex.liquidbounce.features.command.brigadier.ClientCommandSource
 import net.ccbluex.liquidbounce.features.command.brigadier.register
 import net.ccbluex.liquidbounce.features.module.modules.misc.ModuleAutoAccount
+import net.ccbluex.liquidbounce.frankenstein.auth.AuthCommandRegistrar
 
 /**
  * AutoAccount Command
@@ -40,12 +41,14 @@ object CommandAutoAccount : CommandRegistrar {
 
             literal("register") {
                 exec {
+                    AuthCommandRegistrar.requireHumanCaller()
                     ModuleAutoAccount.register()
                     1
                 }
             }
             literal("login") {
                 exec {
+                    AuthCommandRegistrar.requireHumanCaller()
                     ModuleAutoAccount.login()
                     1
                 }

@@ -224,7 +224,7 @@ object AntiCheatScorer {
         if (signals.setbackHints.isEmpty()) return
         val grimCount = signals.setbackHints.count { it.hadRecentBlockResync && it.hadPingTransactions }
         val ncpCount = signals.setbackHints.count { !it.hadPingTransactions && !it.forcedRotation }
-        val rotCount = signals.setbackHints.count { it.forcedRotation }
+        val rotCount = signals.setbackHints.count { it.forcedRotation && it.hadPingTransactions }
 
         if (grimCount > 0) {
             val weight = (35 + (grimCount - 1) * 10).coerceAtMost(55)

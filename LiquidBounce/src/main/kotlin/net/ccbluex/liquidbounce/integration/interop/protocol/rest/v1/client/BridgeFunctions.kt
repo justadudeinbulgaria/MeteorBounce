@@ -342,6 +342,8 @@ internal fun buildServerContextJson(ctx: ServerContextSnapshot = ServerObserver.
         addProperty("hardenedLockActive", lockActive)
         addProperty("hardenedLockOverridden", lockOverridden)
         addProperty("lockReason", lockReason)
+        addProperty("officialAccount", ctx.officialAccount)
+        addProperty("accountProfile", ctx.accountProfile.name)
         addFiniteDouble("pingsPerSecond", ctx.pingAnalysis.pingsPerSecond)
         addProperty("hasInterleavedDualStream", ctx.pingAnalysis.hasInterleavedDualStream)
         addProperty("activeTransactionAcDetected", ctx.pingAnalysis.activeTransactionAcDetected)

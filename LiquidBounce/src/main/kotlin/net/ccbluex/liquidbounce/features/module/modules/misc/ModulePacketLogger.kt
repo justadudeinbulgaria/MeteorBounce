@@ -29,6 +29,8 @@ import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct.isDestructed
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleCategories
+import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthCommandParser
+import net.minecraft.network.protocol.game.ServerboundChatCommandPacket
 import net.ccbluex.liquidbounce.utils.client.MessageMetadata
 import net.ccbluex.liquidbounce.utils.text.asPlainText
 import net.ccbluex.liquidbounce.utils.text.asText
@@ -224,10 +226,19 @@ object ModulePacketLogger : ClientModule("PacketLogger", ModuleCategories.MISC) 
 
                 val name = field.name
 
-                val value = try {
+                val rawValue = try {
                     field.get(packet)?.toString()
                 } catch (@Suppress("SwallowedException") _: IllegalAccessException) {
                     "null"
+                }
+                val value = if (
+                    packet is ServerboundChatCommandPacket &&
+                    name == "command" &&
+                    ServerAuthCommandParser.parseOutgoingAuthCommand(packet.command()) != null
+                ) {
+                    "<redacted auth command>"
+                } else {
+                    rawValue
                 }
 
                 fields += PacketField(name, field.genericType, value)

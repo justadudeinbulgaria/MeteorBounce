@@ -101,6 +101,28 @@ in the source repository.
   `RouteHazards.hpp`, `MacroPlanner.hpp`/`.cpp`) as well as the adapted MCP interop
   server design (`McpInteropServer.kt`, adapted from `adris.altoclef.mcp.McpServer`).
 
+### GrimAC
+- **Authors**: GrimAnticheat and contributors
+- **Repository**: <https://github.com/GrimAnticheat/Grim>
+- **License**: GPL-3.0
+- **Used for**: MC 26.2 movement, collision, boat, elytra, and 65,536-entry
+  `ModernVanillaMath` sin/cos LUT parity adapted into `native/src/tungsten/`
+  (`PlayerPhysics.cpp`, `BoatPhysics.cpp`, `ElytraPhysics.cpp`, `PhysicsKernels.hpp`,
+  and `MetalKernels.metal.inc`).
+
+### oxidized-mc/physics
+- **Authors**: Dogukan Metan and contributors
+- **Repository**: <https://github.com/oxidized-mc/physics>
+- **License**: MIT
+- **Used for**: block speed-factor (`slow_blocks.rs`) and movement/collision parity
+  reference in `native/src/tungsten/PlayerPhysics.cpp`.
+
+### MCEF (Minecraft Chromium Embedded Framework)
+- **Authors**: CinemaMod, CCBlueX and contributors
+- **Repository**: <https://github.com/CCBlueX/mcef>
+- **License**: LGPL-3.0
+- **Used for**: embedded Chromium browser backend powering the Svelte 5 ClickGUI and WebHUD.
+
 ### Dear ImGui
 - **Author**: Omar Cornut and contributors
 - **Repository**: <https://github.com/ocornut/imgui>

@@ -20,6 +20,7 @@ package net.ccbluex.liquidbounce.features.command.commands.client
 
 import com.mojang.brigadier.CommandDispatcher
 import net.ccbluex.liquidbounce.features.command.CommandRegistrar
+import net.ccbluex.liquidbounce.features.command.McpCommandContext
 import net.ccbluex.liquidbounce.features.command.arguments.ModuleArgumentType
 import net.ccbluex.liquidbounce.features.command.brigadier.ClientCommandSource
 import net.ccbluex.liquidbounce.features.command.brigadier.get
@@ -41,6 +42,11 @@ object CommandToggle : CommandRegistrar {
             argument("module", ModuleArgumentType("module")) { module ->
                 exec { ctx ->
                     val toggledModule: ClientModule = ctx.get(module)
+                    if (McpCommandContext.isMcpCommandContext()) {
+                        check(!McpCommandContext.isProtectedModule(toggledModule.name, toggledModule.aliases)) {
+                            McpCommandContext.MCP_BLOCK_ERROR
+                        }
+                    }
 
                     val isEnabled = !toggledModule.enabled
                     toggledModule.enabled = isEnabled

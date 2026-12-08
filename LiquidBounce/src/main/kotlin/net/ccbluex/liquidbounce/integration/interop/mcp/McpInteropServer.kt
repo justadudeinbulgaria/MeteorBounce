@@ -499,6 +499,20 @@ private fun summarizeToolCall(toolName: String, args: JsonObject): String {
             McpToolSupport.argStrOpt(args, "dropItem")
                 ?: McpToolSupport.argStrOpt(args, "entityType")
                 ?: keys.joinToString(",")
+        "typeScreenText" ->
+            "submit=${McpToolSupport.argBoolOpt(args, "submit") ?: false}"
+        "clickChatAction" ->
+            McpToolSupport.argIntOpt(args, "actionId")?.let { "actionId=$it" }
+                ?: McpToolSupport.argStrOpt(args, "label")?.take(40)
+                ?: keys.joinToString(",")
+        "clickScreenButton" ->
+            McpToolSupport.argIntOpt(args, "index")?.let { "index=$it" }
+                ?: McpToolSupport.argStrOpt(args, "label")?.take(40)
+                ?: keys.joinToString(",")
+        "moveInput" ->
+            "ticks=${McpToolSupport.argIntOpt(args, "ticks") ?: McpInteractionTools.DEFAULT_MOVE_TICKS}"
+        "serverAuth" ->
+            "mode=${McpToolSupport.argStrOpt(args, "mode") ?: "auto"}"
         else -> keys.joinToString(",")
     }
 }
@@ -544,9 +558,11 @@ internal object McpToolCatalog {
             McpNavigationToolDescriptors.tools() +
             McpSurvivalToolDescriptors.tools() +
             McpWorldBuildToolDescriptors.tools() +
+            McpInteractionTools.tools() +
             McpGoalTools.tools() +
             McpClientToolDescriptors.tools() +
-            McpOpSecTools.tools()
+            McpOpSecTools.tools() +
+            McpAuthTools.tools()
     }
 
     fun readPathStatus(): Map<String, Any?> {
@@ -725,7 +741,7 @@ private object McpNavigationToolDescriptors {
             withContext(Dispatchers.Minecraft) {
                 CommandBaritone.ownerOverride.set("mcp")
                 try {
-                    CommandManager.execute("baritone $cmd")
+                    CommandManager.executeFromMcp("baritone $cmd")
                     mapOf("success" to true, "status" to BaritoneService.status.view())
                 } finally {
                     CommandBaritone.ownerOverride.remove()
@@ -1110,8 +1126,13 @@ private object McpClientToolDescriptors {
                     player.connection.sendCommand(raw.substring(1))
                     mapOf("success" to true, "type" to "SERVER", "command" to raw)
                 } else {
-                    val clean = raw.removePrefix(".")
-                    CommandManager.execute(clean)
+                    val prefix = CommandManager.GlobalSettings.prefix
+                    val clean = if (prefix.isNotEmpty() && raw.startsWith(prefix)) {
+                        raw.removePrefix(prefix)
+                    } else {
+                        raw.removePrefix(".")
+                    }
+                    CommandManager.executeFromMcp(clean)
                     mapOf("success" to true, "type" to "CLIENT", "command" to raw)
                 }
             }

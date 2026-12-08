@@ -15,6 +15,7 @@
     import McpControlCard from "./McpControlCard.svelte";
     import ScaledClickGuiContent from "../ScaledClickGuiContent.svelte";
     import { interconnectFamilies } from "../clickgui_store";
+    import { trackUiTask } from "../../../components/lester_activity_store";
 
     let globalSettings = $state<ConfigurableSettingData | null>(null);
     let companionSnapshot = $state<CompanionModsSnapshot | null>(null);
@@ -42,8 +43,10 @@
     async function updateGlobalSettings() {
         if (!globalSettings) return;
 
-        await setGlobalSettings($state.snapshot(globalSettings));
-        await fetchGlobalSettings();
+        await trackUiTask("SAVING SETTINGS", async () => {
+            await setGlobalSettings($state.snapshot(globalSettings!));
+            await fetchGlobalSettings();
+        }, "SETTINGS SAVED");
     }
 
     onMount(() => {

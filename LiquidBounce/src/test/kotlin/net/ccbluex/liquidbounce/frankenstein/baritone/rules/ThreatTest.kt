@@ -39,6 +39,7 @@ internal fun self(
     predictedLandingHazardDamage: Double = 0.0, predictedLandingHazardLabel: String? = null,
     predictedProjectileDamage: Double = 0.0, predictedTntDamage: Double = 0.0,
     inFlightArrowOwnerNames: Set<String> = emptySet(),
+    inVoidLimbo: Boolean = false,
 ) = SelfSnapshot(
     health, absorption, food, totemsHeld, totemsInventory, autoTotem, armour, toughness, blastProt, inLava, onFire,
     poison, wither, falling, fallHeight, waterBelow, noFall, creative, freeSlots, tool, armourDurability, dimension, y,
@@ -48,6 +49,7 @@ internal fun self(
     predictedProjectileDamage = predictedProjectileDamage,
     predictedTntDamage = predictedTntDamage,
     inFlightArrowOwnerNames = inFlightArrowOwnerNames,
+    inVoidLimbo = inVoidLimbo,
 )
 
 class ThreatTest {
@@ -258,6 +260,83 @@ class DeathPredictorTest {
         val timedTnt = DeathPredictor.predict(self(health = 12f, predictedTntDamage = 15.0), emptyList(), emptyList())
         assertTrue(timedTnt.dies)
         assertTrue(timedTnt.reasons.any { it.contains("Primed TNT") })
+    }
+
+    @Test
+    fun `synthetic void limbo suppresses false fall and void disconnects without hiding real combat`() {
+        val limboFall = DeathPredictor.predict(
+            self(
+                fallHeight = 137,
+                predictedLandingHazardDamage = 1000.0,
+                predictedLandingHazardLabel = DeathPredictor.LANDING_VOID,
+                inVoidLimbo = true,
+            ),
+            emptyList(),
+            emptyList(),
+        )
+        assertFalse(limboFall.dies, "$limboFall")
+        assertEquals(0.0, limboFall.expectedDamage, 1e-6)
+
+        // Outside a synthetic limbo, the exact same fall/void still triggers imminent death
+        val realVoid = DeathPredictor.predict(
+            self(
+                fallHeight = 137,
+                predictedLandingHazardDamage = 1000.0,
+                predictedLandingHazardLabel = DeathPredictor.LANDING_VOID,
+                inVoidLimbo = false,
+            ),
+            emptyList(),
+            emptyList(),
+        )
+        assertTrue(realVoid.dies, "$realVoid")
+
+        // Real TNT/combat threats are still evaluated even if chunks are empty
+        val realAttack = DeathPredictor.predict(
+            self(health = 10f, predictedTntDamage = 15.0, inVoidLimbo = true),
+            emptyList(),
+            emptyList(),
+        )
+        assertTrue(realAttack.dies, "$realAttack")
+    }
+
+    @Test
+    fun `void limbo state clears immediately on terrain, ground contact, or first tick of damage`() {
+        val state = VoidLimboState()
+        // Fresh join in empty Velocity LimboAuth lobby: never touched ground, never damaged
+        state.observe(onGround = false, health = 20f, hurtTime = 0)
+        assertTrue(state.isVoidLimbo(allNearbyChunksEmpty = true))
+        // Any non-air chunk nearby immediately means a real world
+        assertFalse(state.isVoidLimbo(allNearbyChunksEmpty = false))
+
+        // Walking off an End or Skyblock island: prior ground contact disables limbo guard permanently
+        val endJump = VoidLimboState()
+        endJump.observe(onGround = true, health = 20f, hurtTime = 0)
+        endJump.observe(onGround = false, health = 20f, hurtTime = 0)
+        assertFalse(endJump.isVoidLimbo(allNearbyChunksEmpty = true))
+
+        // AuthMe handoff: a single transient tick of void damage at high HP (20 -> 16) does NOT
+        // immediately kick before the spawn teleport arrives, while a 2nd hit (16 -> 12) or low HP
+        // (<= 8) clears the limbo guard with plenty of health to spare
+        val midVoidLogin = VoidLimboState()
+        midVoidLogin.observe(onGround = false, health = 20f, hurtTime = 0)
+        assertTrue(midVoidLogin.isVoidLimbo(allNearbyChunksEmpty = true))
+        midVoidLogin.observe(onGround = false, health = 16f, hurtTime = 10)
+        assertTrue(midVoidLogin.isVoidLimbo(allNearbyChunksEmpty = true))
+        midVoidLogin.observe(onGround = false, health = 16f, hurtTime = 5)
+        assertTrue(midVoidLogin.isVoidLimbo(allNearbyChunksEmpty = true))
+        midVoidLogin.observe(onGround = false, health = 12f, hurtTime = 10)
+        assertFalse(midVoidLogin.isVoidLimbo(allNearbyChunksEmpty = true))
+
+        // Low-HP mid-void login clears immediately on the very first damage tick
+        val lowHpVoidLogin = VoidLimboState()
+        lowHpVoidLogin.observe(onGround = false, health = 10f, hurtTime = 0)
+        lowHpVoidLogin.observe(onGround = false, health = 6f, hurtTime = 10)
+        assertFalse(lowHpVoidLogin.isVoidLimbo(allNearbyChunksEmpty = true))
+
+        // World switch resets state cleanly for a subsequent limbo lobby
+        midVoidLogin.reset()
+        midVoidLogin.observe(onGround = false, health = 20f, hurtTime = 0)
+        assertTrue(midVoidLogin.isVoidLimbo(allNearbyChunksEmpty = true))
     }
 
 }

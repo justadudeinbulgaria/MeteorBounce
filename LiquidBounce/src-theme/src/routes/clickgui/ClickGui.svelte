@@ -49,6 +49,7 @@
         tryExecuteLocalConfigCommand
     } from "./ConfigsPopover.svelte";
     import EspPreviewCard from "./EspPreviewCard.svelte";
+    import {trackUiTask} from "../../components/lester_activity_store";
 
     let modules = $state<Module[]>([]);
     let modulesLoaded = $state(false);
@@ -150,19 +151,21 @@
         }
         configBusy = true;
         try {
-            const preset = createPresetSnapshot(name, modules, {
-                syncedLocalConfig: false,
-                existingPresets: configPresets,
-            });
-            if (syncLocalConfig) {
-                preset.syncedLocalConfig = await tryExecuteLocalConfigCommand("save", preset.slug);
-            }
-            const stored = await persistConfigState([preset, ...configPresets], preset.id);
-            if (!stored) {
-                return {ok: false, error: "Unable to save preset to local storage."};
-            }
-            triggerSavedFlash();
-            return {ok: true};
+            return await trackUiTask(`SAVING ${name}`, async () => {
+                const preset = createPresetSnapshot(name, modules, {
+                    syncedLocalConfig: false,
+                    existingPresets: configPresets,
+                });
+                if (syncLocalConfig) {
+                    preset.syncedLocalConfig = await tryExecuteLocalConfigCommand("save", preset.slug);
+                }
+                const stored = await persistConfigState([preset, ...configPresets], preset.id);
+                if (!stored) {
+                    return {ok: false, error: "Unable to save preset to local storage."};
+                }
+                triggerSavedFlash();
+                return {ok: true};
+            }, "PRESET SAVED");
         } finally {
             if (!destroyed) configBusy = false;
         }
@@ -202,24 +205,26 @@
         if (configBusy || destroyed) return {ok: false, error: "Config action already in progress."};
         configBusy = true;
         try {
-            if (preset.syncedLocalConfig) {
-                const loadedFromDisk = await tryExecuteLocalConfigCommand("load", preset.slug);
-                if (loadedFromDisk && !destroyed) {
-                    try {
-                        modules = await getModules();
-                        modulesLoaded = modules.length > 0;
-                        rememberEngines(modules);
-                    } catch {
-                        // Fall through to diff reconciliation
+            return await trackUiTask(`LOADING ${preset.name}`, async () => {
+                if (preset.syncedLocalConfig) {
+                    const loadedFromDisk = await tryExecuteLocalConfigCommand("load", preset.slug);
+                    if (loadedFromDisk && !destroyed) {
+                        try {
+                            modules = await getModules();
+                            modulesLoaded = modules.length > 0;
+                            rememberEngines(modules);
+                        } catch {
+                            // Fall through to diff reconciliation
+                        }
                     }
                 }
-            }
-            const {failed} = await applyTargetModules(preset.enabledModules);
-            await persistConfigState(configPresets, preset.id);
-            if (failed.length > 0) {
-                return {ok: false, error: `Loaded "${preset.name}", but ${failed.length} module(s) could not be toggled.`};
-            }
-            return {ok: true};
+                const {failed} = await applyTargetModules(preset.enabledModules);
+                await persistConfigState(configPresets, preset.id);
+                if (failed.length > 0) {
+                    return {ok: false, error: `Loaded "${preset.name}", but ${failed.length} module(s) could not be toggled.`};
+                }
+                return {ok: true};
+            }, "PRESET LOADED");
         } finally {
             if (!destroyed) configBusy = false;
         }
@@ -282,35 +287,37 @@
         }
         configBusy = true;
         try {
-            const existing = activePreset ?? configPresets.find(p => p.slug === "quicksave") ?? null;
-            let saved: ConfigPreset;
-            let nextList: ConfigPreset[];
-            if (existing) {
-                saved = createPresetSnapshot(existing.name, modules, {
-                    id: existing.id,
-                    createdAt: existing.createdAt,
-                    syncedLocalConfig: existing.syncedLocalConfig,
-                    slugOverride: existing.slug,
-                    existingPresets: configPresets,
-                });
-                const synced = await tryExecuteLocalConfigCommand("save", saved.slug);
-                saved.syncedLocalConfig = synced || existing.syncedLocalConfig;
-                nextList = configPresets.map(p => p.id === existing.id ? saved : p);
-            } else {
-                saved = createPresetSnapshot("QuickSave", modules, {
-                    syncedLocalConfig: false,
-                    existingPresets: configPresets,
-                });
-                saved.syncedLocalConfig = await tryExecuteLocalConfigCommand("save", saved.slug);
-                nextList = [saved, ...configPresets];
-            }
-            const stored = await persistConfigState(nextList, saved.id);
-            if (!stored) {
-                showQuickToast("Quicksave failed: local storage unavailable", "error");
-                return;
-            }
-            triggerSavedFlash();
-            showQuickToast(`Quicksaved "${saved.name}" (${saved.enabledModules.length} modules)`, "ok");
+            await trackUiTask("QUICKSAVING", async () => {
+                const existing = activePreset ?? configPresets.find(p => p.slug === "quicksave") ?? null;
+                let saved: ConfigPreset;
+                let nextList: ConfigPreset[];
+                if (existing) {
+                    saved = createPresetSnapshot(existing.name, modules, {
+                        id: existing.id,
+                        createdAt: existing.createdAt,
+                        syncedLocalConfig: existing.syncedLocalConfig,
+                        slugOverride: existing.slug,
+                        existingPresets: configPresets,
+                    });
+                    const synced = await tryExecuteLocalConfigCommand("save", saved.slug);
+                    saved.syncedLocalConfig = synced || existing.syncedLocalConfig;
+                    nextList = configPresets.map(p => p.id === existing.id ? saved : p);
+                } else {
+                    saved = createPresetSnapshot("QuickSave", modules, {
+                        syncedLocalConfig: false,
+                        existingPresets: configPresets,
+                    });
+                    saved.syncedLocalConfig = await tryExecuteLocalConfigCommand("save", saved.slug);
+                    nextList = [saved, ...configPresets];
+                }
+                const stored = await persistConfigState(nextList, saved.id);
+                if (!stored) {
+                    showQuickToast("Quicksave failed: local storage unavailable", "error");
+                    return;
+                }
+                triggerSavedFlash();
+                showQuickToast(`Quicksaved "${saved.name}" (${saved.enabledModules.length} modules)`, "ok");
+            }, "QUICKSAVED");
         } finally {
             if (!destroyed) configBusy = false;
         }

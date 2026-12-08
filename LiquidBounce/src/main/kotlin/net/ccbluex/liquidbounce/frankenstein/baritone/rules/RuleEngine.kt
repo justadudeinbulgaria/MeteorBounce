@@ -155,14 +155,18 @@ internal object RuleEngine : EventListener {
 
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent> {
+        val player = mc.player
+        val level = mc.level
+        if (player != null && level != null && !player.isDeadOrDying) {
+            VoidLimboTracker.observe(player, level)
+        }
         if (!enabled || !ModuleBaritone.running || OpSecHardenedLock.isLocked) {
             releaseAllPauses()
             deferredActions.clear()
             return@handler
         }
-        val player = mc.player
         // Rules belong to the Baritone module; a dead player (death screen) has nothing left to protect
-        if (player == null || mc.level == null || player.isDeadOrDying) {
+        if (player == null || level == null || player.isDeadOrDying) {
             if (player?.isDeadOrDying == true) deferredActions.clear()
             return@handler
         }
@@ -343,6 +347,7 @@ internal object RuleEngine : EventListener {
             joinedAt = System.currentTimeMillis()
         }
         evaluator = TriggerEvaluator()
+        VoidLimboTracker.reset()
         marked.clear()
         deferredActions.clear()
         releaseAllPauses()

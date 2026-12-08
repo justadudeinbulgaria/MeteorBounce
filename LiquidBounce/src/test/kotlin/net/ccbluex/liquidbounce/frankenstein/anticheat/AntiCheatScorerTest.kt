@@ -254,6 +254,15 @@ class AntiCheatScorerTest {
             AntiCheatSignals(setbackHints = listOf(SetbackHint(5_000L, forcedRotation = true, hadPingTransactions = true)))
         )
         assertTrue(rotReport.detectedProfile in setOf(AntiCheatProfile.INTAVE, AntiCheatProfile.MATRIX, AntiCheatProfile.VULCAN))
+
+        val vanillaTpReport = score(
+            AntiCheatSignals(
+                serverBrand = "Paper",
+                noPingTransactionsAfterGrace = true,
+                setbackHints = listOf(SetbackHint(5_000L, forcedRotation = true, hadPingTransactions = false))
+            )
+        )
+        assertEquals(AntiCheatProfile.VANILLA, vanillaTpReport.detectedProfile)
     }
 
     @Test

@@ -155,9 +155,11 @@ object CommandExecutor : EventListener {
             it.cancelEvent()
         }
 
-        commandHistoryFile.appendingSink().buffer().use { sink ->
-            sink.writeUtf8(commandBody)
-                .writeByte('\n'.code)
+        if (!McpCommandContext.isSensitiveChatOrCommand(commandBody, prefix = "")) {
+            commandHistoryFile.appendingSink().buffer().use { sink ->
+                sink.writeUtf8(commandBody)
+                    .writeByte('\n'.code)
+            }
         }
     }
 }

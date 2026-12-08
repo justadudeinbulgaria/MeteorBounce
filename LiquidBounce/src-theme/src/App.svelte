@@ -21,6 +21,7 @@
     import Loading from "./routes/loading/Loading.svelte";
     import TabbedClickGui from "./routes/clickgui/TabbedClickGui.svelte";
     import MeteorBounceLoader from "./components/MeteorBounceLoader.svelte";
+    import LesterActivityIndicator from "./components/LesterActivityIndicator.svelte";
     import {intToRgba, rgbaToHex} from "./integration/util";
     import type {ThemeColorChangeEvent} from "./integration/events";
     import Menu from "./routes/menu/common/Menu.svelte";
@@ -186,5 +187,8 @@
         </Menu>
     {:else}
         <Router {routes}/>
+    {/if}
+    {#if initialized || isStatic}
+        <LesterActivityIndicator/>
     {/if}
 </main>

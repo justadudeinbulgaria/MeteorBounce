@@ -7,6 +7,7 @@ package net.ccbluex.liquidbounce.injection.mixins.minecraft.gui.custom;
 
 import net.ccbluex.liquidbounce.LiquidBounce;
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct;
+import net.ccbluex.liquidbounce.frankenstein.auth.AuthVaultScreen;
 import net.ccbluex.liquidbounce.frankenstein.screens.FrankensteinGuideScreen;
 import net.ccbluex.liquidbounce.injection.mixins.minecraft.gui.MixinScreen;
 import net.ccbluex.liquidbounce.integration.interop.mcp.McpNativeIndicator;
@@ -33,6 +34,9 @@ public abstract class MixinTitleScreen extends MixinScreen {
 
     @Unique
     private Button frankensteinGuideButton;
+
+    @Unique
+    private Button authVaultButton;
 
     @Inject(method = "init()V", at = @At("TAIL"))
     private void injectFrankensteinGuideButton(CallbackInfo ci) {
@@ -75,6 +79,24 @@ public abstract class MixinTitleScreen extends MixinScreen {
         .build();
 
         addRenderableWidget(frankensteinGuideButton);
+
+        Component vaultLabel = btnWidth < 115
+            ? Component.literal("§d✦ §fVault")
+            : Component.literal("§d✦ §fAuth Vault");
+
+        authVaultButton = Button.builder(
+            vaultLabel,
+            button -> {
+                if (this.minecraft != null) {
+                    this.minecraft.gui.setScreen(new AuthVaultScreen((Screen) (Object) this));
+                }
+            }
+        )
+        .bounds(x, y + btnHeight + 4, btnWidth, btnHeight)
+        .tooltip(Tooltip.create(Component.literal("Encrypted Server Auth Vault (Pre-Join Unlock / Lock)")))
+        .build();
+
+        addRenderableWidget(authVaultButton);
     }
 
     @Inject(method = "extractRenderState", at = @At("TAIL"))

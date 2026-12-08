@@ -13,7 +13,7 @@ Connect **Claude Desktop**, **Claude Code**, **Cursor**, **Antigravity**, **Wind
 3. [Zero-Config Client Plug-In Setup](#3-zero-config-client-plug-in-setup)
 4. [Permission Tiers, Scopes & Protected Denylist](#4-permission-tiers-scopes--protected-denylist)
 5. [In-Game Visual Indicators & Live Controls](#5-in-game-visual-indicators--live-controls)
-6. [Complete MCP Tool Reference (51 Tools)](#6-complete-mcp-tool-reference-51-tools)
+6. [Complete MCP Tool Reference (59 Tools)](#6-complete-mcp-tool-reference-59-tools)
 7. [Survival Play & Building Agent Loop Example](#7-survival-play--building-agent-loop-example)
 8. [MeteorBounce 6-Engine & Subsystem Directory for Agents](#8-meteorbounce-6-engine--subsystem-directory-for-agents)
 9. [Diagnostics & Troubleshooting](#9-diagnostics--troubleshooting)
@@ -193,7 +193,7 @@ Beacon schema written atomically (`0600`) to `~/.frankenstein/mcp.json` and `<Co
   "fullAgentic": false,
   "paused": false,
   "pid": 12345,
-  "clientVersion": "0.43.0",
+  "clientVersion": "0.43.1",
   "mcVersion": "26.2",
   "startedAtEpochMs": 1764950000000
 }
@@ -264,11 +264,11 @@ Whenever MeteorBounce starts with MCP enabled, it surfaces persistent visual ind
 
 ---
 
-## 6. Complete MCP Tool Reference (51 Tools)
+## 6. Complete MCP Tool Reference (59 Tools)
 
-Every `tools/list` call returns all 51 tools; any currently disallowed tool has `[LOCKED — requires <SCOPE>]`, `[PAUSED by player]`, or `[LOCKED by OpSec Hardened AC]` appended to its description so models adapt without guessing.
+Every `tools/list` call returns all 59 tools; any currently disallowed tool has `[LOCKED — requires <SCOPE>]`, `[PAUSED by player]`, or `[LOCKED by OpSec Hardened AC]` appended to its description so models adapt without guessing.
 
-### A. Perception & Inspection (`OBSERVE` — 22 Tools)
+### A. Perception & Inspection (`OBSERVE` — 24 Tools)
 
 | Tool | Arguments | Returns / Notes |
 |---|---|---|
@@ -285,7 +285,9 @@ Every `tools/list` call returns all 51 tools; any currently disallowed tool has 
 | `getTungstenStatus` | *(none)* | Tungsten physics + Metal 4 / C++20 SIMD MPPI telemetry, rollouts/s, drift, Compute Boost state, scene mirror |
 | `getAntiCheatStatus` | *(none)* | Passive detected anti-cheat profile & confidence, Active Adapt state, strictness, active module adaptations, exempt list, Approach C packet hygiene counters, and SetbackWatchdog pause/flag telemetry |
 | `getSmartStatus` | *(none)* | Unified Smart Layer, `SurvivalSupervisor`, active leases, Tungsten loop safeguard, active goal progress, and `serverContext` summary |
-| `getServerContext` | *(none)* | Zero-packet passive `ServerContext` fingerprint (software, brand spoof flag, ping stream cadence, posture, Hardened-AC lock/override state, OpSec counters) |
+| `getServerContext` | *(none)* | Zero-packet passive `ServerContext` fingerprint (software, brand spoof flag, ping stream cadence, posture, `officialAccount`, `accountProfile`, Hardened-AC lock/override state, OpSec counters) |
+| `getOpenScreen` | *(none)* | Current GUI screen class, title, visible buttons, and non-sensitive text boxes (unconditionally redacts `DialogScreen` & `AuthVaultScreen` inputs) |
+| `getAuthStatus` | *(none)* | Current offline-server authentication phase (`NONE`/`PROMPT_LOGIN`/`PROMPT_REGISTER`/`AUTHENTICATED`/etc.), server key, and whether an MCP-tier vault credential exists (never exposes passwords) |
 | `planGoal` | `item?`, `kit?`, `count?: int (1)` | Dry-run hierarchical Survival crafting/resource/smelting/hunting goal plan without mutating game state |
 | `goalStatus` | *(none)* | Active or last `GoalTaskManager` goal status, step progress, active lease, and stall/failure telemetry |
 | `getChestMemory` | `item?: string`, `limit?: int` | Passively remembered opened chests partitioned by `(endpointKey, sessionTransferEpoch)` |
@@ -323,10 +325,16 @@ Every `tools/list` call returns all 51 tools; any currently disallowed tool has 
 | `interactEntity` | `entityId: int`, `hand?: string ("MAIN_HAND")` | Right-clicks entity (villager, boat, horse, sheep) within reach |
 | `sendChat` | `message: string` | Plain player chat only (rejects `/` or `.` prefixes and control chars; max 256 chars) |
 
-### E. Autonomous Goals, Navigation, Modules & Commands (`NAVIGATION`, `INVENTORY`, `WORLD_BUILD`, `COMBAT_ENTITY`, `MODULES`, `COMMANDS` — 16 Tools)
+### E. UI/Chat Interaction, Blind Auth, Goals, Navigation, Modules & Commands (`NAVIGATION`, `INVENTORY`, `WORLD_BUILD`, `COMBAT_ENTITY`, `MODULES`, `COMMANDS` — 22 Tools)
 
 | Tool | Required Scope | Arguments | Returns / Notes |
 |---|---|---|---|
+| `clickScreenButton` | `WORLD_BUILD` / `INVENTORY` | `label?: string`, `index?: int` | Clicks a matching button widget on the currently open Minecraft screen |
+| `typeScreenText` | `WORLD_BUILD` / `INVENTORY` | `text: string`, `index?: int`, `clear?: bool` | Types text into a non-sensitive edit box on the open screen (rejects auth/vault screens) |
+| `closeScreen` | `WORLD_BUILD` / `INVENTORY` | *(none)* | Closes the active GUI screen cleanly |
+| `clickChatAction` | `COMBAT_ENTITY` | `messageIndex?: int`, `text?: string` | Triggers a safe clickable chat action component from recent chat history |
+| `moveInput` | `NAVIGATION` | `forward?`, `back?`, `left?`, `right?`, `jump?`, `sneak?`, `sprint?`, `ticks?: int` | Applies short bounded vanilla keyboard movement inputs (e.g., limbo/lobby navigation) |
+| `serverAuth` | `COMBAT_ENTITY` *(allowed during Hardened-AC lock)* | `action?: string` | Blindly submits `/login` or `/register` from the encrypted MCP-tier Server Auth Vault without ever exposing credentials to the model; immediately re-locks Hardened-AC lock afterwards |
 | `startGoal` | `NAVIGATION` + `INVENTORY` + `WORLD_BUILD` | `item?`, `kit?`, `count?: int (1)` | Starts autonomous hierarchical Survival crafting/resource goal execution (`GoalTaskManager`) |
 | `pauseGoal` | `NAVIGATION` | *(none)* | Pauses active `GoalTaskManager` goal cleanly |
 | `resumeGoal` | `NAVIGATION` + `INVENTORY` + `WORLD_BUILD` | *(none)* | Resumes paused `GoalTaskManager` goal |

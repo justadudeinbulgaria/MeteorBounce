@@ -115,8 +115,7 @@ object OpSecResourcePackGuard {
      * `X-Minecraft-UUID`) when [OpSecSettingsSnapshot.stripPackHttpMetadata] is enabled.
      */
     fun sanitizeHeaders(headers: Map<String, String>): Map<String, String> {
-        val settings = OpSecPolicy.current()
-        if (!settings.enabled || !settings.stripPackHttpMetadata) return headers
+        if (!OpSecPolicy.shouldStripPackHttpMetadata()) return headers
         return headers.filterKeys { it.lowercase(Locale.ROOT) !in strippedHeaderNames }
     }
 
@@ -214,8 +213,7 @@ object OpSecResourcePackGuard {
             original.parent?.fileName?.toString() == accountId.toString()
         if (!isDirectChild && !isAccountChild) return original
 
-        val settings = OpSecPolicy.current()
-        if (settings.enabled && settings.isolatePackCachePerServer) {
+        if (OpSecPolicy.shouldIsolatePackCachePerServer()) {
             val normalizedEndpoint = PassiveFingerprintAnalyzer.normalizeEndpointKey(endpointKey)
                 .ifBlank { ephemeralSessionKey }
             val serverHash = SsrfAddressValidator.sha256Prefix16(normalizedEndpoint)
