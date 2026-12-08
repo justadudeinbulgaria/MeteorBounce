@@ -20,6 +20,7 @@
         type SmartAutomationUpdate,
         type SmartFeatureView
     } from "../../../integration/smart";
+    import {trackUiTask} from "../../../components/lester_activity_store";
 
     const MODULE = "SmartAutomation";
     const PAUSE_BIND = "PauseAutomation";
@@ -63,7 +64,13 @@
 
     async function send(update: SmartAutomationUpdate) {
         // A refused or unanswered update leaves the client as it was: show what it has
-        show(await putSmartAutomation(update) ?? await getSmartAutomation());
+        const next = await trackUiTask(
+            "SYNCING SMART",
+            async () => (await putSmartAutomation(update)) ?? (await getSmartAutomation()),
+            "SMART SYNCED",
+            "terminal",
+        );
+        show(next);
         master = viewMaster;
         allowUnsafe = viewAllowUnsafe;
         showActions = viewShowActions;
@@ -124,10 +131,15 @@
 
     async function saveBind() {
         if (!settings || bindIndex < 0) return;
-        await setModuleSettings(
-            MODULE,
-            $state.snapshot(settings) as ConfigurableSetting,
-            $state.snapshot(settings.value[bindIndex]) as ModuleSetting
+        await trackUiTask(
+            "SAVING BIND",
+            () => setModuleSettings(
+                MODULE,
+                $state.snapshot(settings) as ConfigurableSetting,
+                $state.snapshot(settings!.value[bindIndex]) as ModuleSetting
+            ),
+            "BIND SAVED",
+            "terminal",
         );
     }
 

@@ -720,6 +720,10 @@ button {
     align-self: start;
     justify-self: end;
     padding-top: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 14px;
 }
 
 .highlight-banner {
@@ -755,6 +759,93 @@ button {
         0 0 28px var(--glass-glow-color),
         inset 0 1px 0 var(--glass-highlight-color);
     outline: none;
+}
+
+/* ==================== Pinned Dev Post-It Note (Roadmap) ==================== */
+
+.dev-postit {
+    position: relative;
+    width: 316px;
+    padding: 14px 16px 13px;
+    border-radius: 6px 6px 14px 6px;
+    background: linear-gradient(
+        158deg,
+        rgba(245, 200, 68, 0.18),
+        rgba(34, 22, 14, 0.86) 54%,
+        rgba(18, 11, 24, 0.90)
+    );
+    border: 1px solid rgba(250, 204, 21, 0.44);
+    box-shadow:
+        0 14px 28px rgba(4, 2, 12, 0.56),
+        0 0 18px rgba(245, 198, 66, 0.12),
+        inset 0 1px 0 rgba(254, 240, 138, 0.24);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    transform: rotate(-1.15deg);
+    transition: transform 0.22s var(--ease-fluid), border-color 0.2s ease, box-shadow 0.2s ease;
+    text-align: left;
+}
+
+.dev-postit:hover {
+    transform: rotate(0deg) translateY(-2px);
+    border-color: rgba(253, 224, 71, 0.72);
+    box-shadow:
+        0 18px 34px rgba(4, 2, 12, 0.64),
+        0 0 24px rgba(245, 198, 66, 0.20),
+        inset 0 1px 0 rgba(254, 240, 138, 0.34);
+}
+
+.postit-tape {
+    position: absolute;
+    top: -7px;
+    left: 50%;
+    transform: translateX(-50%) rotate(1.5deg);
+    width: 66px;
+    height: 14px;
+    border-radius: 3px;
+    background: linear-gradient(180deg, rgba(254, 240, 138, 0.36), rgba(245, 198, 66, 0.18));
+    border: 1px solid rgba(254, 240, 138, 0.28);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+    pointer-events: none;
+}
+
+.postit-header {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 8px;
+}
+
+.postit-pin {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #facc15;
+    box-shadow: 0 0 8px rgba(250, 204, 21, 0.85);
+    flex-shrink: 0;
+}
+
+.postit-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    color: #fde68a;
+}
+
+.postit-list {
+    margin: 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    line-height: 1.42;
+    color: rgba(248, 244, 255, 0.86);
+}
+
+.postit-list strong {
+    color: #fef3c7;
+    font-weight: 600;
 }
 
 .highlight-badge-row {
@@ -1455,7 +1546,8 @@ button {
 /* ==================== Responsive Breakpoints ==================== */
 
 @media (max-width: 1080px) {
-    .highlight-banner {
+    .highlight-banner,
+    .dev-postit {
         width: 280px;
     }
     .status-sub span:last-child {
@@ -1468,6 +1560,8 @@ button {
 @media (max-width: 860px) {
     html,
     body {
+        height: auto;
+        min-height: 100%;
         overflow-y: auto;
         overflow-x: hidden;
     }
@@ -1535,8 +1629,10 @@ button {
         padding-top: 0;
     }
 
-    .highlight-banner {
+    .highlight-banner,
+    .dev-postit {
         width: 100%;
+        transform: none;
     }
 
     .additional-buttons,

@@ -35,6 +35,12 @@
 
 > **Unofficial Community Merge:** MeteorBounce combines multiple open-source Minecraft clients into one Fabric mod. It is not affiliated with or endorsed by any upstream project. Full credit belongs to the upstream authors — see [Acknowledgements](#acknowledgements--licenses).
 
+> [!NOTE]
+> **Dev Post-It — Actively Working On Next**
+> - **User Experience & Everyday Clarity:** Making menus, modules, automatic configurators, and overall workflows easier to understand for regular users.
+> - **Module Interconnectivity & Interoperability:** Tighter cross-engine coordination, smarter automatic configurators, and refined Tungsten movement/pathfinding logic.
+> - **Better ViaVersion / ViaFabricPlus Integration:** Deeper, smoother multi-version protocol handling and server compatibility.
+
 ## Visual Showcase
 
 <table>

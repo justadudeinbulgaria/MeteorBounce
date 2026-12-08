@@ -39,6 +39,7 @@
     import Divider from "../common/optionbar/Divider.svelte";
     import WrappedSetting from "../common/setting/WrappedSetting.svelte";
     import SwitchSetting from "../common/setting/SwitchSetting.svelte";
+    import {trackUiTask} from "../../../components/lester_activity_store";
 
     let onlineOnly = false;
     let searchQuery = "";
@@ -102,9 +103,20 @@
         });
     });
 
-    async function refreshServers() {
-        servers = await getServers();
-        await refreshLanServers();
+    async function refreshServers(showIndicator = false) {
+        const work = async () => {
+            servers = await getServers();
+            await refreshLanServers();
+        };
+        if (showIndicator) {
+            await trackUiTask("PINGING SERVERS", work, "LIST UPDATED", "signal");
+        } else {
+            await work();
+        }
+    }
+
+    async function joinServer(address: string) {
+        await trackUiTask("CONNECTING", () => connectToServer(address), "JOINING", "signal");
     }
 
     async function refreshLanServers() {
@@ -142,8 +154,10 @@
             return;
         }
 
-        await setSelectedProtocol(p);
-        selectedProtocol = await getSelectedProtocol();
+        await trackUiTask("SWITCHING VERSION", async () => {
+            await setSelectedProtocol(p);
+            selectedProtocol = await getSelectedProtocol();
+        }, "VERSION SET", "signal");
     }
 
     async function handleServerSort(e: CustomEvent<{ newOrder: number[]; complete: () => void }>) {
@@ -178,11 +192,11 @@
     }
 </script>
 
-<AddServerModal bind:visible={addServerModalVisible} on:serverAdd={refreshServers}/>
+<AddServerModal bind:visible={addServerModalVisible} on:serverAdd={() => refreshServers(true)}/>
 
 {#if currentEditServer}
     <EditServerModal bind:visible={editServerModalVisible} address={currentEditServer.address}
-                     name={currentEditServer.name} on:serverEdit={refreshServers} id={currentEditServer.id}
+                     name={currentEditServer.name} on:serverEdit={() => refreshServers(true)} id={currentEditServer.id}
                      resourcePackPolicy={currentEditServer.resourcePackPolicy}/>
 {/if}
 
@@ -215,7 +229,7 @@
                         ? `${REST_BASE}/api/v1/client/resource?id=minecraft:textures/misc/unknown_server.png`
                         :`data:image/png;base64,${server.icon}`}
                       title={server.name}
-                      on:dblclick={() => connectToServer(server.address)}>
+                      on:dblclick={() => joinServer(server.address)}>
             <TextComponent allowPreformatting={true} preFormattingMonospace={false} slot="subtitle"
                            fontSize={18}
                            textComponent={server.ping <= 0 ? "§CCan't connect to server" : server.label}/>
@@ -238,7 +252,7 @@
             </svelte:fragment>
 
             <svelte:fragment slot="always-visible">
-                <MenuListItemButton title="Join" icon="play" on:click={() => connectToServer(server.address)}/>
+                <MenuListItemButton title="Join" icon="play" on:click={() => joinServer(server.address)}/>
             </svelte:fragment>
         </MenuListItem>
     {/each}
@@ -248,7 +262,7 @@
     <ButtonContainer>
         <IconTextButton icon="icon-plus-circle.svg" title="Add" on:click={() => addServerModalVisible = true}/>
         <IconTextButton icon="icon-plane.svg" title="Direct" on:click={() => directConnectModalVisible = true}/>
-        <IconTextButton icon="icon-refresh.svg" title="Refresh" on:click={refreshServers}/>
+        <IconTextButton icon="icon-refresh.svg" title="Refresh" on:click={() => refreshServers(true)}/>
     </ButtonContainer>
 
     <ButtonContainer>

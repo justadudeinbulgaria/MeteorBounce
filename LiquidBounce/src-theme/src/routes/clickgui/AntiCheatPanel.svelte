@@ -16,6 +16,7 @@
     } from "../../integration/anticheat";
     import {listen} from "../../integration/ws";
     import {antiCheatPanelOpen} from "./clickgui_store";
+    import {beginUiTask, cancelUiTask, finishUiTask} from "../../components/lester_activity_store";
 
     let status = $state<AntiCheatStatusPayload | null>(null);
     let loading = $state(true);
@@ -89,21 +90,33 @@
 
     async function runMutation(
         operation: () => Promise<AntiCheatStatusPayload | null>,
-        errorMessage: string
+        errorMessage: string,
+        taskLabel = "ADAPTING AC",
+        doneLabel = "AC SYNCED"
     ): Promise<boolean> {
         if (busy || destroyed) return false;
         busy = true;
         actionError = null;
+        const taskId = "anticheat-panel-op";
+        beginUiTask(taskId, taskLabel, "radar");
         try {
             const next = await operation();
-            if (destroyed) return false;
+            if (destroyed) {
+                cancelUiTask(taskId);
+                return false;
+            }
             if (next) {
                 status = next;
+                finishUiTask(taskId, doneLabel, "radar");
                 return true;
             } else {
                 actionError = errorMessage;
+                cancelUiTask(taskId);
                 return false;
             }
+        } catch (err) {
+            cancelUiTask(taskId);
+            throw err;
         } finally {
             if (!destroyed) {
                 busy = false;
@@ -115,7 +128,9 @@
         if (!status) return;
         void runMutation(
             () => updateAntiCheatConfig({adaptEnabled: !status!.adaptEnabled}),
-            "Failed to toggle Active Adapt."
+            "Failed to toggle Active Adapt.",
+            !status.adaptEnabled ? "ENABLING ADAPT" : "DISABLING ADAPT",
+            "ADAPT SYNCED"
         );
     }
 
@@ -123,7 +138,9 @@
         if (!status || status.manualProfileId === profileId) return;
         void runMutation(
             () => updateAntiCheatConfig({manualProfile: profileId}),
-            "Failed to update profile override."
+            "Failed to update profile override.",
+            "SWITCHING AC",
+            "PROFILE SET"
         );
     }
 
@@ -131,7 +148,9 @@
         if (!status || status.strictness === strictnessId) return;
         void runMutation(
             () => updateAntiCheatConfig({strictness: strictnessId}),
-            "Failed to update adaptation strictness."
+            "Failed to update adaptation strictness.",
+            "TUNING STRICT",
+            "STRICTNESS SET"
         );
     }
 
@@ -140,7 +159,9 @@
         const current = status.hygiene[ruleKey];
         void runMutation(
             () => updateAntiCheatConfig({hygiene: {[ruleKey]: !current}}),
-            "Failed to update packet hygiene setting."
+            "Failed to update packet hygiene setting.",
+            "SYNCING HYGIENE",
+            "HYGIENE SAVED"
         );
     }
 
@@ -149,14 +170,24 @@
         probing = true;
         busy = true;
         actionError = null;
+        const taskId = "anticheat-probe-op";
+        beginUiTask(taskId, "PROBING SERVER", "radar");
         try {
             const next = await probeAntiCheatPlugins();
-            if (destroyed) return;
+            if (destroyed) {
+                cancelUiTask(taskId);
+                return;
+            }
             if (next) {
                 status = next;
+                finishUiTask(taskId, "PROBE DONE", "radar");
             } else {
                 actionError = "Plugin probe failed or is unavailable right now.";
+                cancelUiTask(taskId);
             }
+        } catch (err) {
+            cancelUiTask(taskId);
+            throw err;
         } finally {
             if (!destroyed) {
                 probing = false;
@@ -168,7 +199,9 @@
     function handleRestoreDefaults() {
         void runMutation(
             () => restoreAntiCheatDefaults(),
-            "Failed to restore snapshotted module settings."
+            "Failed to restore snapshotted module settings.",
+            "RESTORING AC",
+            "DEFAULTS RESTORED"
         );
     }
 

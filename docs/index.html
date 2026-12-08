@@ -483,7 +483,7 @@
             </nav>
 
             <!-- Top-Right Release Highlight Slot (mirrors client UpdateBanner slot) -->
-            <aside class="update-slot" aria-label="Latest release highlights">
+            <aside class="update-slot" aria-label="Latest release highlights and roadmap note">
                 <button type="button" class="highlight-banner" data-open-modal="showcase" data-showcase-index="0">
                     <div class="highlight-badge-row">
                         <span class="highlight-pill"><span class="verified-dot"></span>NEW IN <span id="banner-version">v0.43.1</span></span>
@@ -495,6 +495,19 @@
                     </div>
                     <div class="highlight-cta">Preview panel screenshot →</div>
                 </button>
+
+                <div class="dev-postit" role="note" aria-label="Development roadmap post-it note">
+                    <div class="postit-tape" aria-hidden="true"></div>
+                    <div class="postit-header">
+                        <span class="postit-pin" aria-hidden="true"></span>
+                        <span class="postit-label">DEV POST-IT · UP NEXT</span>
+                    </div>
+                    <ul class="postit-list">
+                        <li><strong>User experience &amp; clarity:</strong> friendlier UI, automatic configurators &amp; overall polish</li>
+                        <li><strong>Interconnectivity &amp; interoperability:</strong> tighter cross-module sync &amp; refined Tungsten logic</li>
+                        <li><strong>ViaVersion / ViaFabricPlus:</strong> deeper, smoother multi-version server integration</li>
+                    </ul>
+                </div>
             </aside>
 
             <!-- Bottom-Left Glass Dock (exact ButtonContainer + IconTextButton + IconButton) -->

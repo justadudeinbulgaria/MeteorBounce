@@ -18,6 +18,7 @@
         setModuleEnabled
     } from "../../../integration/rest";
     import { moduleEngines } from "../clickgui_store";
+    import { trackUiTask } from "../../../components/lester_activity_store";
 
     let searchQuery = $state("");
     let filterMode = $state<"all" | "active" | "multi">("all");
@@ -98,7 +99,12 @@
         if (isBusy) return;
         isBusy = true;
         try {
-            const res = await setFamilySyncOptions(fam.id, true, true);
+            const res = await trackUiTask(
+                `SYNC ${fam.displayName}`,
+                () => setFamilySyncOptions(fam.id, true, true),
+                "SYNCED",
+                "terminal",
+            );
             const count = res?.syncedValues ?? 0;
             showNotice(`${fam.displayName}: Pushed ${count} setting(s) to sister engines!`);
         } finally {
@@ -110,7 +116,12 @@
         if (isBusy) return;
         isBusy = true;
         try {
-            await deployFamilyTogether(fam.id);
+            await trackUiTask(
+                `DEPLOY ${fam.displayName}`,
+                () => deployFamilyTogether(fam.id),
+                "DEPLOYED",
+                "terminal",
+            );
             fam.multiDeploy = true;
             for (const m of fam.members) {
                 m.enabled = true;
@@ -127,7 +138,12 @@
         if (isBusy) return;
         isBusy = true;
         try {
-            await disarmFamily(fam.id);
+            await trackUiTask(
+                `DISARM ${fam.displayName}`,
+                () => disarmFamily(fam.id),
+                "DISARMED",
+                "terminal",
+            );
             for (const m of fam.members) {
                 m.enabled = false;
             }
@@ -157,11 +173,18 @@
         if (isBusy) return;
         isBusy = true;
         try {
-            for (const f of families) {
-                await setFamilyMultiDeploy(f.id, enable);
-                f.multiDeploy = enable;
-            }
-            $interconnectFamilies = [...families];
+            await trackUiTask(
+                enable ? "MULTI-DEPLOY ALL" : "EXCLUSIVE ALL",
+                async () => {
+                    for (const f of families) {
+                        await setFamilyMultiDeploy(f.id, enable);
+                        f.multiDeploy = enable;
+                    }
+                    $interconnectFamilies = [...families];
+                },
+                "FAMILIES SYNCED",
+                "terminal",
+            );
             showNotice(`All families set to Multi-Deploy: ${enable ? "ON (Simultaneous)" : "OFF (Exclusive)"}`);
         } finally {
             isBusy = false;
@@ -172,11 +195,19 @@
         if (isBusy) return;
         isBusy = true;
         try {
-            let totalSynced = 0;
-            for (const f of families) {
-                const res = await setFamilySyncOptions(f.id, true, true);
-                totalSynced += (res?.syncedValues ?? 0);
-            }
+            const totalSynced = await trackUiTask(
+                "SYNCING FAMILIES",
+                async () => {
+                    let count = 0;
+                    for (const f of families) {
+                        const res = await setFamilySyncOptions(f.id, true, true);
+                        count += (res?.syncedValues ?? 0);
+                    }
+                    return count;
+                },
+                "ALL SYNCED",
+                "terminal",
+            );
             showNotice(`Batch-synchronized ${totalSynced} option(s) across all families!`);
         } finally {
             isBusy = false;
@@ -187,14 +218,21 @@
         if (isBusy) return;
         isBusy = true;
         try {
-            for (const f of families) {
-                await disarmFamily(f.id);
-                for (const m of f.members) {
-                    m.enabled = false;
-                }
-                f.activeCount = 0;
-            }
-            $interconnectFamilies = [...families];
+            await trackUiTask(
+                "DISARMING ALL",
+                async () => {
+                    for (const f of families) {
+                        await disarmFamily(f.id);
+                        for (const m of f.members) {
+                            m.enabled = false;
+                        }
+                        f.activeCount = 0;
+                    }
+                    $interconnectFamilies = [...families];
+                },
+                "ALL DISARMED",
+                "terminal",
+            );
             showNotice("Disarmed all cross-engine modules!");
         } finally {
             isBusy = false;
