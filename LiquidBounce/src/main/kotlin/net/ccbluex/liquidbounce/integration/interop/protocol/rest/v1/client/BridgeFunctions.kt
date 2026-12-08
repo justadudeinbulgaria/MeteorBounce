@@ -45,14 +45,29 @@ import net.ccbluex.liquidbounce.frankenstein.modules.GhostKillAura
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.DurabilityStatusHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.ElytraTelemetryHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.GameStatsDashboardHudComponent
+import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.GoalProgressHudComponent
+import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.ServerContextHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.SmartAutomationHudComponent
 import net.ccbluex.liquidbounce.frankenstein.bridge.EngineGuard
 import net.ccbluex.liquidbounce.frankenstein.AddonInventory
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
+import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
+import net.ccbluex.liquidbounce.frankenstein.goals.model.GoalStatusSnapshot
+import net.ccbluex.liquidbounce.frankenstein.goals.planner.ChestMemoryStore
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecCountersSnapshot
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerContextSnapshot
 import net.ccbluex.liquidbounce.frankenstein.smart.ConflictMonitor
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartContext
+import net.ccbluex.liquidbounce.frankenstein.smart.SmartContextSnapshot
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalStatusSnapshot
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalSupervisor
+import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
+import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenSafeguardSnapshot
 import net.ccbluex.liquidbounce.frankenstein.bridge.WurstEventTransmuter
 import net.ccbluex.liquidbounce.frankenstein.bridge.ModuleCostTracker
+import net.ccbluex.liquidbounce.utils.client.ServerObserver
+import net.minecraft.world.phys.Vec3
 import net.wurstclient.WurstClient
 
 // GET /api/v1/client/bridge/status
@@ -136,10 +151,29 @@ private fun bridgeStatus(): JsonObject {
         })
 
         add("smart", JsonObject().apply {
-            addProperty("activity", SmartContext.activity.name)
-            addProperty("danger", SmartContext.danger.name)
-            add("dangerReasons", JsonArray().apply { SmartContext.dangerReasons.forEach(::add) })
-            addProperty("nearbyThreats", SmartContext.nearbyThreats)
+            val snap = SmartContext.snapshot
+            addProperty("activity", snap.activity.name)
+            addProperty("danger", snap.danger.name)
+            add("dangerReasons", JsonArray().apply { snap.dangerReasons.forEach(::add) })
+            addProperty("nearbyThreats", snap.nearbyHostilePlayers)
+            add("snapshot", buildSmartSnapshotJson(snap))
+            add("survival", buildSurvivalStatusJson(SurvivalSupervisor.statusSnapshot()))
+            add("goalPlanner", buildGoalPlannerStatusJson(GoalTaskManager.statusSnapshot()))
+            addProperty("chestMemoryCount", ChestMemoryStore.count())
+            add("resourceLeases", buildResourceLeasesJson())
+            addProperty("leasePreemptions", ConflictMonitor.leases.totalPreemptions)
+            add("tungstenSafeguard", buildTungstenSafeguardJson(
+                runCatching { TungstenEngine.safeguardSnapshot() }.getOrElse {
+                    TungstenSafeguardSnapshot(
+                        tripped = false,
+                        consecutiveFailures = 0,
+                        totalTrips = 0,
+                        lastFailureReason = null,
+                        lastFailureAtMs = 0L,
+                        circuitRemainingTicks = 0,
+                    )
+                },
+            ))
             add("conflicts", JsonArray().apply {
                 for (conflict in ConflictMonitor.conflicts) {
                     add(JsonObject().apply {
@@ -162,7 +196,7 @@ private fun bridgeStatus(): JsonObject {
                 for (cost in ModuleCostTracker.snapshot()) {
                     add(JsonObject().apply {
                         addProperty("module", cost.module)
-                        addProperty("msPerSecond", cost.msPerSecond)
+                        addFiniteDouble("msPerSecond", cost.msPerSecond)
                         addProperty("calls", cost.calls)
                     })
                 }
@@ -171,7 +205,175 @@ private fun bridgeStatus(): JsonObject {
                 EngineGuard.quarantined.forEach { (module, reason) -> addProperty(module, reason) }
             })
         })
+
+        add("serverContext", buildServerContextJson(ServerObserver.serverContext))
+        add("hudComponents", buildHudComponentsJson())
     }
+}
+
+private fun JsonObject.addFiniteFloat(key: String, value: Float) {
+    if (value.isFinite()) addProperty(key, value)
+}
+
+private fun JsonObject.addFiniteDouble(key: String, value: Double) {
+    if (value.isFinite()) addProperty(key, value)
+}
+
+private fun vec3ToJson(v: Vec3): JsonObject = JsonObject().apply {
+    addFiniteDouble("x", v.x)
+    addFiniteDouble("y", v.y)
+    addFiniteDouble("z", v.z)
+}
+
+private fun buildSmartSnapshotJson(snap: SmartContextSnapshot): JsonObject = JsonObject().apply {
+    addProperty("tick", snap.tick)
+    addProperty("timestampMs", snap.timestampMs)
+    addProperty("inWorld", snap.inWorld)
+    addProperty("creativeOrSpectator", snap.creativeOrSpectator)
+    addFiniteFloat("health", snap.health)
+    addFiniteFloat("maxHealth", snap.maxHealth)
+    addFiniteFloat("absorption", snap.absorption)
+    addFiniteFloat("effectiveHealth", snap.effectiveHealth)
+    addProperty("foodLevel", snap.foodLevel)
+    addFiniteFloat("saturation", snap.saturation)
+    addProperty("airSupply", snap.airSupply)
+    addProperty("maxAirSupply", snap.maxAirSupply)
+    addProperty("isUnderWater", snap.isUnderWater)
+    addProperty("isInWater", snap.isInWater)
+    addProperty("isInLava", snap.isInLava)
+    addProperty("isOnFire", snap.isOnFire)
+    addProperty("hasFireResistance", snap.hasFireResistance)
+    addProperty("isInWall", snap.isInWall)
+    addFiniteFloat("freezingFraction", snap.freezingFraction)
+    addProperty("hasPoison", snap.hasPoison)
+    addProperty("hasWither", snap.hasWither)
+    addProperty("isFallFlying", snap.isFallFlying)
+    addProperty("fallHeight", snap.fallHeight)
+    addProperty("waterBelow", snap.waterBelow)
+    addProperty("fallVoidImminent", snap.fallVoidImminent)
+    snap.lowestArmorDurabilityPct?.let { addProperty("lowestArmorDurabilityPct", it) }
+    snap.elytraDurabilityRemaining?.let { addProperty("elytraDurabilityRemaining", it) }
+    addProperty("nearbyHostilePlayers", snap.nearbyHostilePlayers)
+    addProperty("nearbyHostileMobs", snap.nearbyHostileMobs)
+    snap.nearestCreeperFuseDist?.let { addFiniteDouble("nearestCreeperFuseDist", it) }
+    snap.nearestCreeperPos?.let { add("nearestCreeperPos", vec3ToJson(it)) }
+    snap.nearestArmedExplosiveDist?.let { addFiniteDouble("nearestArmedExplosiveDist", it) }
+    snap.nearestExplosivePos?.let { add("nearestExplosivePos", vec3ToJson(it)) }
+    addProperty("predictedLethal", snap.predictedLethal)
+    addFiniteDouble("predictedDamage", snap.predictedDamage)
+    add("predictedReasons", JsonArray().apply { snap.predictedReasons.forEach(::add) })
+}
+
+private fun buildSurvivalStatusJson(status: SurvivalStatusSnapshot): JsonObject = JsonObject().apply {
+    addProperty("enabled", status.enabled)
+    status.activeAction?.let { addProperty("activeAction", it) }
+    status.reason?.let { addProperty("reason", it) }
+    addProperty("tungstenSynced", status.tungstenSynced)
+    addProperty("rescueFeasible", status.rescueFeasible)
+    addProperty("rescuesCompleted", status.rescuesCompleted)
+    status.lastAction?.let { addProperty("lastAction", it) }
+    addProperty("lastActionAtMs", status.lastActionAtMs)
+}
+
+private fun buildResourceLeasesJson(): JsonArray = JsonArray().apply {
+    for (lease in ConflictMonitor.leases.activeLeases()) {
+        add(JsonObject().apply {
+            addProperty("resource", lease.resource.name)
+            addProperty("owner", lease.owner)
+            addProperty("priority", lease.priority.name)
+            addProperty("priorityRank", lease.priority.rank)
+            addProperty("reason", lease.reason)
+            addProperty("acquiredTick", lease.acquiredTick)
+            addProperty("expiresAtTick", lease.expiresAtTick)
+        })
+    }
+}
+
+private fun buildTungstenSafeguardJson(guard: TungstenSafeguardSnapshot): JsonObject = JsonObject().apply {
+    addProperty("tripped", guard.tripped)
+    addProperty("consecutiveFailures", guard.consecutiveFailures)
+    addProperty("totalTrips", guard.totalTrips)
+    guard.lastFailureReason?.let { addProperty("lastFailureReason", it) }
+    addProperty("lastFailureAtMs", guard.lastFailureAtMs)
+    addProperty("circuitRemainingTicks", guard.circuitRemainingTicks)
+}
+
+private fun buildGoalPlannerStatusJson(status: GoalStatusSnapshot): JsonObject = JsonObject().apply {
+    status.sessionId?.let { addProperty("sessionId", it) }
+    status.source?.let { addProperty("source", it.name) }
+    addProperty("state", status.state.name)
+    addProperty("running", GoalTaskManager.isRunning())
+    addProperty("goalLabel", status.goalLabel)
+    status.activeStepLabel?.let { addProperty("activeStepLabel", it) }
+    status.activeStepDetail?.let { addProperty("activeStepDetail", it) }
+    addProperty("completedSteps", status.completedSteps)
+    addProperty("totalSteps", status.totalSteps)
+    addProperty("survivalPauseCount", status.survivalPauseCount)
+    addProperty("replanCount", status.replanCount)
+    addProperty("temporaryWorkstationCount", status.temporaryWorkstations.size)
+    status.lastError?.let { addProperty("lastError", it) }
+    addProperty("startedAtMs", status.startedAtMs)
+    addProperty("updatedAtMs", status.updatedAtMs)
+}
+
+internal fun buildServerContextJson(ctx: ServerContextSnapshot = ServerObserver.serverContext): JsonObject =
+    JsonObject().apply {
+        val liveLocked = OpSecHardenedLock.isLocked
+        val liveOverridden = OpSecHardenedLock.isSessionOverridden
+        val lockActive = !liveOverridden && (liveLocked || ctx.hardenedLockActive)
+        val lockOverridden = liveOverridden || (!liveLocked && ctx.hardenedLockOverridden)
+        val lockReason = if (lockActive) {
+            OpSecHardenedLock.lockReason()
+                ?: "Client is locked to passive overlays due to Hardened Anti-Cheat posture; " +
+                "human must run .mb opsec override on to unlock"
+        } else {
+            null
+        }
+        addProperty("endpointKey", ctx.endpointKey)
+        addProperty("sessionTransferEpoch", ctx.sessionTransferEpoch)
+        addProperty("isSingleplayer", ctx.isSingleplayer)
+        addProperty("inferredSoftware", ctx.inferredSoftware.name)
+        addProperty("rawBrand", ctx.rawBrand)
+        addProperty("brandSpoofSuspected", ctx.brandSpoofSuspected)
+        addProperty("serverVersion", ctx.serverVersion)
+        addProperty("onlineMode", ctx.onlineMode)
+        addProperty("enforcesSecureChat", ctx.enforcesSecureChat)
+        addProperty("posture", ctx.posture.name)
+        addProperty("hardenedLockActive", lockActive)
+        addProperty("hardenedLockOverridden", lockOverridden)
+        addProperty("lockReason", lockReason)
+        addFiniteDouble("pingsPerSecond", ctx.pingAnalysis.pingsPerSecond)
+        addProperty("hasInterleavedDualStream", ctx.pingAnalysis.hasInterleavedDualStream)
+        addProperty("activeTransactionAcDetected", ctx.pingAnalysis.activeTransactionAcDetected)
+        addProperty("detectedAntiCheat", ctx.detectedAntiCheat)
+        addProperty("enchantMode", ctx.enchantMode)
+        add("opSecCounters", buildOpSecCountersJson(ctx.blockedProbes))
+        addProperty("capturedAtMs", ctx.capturedAtMs)
+    }
+
+private fun buildOpSecCountersJson(counters: OpSecCountersSnapshot): JsonObject = JsonObject().apply {
+    addProperty("strippedKnownPacks", counters.strippedKnownPacks)
+    addProperty("blockedChannels", counters.blockedChannels)
+    addProperty("rewrittenChannelPayloads", counters.rewrittenChannelPayloads)
+    addProperty("blockedSsrfUrls", counters.blockedSsrfUrls)
+    addProperty("isolatedCachePaths", counters.isolatedCachePaths)
+    addProperty("isolatedCookies", counters.isolatedCookies)
+    addProperty("blockedCookies", counters.blockedCookies)
+    addProperty("sandboxedTranslations", counters.sandboxedTranslations)
+    addProperty("suppressedChatSessions", counters.suppressedChatSessions)
+    addProperty("blockedTelemetryEvents", counters.blockedTelemetryEvents)
+    addProperty("guardedDialogs", counters.guardedDialogs)
+}
+
+private fun buildHudComponentsJson(): JsonObject = JsonObject().apply {
+    addProperty("elytraTelemetry", ElytraTelemetryHudComponent.enabled)
+    addProperty("gameStatsDashboard", GameStatsDashboardHudComponent.enabled)
+    addProperty("durabilityStatus", DurabilityStatusHudComponent.enabled)
+    addProperty("unifiedModules", net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.UnifiedModulesHudComponent.enabled)
+    addProperty("antiCheatDiagnostics", net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.AntiCheatDiagnosticsHudComponent.enabled)
+    addProperty("smart", SmartAutomationHudComponent.enabled)
+    addProperty("goalProgress", GoalProgressHudComponent.enabled)
+    addProperty("serverContext", ServerContextHudComponent.enabled)
 }
 
 // GET /api/v1/client/bridge/cev
@@ -189,14 +391,7 @@ private fun Route.getCevStatus() = get("/cev") {
             addProperty("uiUtilsEnabled", hax.uiUtilsHack.isEnabled)
             addProperty("serverIntelEnabled", hax.serverIntelHack.isEnabled)
         }
-        add("hudComponents", JsonObject().apply {
-            addProperty("elytraTelemetry", ElytraTelemetryHudComponent.enabled)
-            addProperty("gameStatsDashboard", GameStatsDashboardHudComponent.enabled)
-            addProperty("durabilityStatus", DurabilityStatusHudComponent.enabled)
-            addProperty("unifiedModules", net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.UnifiedModulesHudComponent.enabled)
-            addProperty("antiCheatDiagnostics", net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.AntiCheatDiagnosticsHudComponent.enabled)
-            addProperty("smart", SmartAutomationHudComponent.enabled)
-        })
+        add("hudComponents", buildHudComponentsJson())
         add("nativeOptimizer", JsonObject().apply {
             addProperty("culledEntities", net.ccbluex.liquidbounce.frankenstein.nativeopt.NativeGraphicsOptimizer.culledEntitiesCount.get())
             addProperty("savedMatrixOps", net.ccbluex.liquidbounce.frankenstein.nativeopt.NativeGraphicsOptimizer.savedMatrixOpsCount.get())

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <shared_mutex>
 #include <unordered_map>
 
@@ -51,7 +52,7 @@ public:
     bool hasCeiling() const { return dimension_ == DIMENSION_NETHER; }
 
     uint8_t* allocate(int32_t x, int32_t z);
-    /** Copies a whole CHUNK_BYTES chunk in under the write lock (in place when present); false when out of memory */
+    /** Copies a whole CHUNK_BYTES chunk into a fresh snapshot under the write lock; false when out of memory */
     bool insert(int32_t x, int32_t z, const uint8_t* bytes);
     /** Sets one block (block coordinates) under the write lock; false when its chunk is absent or y is out of range */
     bool setBlock(int32_t x, int32_t y, int32_t z, bool solid);
@@ -78,11 +79,23 @@ public:
     /** Chunk-coordinate bounds of the chunks present (empty when minX > maxX); caller holds readLock() */
     void loadedBoundsLocked(int& minX, int& minZ, int& maxX, int& maxZ) const;
 
+    static constexpr size_t MAX_RETIRED_BUFFERS = 256;
+    size_t retiredCount() const {
+        std::shared_lock lock(mutex_);
+        return retired_.size();
+    }
+
 private:
+    void retireBufferLocked(uint8_t* buf);
+
     int dimension_;
     int maxHeight_;
     mutable std::shared_mutex mutex_;
     std::unordered_map<int64_t, uint8_t*> chunks_;
+    // Replaced/culled chunk buffers are retired here read-only (never mutated or recycled for
+    // another coordinate) so concurrent find() readers suffer zero data races and zero ABA
+    // aliasing, while FIFO eviction caps retained memory (~3 MB) on long flights.
+    std::deque<uint8_t*> retired_;
 };
 
 const uint8_t* defaultChunk(bool solid);

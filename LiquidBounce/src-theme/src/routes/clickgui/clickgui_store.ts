@@ -1,5 +1,12 @@
 import {derived, type Readable, type Writable, writable} from "svelte/store";
-import type {Module, ModuleEngineId} from "../../integration/types";
+import type {
+    ChoiceSetting,
+    ConfigurableSetting,
+    Module,
+    ModuleEngineId,
+    ModuleSetting,
+    TogglableSetting
+} from "../../integration/types";
 import {setItem} from "../../integration/persistent_storage";
 
 export interface TDescription {
@@ -19,6 +26,279 @@ export const settingsRefreshing: Writable<boolean> = writable(false);
 export const maxPanelZIndex: Writable<number> = writable(0);
 
 export const highlightModuleName: Writable<string | null> = writable(null);
+
+export interface JumpHighlightTarget {
+    moduleName: string;
+    settingName?: string;
+    settingPath?: string[];
+    nonce: number;
+}
+
+export const jumpHighlightTarget: Writable<JumpHighlightTarget | null> = writable(null);
+
+let jumpHighlightNonce = 0;
+
+export function triggerJumpHighlight(
+    moduleName: string,
+    settingName?: string,
+    settingPath?: string[],
+): JumpHighlightTarget {
+    const nonce = ++jumpHighlightNonce;
+    const target: JumpHighlightTarget = {
+        moduleName,
+        ...(settingName ? {settingName} : {}),
+        ...(settingPath && settingPath.length > 0 ? {settingPath} : {}),
+        nonce,
+    };
+    jumpHighlightTarget.set(target);
+    highlightModuleName.set(moduleName);
+    setTimeout(() => {
+        jumpHighlightTarget.update(current => current?.nonce === nonce ? null : current);
+    }, 1650);
+    setTimeout(() => {
+        highlightModuleName.update(current => current === moduleName ? null : current);
+    }, 1650);
+    return target;
+}
+
+let tabSwitchSuppressedUntil = 0;
+
+export function suppressTabSwitch(durationMs = 250) {
+    tabSwitchSuppressedUntil = Math.max(tabSwitchSuppressedUntil, Date.now() + durationMs);
+}
+
+export function isTabSwitchSuppressed(): boolean {
+    return Date.now() < tabSwitchSuppressedUntil;
+}
+
+export function shouldExpandGroupForJump(
+    target: JumpHighlightTarget | null,
+    groupPath: string,
+): boolean {
+    if (!target || !target.settingPath || target.settingPath.length < 2) return false;
+    const prefix = `clickgui.${target.moduleName}.`;
+    if (!groupPath.startsWith(prefix)) return false;
+    const relSegments = groupPath.slice(prefix.length).split(".");
+    if (relSegments.length === 0 || relSegments.length >= target.settingPath.length) return false;
+    return relSegments.every(
+        (seg, index) => seg.toLowerCase() === target.settingPath![index].toLowerCase()
+    );
+}
+
+export function normalizeSettingLabelText(text: string): string {
+    return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+export function matchesSettingLabel(
+    rawText: string,
+    targetName: string,
+    spacedTargetName?: string,
+): boolean {
+    const normalized = normalizeSettingLabelText(rawText);
+    if (!normalized) return false;
+    const candidates = [targetName.toLowerCase()];
+    if (spacedTargetName) {
+        const lowerSpaced = spacedTargetName.toLowerCase();
+        if (lowerSpaced && lowerSpaced !== candidates[0]) {
+            candidates.push(lowerSpaced);
+        }
+    }
+    const stripped = normalized.split(" • ")[0].replace(/:$/, "").trim();
+    return candidates.some(
+        candidate =>
+            normalized === candidate ||
+            stripped === candidate ||
+            normalized.startsWith(`${candidate} •`) ||
+            normalized.startsWith(`${candidate}:`)
+    );
+}
+
+export interface IndexedSettingEntry {
+    moduleName: string;
+    category: string;
+    engine: ModuleEngineId;
+    settingName: string;
+    settingPath: string[];
+    lowerLabel: string;
+    compactLabel: string;
+    lowerDescription: string;
+}
+
+const SKIPPED_SETTING_NAMES = new Set(["Bind", "Hidden"]);
+
+export function extractSettingEntries(
+    moduleName: string,
+    category: string,
+    engine: ModuleEngineId,
+    configurable: ConfigurableSetting | undefined,
+): IndexedSettingEntry[] {
+    if (!configurable || !Array.isArray(configurable.value)) return [];
+    const entries: IndexedSettingEntry[] = [];
+    const seen = new Set<string>();
+
+    function walk(values: ModuleSetting[], prefix: string[], depth: number) {
+        if (depth > 4) return;
+        for (const item of values) {
+            if (!item || typeof item.name !== "string" || !item.name) continue;
+            if (depth === 0 && SKIPPED_SETTING_NAMES.has(item.name)) continue;
+
+            const path = [...prefix, item.name];
+            const dedupeKey = path.join(" > ").toLowerCase();
+            if (!seen.has(dedupeKey)) {
+                seen.add(dedupeKey);
+                const label = path.join(" ");
+                entries.push({
+                    moduleName,
+                    category,
+                    engine,
+                    settingName: item.name,
+                    settingPath: path,
+                    lowerLabel: label.toLowerCase(),
+                    compactLabel: label.toLowerCase().replaceAll(" ", ""),
+                    lowerDescription: (item.description ?? "").toLowerCase(),
+                });
+            }
+
+            if (item.valueType === "CONFIGURABLE" && Array.isArray((item as ConfigurableSetting).value)) {
+                walk((item as ConfigurableSetting).value, path, depth + 1);
+            } else if (item.valueType === "TOGGLEABLE" && Array.isArray((item as TogglableSetting).value)) {
+                walk((item as TogglableSetting).value.slice(1), path, depth + 1);
+            } else if (item.valueType === "CHOICE") {
+                const choice = item as ChoiceSetting;
+                if (choice.choices && typeof choice.choices === "object") {
+                    const activeChoice = choice.active ? choice.choices[choice.active] : undefined;
+                    if (activeChoice && Array.isArray(activeChoice.value)) {
+                        walk(activeChoice.value as ModuleSetting[], path, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    walk(configurable.value, [], 0);
+    return entries;
+}
+
+const indexedSettingCache = new Map<string, IndexedSettingEntry[]>();
+export const settingSearchIndex: Writable<Map<string, IndexedSettingEntry[]>> = writable(new Map());
+
+export function hasIndexedModuleSettings(moduleName: string): boolean {
+    return indexedSettingCache.has(moduleName);
+}
+
+export function indexModuleSettings(
+    moduleName: string,
+    category: string,
+    engine: ModuleEngineId,
+    configurable: ConfigurableSetting | undefined,
+): IndexedSettingEntry[] {
+    const entries = extractSettingEntries(moduleName, category, engine, configurable);
+    indexedSettingCache.set(moduleName, entries);
+    settingSearchIndex.set(new Map(indexedSettingCache));
+    return entries;
+}
+
+export function indexModuleSettingsBatch(
+    items: Array<{
+        moduleName: string;
+        category: string;
+        engine: ModuleEngineId;
+        configurable: ConfigurableSetting | undefined;
+    }>,
+): void {
+    if (items.length === 0) return;
+    for (const item of items) {
+        const entries = extractSettingEntries(
+            item.moduleName,
+            item.category,
+            item.engine,
+            item.configurable,
+        );
+        indexedSettingCache.set(item.moduleName, entries);
+    }
+    settingSearchIndex.set(new Map(indexedSettingCache));
+}
+
+export interface SliderStepOptions {
+    current: number;
+    min: number;
+    max: number;
+    baseStep: number;
+    direction: -1 | 1;
+    shiftKey?: boolean;
+    altKey?: boolean;
+    isInt?: boolean;
+}
+
+export function computeSteppedValue(opts: SliderStepOptions): number {
+    const {
+        current,
+        min,
+        max,
+        baseStep,
+        direction,
+        shiftKey = false,
+        altKey = false,
+        isInt = false,
+    } = opts;
+    const safeBase = Number.isFinite(baseStep) && baseStep > 0 ? baseStep : (isInt ? 1 : 0.01);
+    let delta: number;
+    if (isInt) {
+        if (shiftKey) {
+            delta = Math.max(1, Math.round(safeBase * 10));
+        } else if (altKey) {
+            delta = Math.max(1, Math.floor(safeBase * 0.1));
+        } else {
+            delta = Math.max(1, Math.round(safeBase));
+        }
+    } else if (shiftKey) {
+        delta = safeBase * 10;
+    } else if (altKey) {
+        delta = Math.max(0.0001, safeBase * 0.1);
+    } else {
+        delta = safeBase;
+    }
+    const clamped = Math.max(min, Math.min(max, current + direction * delta));
+    return isInt ? Math.round(clamped) : parseFloat(clamped.toFixed(4));
+}
+
+export function computeSteppedRange(
+    current: [number, number],
+    handleIndex: 0 | 1,
+    min: number,
+    max: number,
+    baseStep: number,
+    direction: -1 | 1,
+    shiftKey = false,
+    altKey = false,
+    isInt = false,
+): [number, number] {
+    const [from, to] = current;
+    if (handleIndex === 0) {
+        const nextFrom = computeSteppedValue({
+            current: from,
+            min,
+            max: to,
+            baseStep,
+            direction,
+            shiftKey,
+            altKey,
+            isInt,
+        });
+        return [nextFrom, to];
+    }
+    const nextTo = computeSteppedValue({
+        current: to,
+        min: from,
+        max,
+        baseStep,
+        direction,
+        shiftKey,
+        altKey,
+        isInt,
+    });
+    return [from, nextTo];
+}
 
 export const scaleFactor: Writable<number> = writable(2);
 
@@ -80,6 +360,9 @@ export const shortcutsOpen: Writable<boolean> = writable(false);
 
 /** The Anti-Cheat identification & adaptation modal is open */
 export const antiCheatPanelOpen: Writable<boolean> = writable(false);
+
+/** The Configs preset popover/modal is open */
+export const configsPanelOpen: Writable<boolean> = writable(false);
 
 /** Show only modules that are on (toolbar toggle) */
 export const enabledOnly: Writable<boolean> = writable(localStorage.getItem("clickgui.enabledOnly") === "true");

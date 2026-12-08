@@ -41,6 +41,7 @@ import net.ccbluex.liquidbounce.utils.inventory.findBestToolToMineBlock
 import net.ccbluex.liquidbounce.utils.movement.DirectionalInput
 import net.ccbluex.liquidbounce.utils.client.SilentHotbar
 import net.ccbluex.liquidbounce.frankenstein.smart.ConflictMonitor
+import net.ccbluex.liquidbounce.frankenstein.smart.LeasePriority
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartActions
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartAutomation
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartFeature
@@ -71,6 +72,10 @@ import kotlin.math.sin
  * that activate based on what the player is doing.
  */
 private const val VANILLA_MIN_MOTION = 0.003
+private const val AUTO_TOOL_LEASE_OWNER = "SmartUtility:AutoTool"
+private const val SAFE_WALK_LEASE_OWNER = "SmartUtility:SafeWalk"
+private const val FAST_PLACE_LEASE_OWNER = "SmartUtility:FastPlace"
+private const val UTILITY_LEASE_TTL_TICKS = 3
 
 object ModuleSmartUtility : ClientModule(
     name = "SmartUtility",
@@ -153,6 +158,9 @@ object ModuleSmartUtility : ClientModule(
     }
 
     private fun resetAllState() {
+        ConflictMonitor.leases.releaseOwner(AUTO_TOOL_LEASE_OWNER)
+        ConflictMonitor.leases.releaseOwner(SAFE_WALK_LEASE_OWNER)
+        ConflictMonitor.leases.releaseOwner(FAST_PLACE_LEASE_OWNER)
         originalSlot = null
         miningHysteresisTicks = 0
         fishPhase = FishPhase.IDLE
@@ -182,12 +190,19 @@ object ModuleSmartUtility : ClientModule(
         val player = mc.player ?: return
         val level = mc.level ?: return
 
-        // Defer to a dedicated hotbar user (any engine's AutoTool, VeinMiner, crystal auras...) or a
-        // silent switch in progress, instead of fighting it for the slot every tick
+        // Defer to a dedicated hotbar user (any engine's AutoTool, VeinMiner, crystal auras...),
+        // a higher-priority lease (SurvivalSupervisor, Tungsten), or a silent switch in progress
+        val hotbarBlocked = ConflictMonitor.leases.isBlockedFor(
+            ConflictMonitor.Resource.HOTBAR,
+            AUTO_TOOL_LEASE_OWNER,
+            LeasePriority.UTILITY_ASSIST,
+        )
         if (SilentHotbar.isSlotModified() ||
+            hotbarBlocked ||
             ConflictMonitor.otherClaimants(ConflictMonitor.Resource.HOTBAR).isNotEmpty()
         ) {
             // Forget the remembered slot: restoring it later would override the other module's choice
+            ConflictMonitor.leases.release(ConflictMonitor.Resource.HOTBAR, AUTO_TOOL_LEASE_OWNER)
             originalSlot = null
             miningHysteresisTicks = 0
             return
@@ -196,6 +211,18 @@ object ModuleSmartUtility : ClientModule(
         if (state.isAir || state.getDestroySpeed(level, pos) < 0f) return
 
         val bestSlot = Slots.Hotbar.findBestToolToMineBlock(state)?.hotbarIndex ?: return
+        val leased = ConflictMonitor.leases.acquire(
+            resource = ConflictMonitor.Resource.HOTBAR,
+            owner = AUTO_TOOL_LEASE_OWNER,
+            priority = LeasePriority.UTILITY_ASSIST,
+            reason = "AutoTool mining",
+            ttlTicks = MINING_HYSTERESIS_MAX + 1,
+        )
+        if (!leased) {
+            originalSlot = null
+            miningHysteresisTicks = 0
+            return
+        }
 
         // If not currently mining, remember previous slot
         if (originalSlot == null) {
@@ -219,7 +246,13 @@ object ModuleSmartUtility : ClientModule(
         val targetSlot = originalSlot
         originalSlot = null
         miningHysteresisTicks = 0
-        if (targetSlot != null && targetSlot in 0..8 && player.inventory.selectedSlot != targetSlot) {
+        val blocked = ConflictMonitor.leases.isBlockedFor(
+            ConflictMonitor.Resource.HOTBAR,
+            AUTO_TOOL_LEASE_OWNER,
+            LeasePriority.UTILITY_ASSIST,
+        )
+        ConflictMonitor.leases.release(ConflictMonitor.Resource.HOTBAR, AUTO_TOOL_LEASE_OWNER)
+        if (!blocked && targetSlot != null && targetSlot in 0..8 && player.inventory.selectedSlot != targetSlot) {
             player.inventory.selectedSlot = targetSlot
         }
     }
@@ -230,7 +263,10 @@ object ModuleSmartUtility : ClientModule(
 
     @Suppress("unused")
     private val safeWalkHandler = handler<PlayerSafeWalkEvent> { event ->
-        if (!safeWalkAssist || !SmartAutomation.allows(SmartFeature.SAFE_WALK)) return@handler
+        if (!safeWalkAssist || !SmartAutomation.allows(SmartFeature.SAFE_WALK)) {
+            ConflictMonitor.leases.release(ConflictMonitor.Resource.MOVEMENT, SAFE_WALK_LEASE_OWNER)
+            return@handler
+        }
         // Simulated input construction fires PlayerSafeWalkEvent again: never recurse (Review Focus #4)
         SafeWalkReentrancyGuard.runIfNotEntered { assistSafeWalk(event) }
     }
@@ -241,6 +277,15 @@ object ModuleSmartUtility : ClientModule(
 
         // Only assist when standing on ground, not flying, swimming, or riding
         if (!player.onGround() || player.isInWater || player.isInLava || player.isFallFlying || player.abilities.flying) {
+            ConflictMonitor.leases.release(ConflictMonitor.Resource.MOVEMENT, SAFE_WALK_LEASE_OWNER)
+            return
+        }
+        if (ConflictMonitor.leases.isBlockedFor(
+                ConflictMonitor.Resource.MOVEMENT,
+                SAFE_WALK_LEASE_OWNER,
+                LeasePriority.UTILITY_ASSIST,
+            )
+        ) {
             return
         }
 
@@ -251,7 +296,10 @@ object ModuleSmartUtility : ClientModule(
         val v = player.deltaMovement
         val hasMovement = kotlin.math.abs(v.x) >= VANILLA_MIN_MOTION || kotlin.math.abs(v.z) >= VANILLA_MIN_MOTION
 
-        if (!hasInput && !hasMovement) return
+        if (!hasInput && !hasMovement) {
+            ConflictMonitor.leases.release(ConflictMonitor.Resource.MOVEMENT, SAFE_WALK_LEASE_OWNER)
+            return
+        }
 
         val moveYaw = if (hasInput) {
             getMovementDirectionOfInput(player.yRot, input)
@@ -264,8 +312,19 @@ object ModuleSmartUtility : ClientModule(
         val dirZ = cos(rad)
 
         if (isLethalDropOrVoidAhead(player, level, dirX, dirZ) || SafeWalkTrajectoryEvaluator.isLocalMomentumCarryingOffLedge(player, level.minY, input)) {
-            event.isSafeWalk = true
-            SmartActions.report(SmartFeature.SAFE_WALK, "SafeWalk stopped you at an edge")
+            val leased = ConflictMonitor.leases.acquire(
+                resource = ConflictMonitor.Resource.MOVEMENT,
+                owner = SAFE_WALK_LEASE_OWNER,
+                priority = LeasePriority.UTILITY_ASSIST,
+                reason = "SafeWalk edge protection",
+                ttlTicks = UTILITY_LEASE_TTL_TICKS,
+            )
+            if (leased) {
+                event.isSafeWalk = true
+                SmartActions.report(SmartFeature.SAFE_WALK, "SafeWalk stopped you at an edge")
+            }
+        } else {
+            ConflictMonitor.leases.release(ConflictMonitor.Resource.MOVEMENT, SAFE_WALK_LEASE_OWNER)
         }
     }
 
@@ -328,14 +387,31 @@ object ModuleSmartUtility : ClientModule(
         if (!smartFastPlace || !SmartAutomation.allows(SmartFeature.FAST_PLACE)) return@handler
 
         val player = mc.player ?: return@handler
+        if (ConflictMonitor.leases.isBlockedFor(
+                ConflictMonitor.Resource.INTERACTION,
+                FAST_PLACE_LEASE_OWNER,
+                LeasePriority.UTILITY_ASSIST,
+            )
+        ) {
+            return@handler
+        }
         val mainHand = player.mainHandItem
         val offHand = player.offhandItem
 
         // Only speed up block placement when holding blocks. Keep normal speed for weapons and items.
         val isHoldingBlock = mainHand.item is BlockItem || (mainHand.isEmpty && offHand.item is BlockItem)
         if (isHoldingBlock) {
-            event.cooldown = 0
-            SmartActions.report(SmartFeature.FAST_PLACE, "FastPlace on (building)")
+            val leased = ConflictMonitor.leases.acquire(
+                resource = ConflictMonitor.Resource.INTERACTION,
+                owner = FAST_PLACE_LEASE_OWNER,
+                priority = LeasePriority.UTILITY_ASSIST,
+                reason = "FastPlace block building",
+                ttlTicks = UTILITY_LEASE_TTL_TICKS,
+            )
+            if (leased) {
+                event.cooldown = 0
+                SmartActions.report(SmartFeature.FAST_PLACE, "FastPlace on (building)")
+            }
         }
     }
 
@@ -386,7 +462,15 @@ object ModuleSmartUtility : ClientModule(
                 val hit = mc.hitResult as BlockHitResult
                 handleMiningTarget(hit.blockPos)
             } else if (originalSlot != null) {
-                if (miningHysteresisTicks > 0) {
+                val hotbarBlocked = ConflictMonitor.leases.isBlockedFor(
+                    ConflictMonitor.Resource.HOTBAR,
+                    AUTO_TOOL_LEASE_OWNER,
+                    LeasePriority.UTILITY_ASSIST,
+                )
+                if (hotbarBlocked) {
+                    originalSlot = null
+                    miningHysteresisTicks = 0
+                } else if (miningHysteresisTicks > 0) {
                     miningHysteresisTicks--
                 } else {
                     restoreSlot(player)

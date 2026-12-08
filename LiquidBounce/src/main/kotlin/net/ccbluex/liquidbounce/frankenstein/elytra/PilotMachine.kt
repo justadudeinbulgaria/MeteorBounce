@@ -100,11 +100,14 @@ internal fun touchedDown(onGround: Boolean, inWater: Boolean, inLiquid: Boolean,
 data class PilotStep(val phase: Phase, val swapElytra: Boolean = false, val reason: String? = null, val redeploy: Boolean = false)
 
 /** The flight's phases as pure logic; the runtime ([ElytraPilot]) feeds inputs and carries out each step */
-class PilotMachine(val reserve: Int = 3) {
+class PilotMachine(val reserve: Int = DEFAULT_RESERVE) {
     var phase = Phase.PREPARE
 
     /** Why the pilot is landing (stopped, paused, …), kept until the flight ends */
     private var landReason: String? = null
+
+    /** Consecutive off-ground ticks spent in [Phase.TAKEOFF] without deploying */
+    private var airborneTakeoffTicks = 0
 
     fun next(inputs: PilotInputs): PilotStep {
         val step = when (phase) {
@@ -116,17 +119,23 @@ class PilotMachine(val reserve: Int = 3) {
             Phase.PAUSED -> paused(inputs)
             Phase.DONE, Phase.FAILED -> PilotStep(phase)
         }
+        if (step.phase != Phase.TAKEOFF) {
+            airborneTakeoffTicks = 0
+        }
         phase = step.phase
         return if (reopens(step.phase, inputs)) step.copy(redeploy = true) else step
     }
 
     /**
      * The elytra closed in the air (a stall, a graze, sliding off a ledge): open it again before the fall goes on, as a
-     * player would. Only once the player has fallen: the tick after gliding ends on the ground reads as off the ground
+     * player would. Only once the player has fallen: the tick after gliding ends on the ground reads as off the ground.
+     * Never attempts redeploy in liquid where vanilla blocks fall-flying.
      */
-    private fun reopens(next: Phase, inputs: PilotInputs): Boolean =
-        (next == Phase.CRUISE || next == Phase.RECOVER || next == Phase.LAND) && !inputs.onGround && !inputs.flying &&
-            inputs.fallDistance > REDEPLOY_FALL
+    private fun reopens(next: Phase, inputs: PilotInputs): Boolean {
+        val airbornePhase = next == Phase.CRUISE || next == Phase.RECOVER || next == Phase.LAND
+        if (!airbornePhase || inputs.onGround || inputs.flying || inputs.inLiquid) return false
+        return inputs.fallDistance > REDEPLOY_FALL
+    }
 
     /** Ticks in a row the player has been down while landing */
     private var landedTicks = 0
@@ -170,7 +179,8 @@ class PilotMachine(val reserve: Int = 3) {
     private fun paused(inputs: PilotInputs): PilotStep = when {
         inputs.stopRequested -> PilotStep(Phase.DONE, reason = "stopped")
         // Knocked off where it waited: open the elytra and come down again
-        !inputs.onGround && !inputs.flying && inputs.fallDistance > REDEPLOY_FALL -> PilotStep(Phase.LAND, reason = landReason)
+        !inputs.onGround && !inputs.flying && !inputs.inLiquid && inputs.fallDistance > REDEPLOY_FALL ->
+            PilotStep(Phase.LAND, reason = landReason)
         inputs.paused -> PilotStep(Phase.PAUSED, reason = "paused")
         else -> {
             landReason = null
@@ -184,39 +194,48 @@ class PilotMachine(val reserve: Int = 3) {
         // A worn elytra (a broken one cannot glide at all) is swapped for the spare first; on the ground without one
         // the flight does not start
         inputs.durabilityPercent < WORN_PERCENT && inputs.spareElytra -> PilotStep(Phase.PREPARE, swapElytra = true)
-        inputs.onGround && inputs.durabilityPercent < WORN_PERCENT -> PilotStep(Phase.FAILED, reason = "elytra worn")
-        inputs.onGround && inputs.fireworks == 0 -> PilotStep(Phase.FAILED, reason = "no fireworks")
-        // Under a low roof (also in the moment after a teleport, before touching the ground) a jump cannot deploy
-        inputs.headroom < TAKEOFF_HEADROOM -> PilotStep(Phase.WALK_TO_TAKEOFF)
+        (inputs.onGround || inputs.inLiquid) && inputs.durabilityPercent < WORN_PERCENT ->
+            PilotStep(Phase.FAILED, reason = "elytra worn")
+        (inputs.onGround || inputs.inLiquid) && inputs.fireworks == 0 -> PilotStep(Phase.FAILED, reason = "no fireworks")
+        // Cannot take off in water/lava or under a low roof: walk/swim to a dry, open takeoff spot first
+        inputs.inLiquid || inputs.headroom < TAKEOFF_HEADROOM -> PilotStep(Phase.WALK_TO_TAKEOFF)
         else -> PilotStep(Phase.TAKEOFF)
     }
 
-    /** Walking out from under a roof: on until there is room to jump (a step can leave the ground for a tick) */
+    /** Walking out from under a roof or swimming to a dry shore: on until dry with room to jump */
     private fun walk(inputs: PilotInputs): PilotStep = when {
         inputs.stopRequested -> PilotStep(Phase.DONE, reason = "stopped")
         inputs.paused -> PilotStep(Phase.PAUSED, reason = "paused")
         inputs.flying -> PilotStep(Phase.CRUISE)
-        inputs.headroom < TAKEOFF_HEADROOM -> PilotStep(Phase.WALK_TO_TAKEOFF)
+        inputs.inLiquid || inputs.headroom < TAKEOFF_HEADROOM -> PilotStep(Phase.WALK_TO_TAKEOFF)
         else -> takeoff(inputs)
     }
 
-    private fun takeoff(inputs: PilotInputs): PilotStep = when {
-        // Stopped on the ground ends at once; in the air the take-off goes on, so the flight can land
-        inputs.stopRequested && inputs.onGround -> PilotStep(Phase.DONE, reason = "stopped")
-        inputs.paused && inputs.onGround -> PilotStep(Phase.PAUSED, reason = "paused")
-        inputs.flying -> PilotStep(Phase.CRUISE)
-        inputs.onGround && inputs.headroom < TAKEOFF_HEADROOM -> PilotStep(Phase.WALK_TO_TAKEOFF)
-        // The last jump still gets to deploy; only back on the ground are the attempts used up
-        inputs.onGround && inputs.takeoffTries >= MAX_TAKEOFFS -> PilotStep(Phase.FAILED, reason = "could not take off again")
-        else -> PilotStep(Phase.TAKEOFF)
+    private fun takeoff(inputs: PilotInputs): PilotStep {
+        airborneTakeoffTicks = if (inputs.onGround || inputs.flying) 0 else airborneTakeoffTicks + 1
+        return when {
+            // Stopped on ground or floating in liquid ends at once; stuck off-ground mid-takeoff terminates after timeout
+            inputs.stopRequested && (inputs.onGround || inputs.inLiquid || airborneTakeoffTicks >= TAKEOFF_STOP_TIMEOUT_TICKS) ->
+                PilotStep(Phase.DONE, reason = "stopped")
+            inputs.paused && (inputs.onGround || inputs.inLiquid) -> PilotStep(Phase.PAUSED, reason = "paused")
+            inputs.flying -> PilotStep(Phase.CRUISE)
+            // Cannot jump or deploy fall-flying while floating in water/lava: exit to dry shore instead of deadlocking
+            inputs.inLiquid -> PilotStep(Phase.WALK_TO_TAKEOFF)
+            inputs.onGround && inputs.headroom < TAKEOFF_HEADROOM -> PilotStep(Phase.WALK_TO_TAKEOFF)
+            // The last jump still gets to deploy; only back on the ground are the attempts used up
+            inputs.onGround && inputs.takeoffTries >= MAX_TAKEOFFS -> PilotStep(Phase.FAILED, reason = "could not take off again")
+            !inputs.onGround && airborneTakeoffTicks >= MAX_AIRBORNE_TAKEOFF_TICKS ->
+                PilotStep(Phase.FAILED, reason = "could not take off")
+            else -> PilotStep(Phase.TAKEOFF)
+        }
     }
 
     private fun flying(inputs: PilotInputs): PilotStep {
-        if (inputs.onGround && !inputs.flying) {
+        if ((inputs.onGround || inputs.inLiquid) && !inputs.flying) {
             return when {
                 inputs.stopRequested -> PilotStep(Phase.DONE, reason = "stopped")
                 inputs.paused -> PilotStep(Phase.PAUSED, reason = "paused")
-                inputs.headroom < TAKEOFF_HEADROOM -> PilotStep(Phase.WALK_TO_TAKEOFF)
+                inputs.inLiquid || inputs.headroom < TAKEOFF_HEADROOM -> PilotStep(Phase.WALK_TO_TAKEOFF)
                 inputs.takeoffTries >= MAX_TAKEOFFS -> PilotStep(Phase.FAILED, reason = "could not take off again")
                 inputs.groundContacts >= MAX_GROUND_CONTACTS -> PilotStep(Phase.FAILED, reason = KEPT_TOUCHING)
                 else -> PilotStep(Phase.TAKEOFF)
@@ -242,8 +261,11 @@ class PilotMachine(val reserve: Int = 3) {
     }
 
     companion object {
+        const val DEFAULT_RESERVE = 3
         const val TAKEOFF_HEADROOM = 3
         const val MAX_TAKEOFFS = 2
+        const val TAKEOFF_STOP_TIMEOUT_TICKS = 30
+        const val MAX_AIRBORNE_TAKEOFF_TICKS = 60
         /** Touches of the ground (each after a deploy) a flight that has not settled yet takes off again from */
         const val MAX_GROUND_CONTACTS = 3
         const val KEPT_TOUCHING = "kept touching the ground"

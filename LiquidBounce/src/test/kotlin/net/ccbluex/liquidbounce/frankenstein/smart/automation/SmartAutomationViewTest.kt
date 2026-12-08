@@ -54,6 +54,11 @@ class SmartAutomationViewTest {
         assertEquals("FLAG", byId.getValue("autoFish").risk)
         assertEquals("HURT", byId.getValue("smartTravel").risk)
         assertEquals("VISUAL", byId.getValue("smartVisuals").kind)
+        assertEquals("ACTIVE", byId.getValue("survivalSupervisor").state)
+        assertEquals("Survival Supervisor", byId.getValue("survivalSupervisor").name)
+        assertEquals("SAFE", byId.getValue("survivalSupervisor").risk)
+        assertEquals("ACTION", byId.getValue("survivalSupervisor").kind)
+        assertEquals("Any", byId.getValue("survivalSupervisor").situations)
         assertEquals("Mining, Building, Pathing", byId.getValue("autoTool").situations)
         assertTrue(v.master)
         assertFalse(v.allowUnsafe)
@@ -107,7 +112,22 @@ class SmartAutomationViewTest {
         val byId = v.features.associateBy { it.id }
         assertTrue(v.paused)
         assertEquals("PAUSED", byId.getValue("autoTool").state)
+        assertEquals("PAUSED", byId.getValue("survivalSupervisor").state)
         assertEquals("ACTIVE", byId.getValue("dangerAlerts").state)
+    }
+
+    @Test
+    fun `toSummaryMap serializes automation state features and actions cleanly`() {
+        val summary = view().toSummaryMap()
+        assertEquals(true, summary["master"])
+        assertEquals("MINING", summary["activity"])
+        assertEquals("ELEVATED", summary["danger"])
+        @Suppress("UNCHECKED_CAST")
+        val features = summary["features"] as List<Map<String, Any?>>
+        val supervisor = features.first { it["id"] == "survivalSupervisor" }
+        assertEquals("Survival Supervisor", supervisor["name"])
+        assertEquals("ACTIVE", supervisor["state"])
+        assertEquals(false, supervisor["locked"])
     }
 
     @Test

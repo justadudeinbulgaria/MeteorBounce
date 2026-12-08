@@ -25,14 +25,13 @@ import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraNative
 import net.ccbluex.liquidbounce.frankenstein.elytra.PilotItems
 import net.ccbluex.liquidbounce.frankenstein.elytra.PilotMachine
 import net.ccbluex.liquidbounce.frankenstein.elytra.PilotWorld
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartContext
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartActions
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartFeature
 import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.minecraft.client.player.LocalPlayer
-import net.minecraft.core.component.DataComponents
-import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.item.Items
 import kotlin.math.ceil
 import kotlin.math.hypot
@@ -61,6 +60,12 @@ sealed interface TravelDecision {
     ) : TravelDecision
 
     data class GroundOrBoat(val reason: String) : TravelDecision
+}
+
+enum class ElytraEndAction {
+    NONE,
+    FINAL_WALK,
+    DEGRADE_TO_GROUND_OR_BOAT,
 }
 
 /**
@@ -125,6 +130,84 @@ object SmartTravel {
         is BaritoneGoal.Block -> goal.y - playerY
         is BaritoneGoal.XZ, is BaritoneGoal.Y -> 0.0
     }
+
+    private val TAKEOFF_FAILURE_EXACT = setOf(
+        "no fireworks",
+        "no elytra",
+        "elytra worn",
+        PilotMachine.KEPT_TOUCHING,
+    )
+    private val TAKEOFF_FAILURE_PREFIXES = listOf(
+        "no take-off spot",
+        "could not reach a take-off spot",
+        "could not walk to a take-off spot",
+        "could not take off",
+    )
+    private val FATAL_FAILURES = setOf(
+        "died",
+        "left the world",
+        "the world changed",
+        "the Baritone module was switched off",
+    )
+
+    internal fun isTakeoffOrFlightFailure(failure: String?): Boolean {
+        if (failure == null) return false
+        return failure in TAKEOFF_FAILURE_EXACT || TAKEOFF_FAILURE_PREFIXES.any { failure.startsWith(it) }
+    }
+
+    internal fun isFatalOrCancelled(reached: Boolean, failure: String?): Boolean {
+        if (reached) return false
+        return failure == null || failure in FATAL_FAILURES
+    }
+
+    private fun isDegradableFlightEnd(
+        failure: String?,
+        landedEarly: Boolean,
+        totalFireworks: Int,
+        inWater: Boolean,
+    ): Boolean {
+        if (isTakeoffOrFlightFailure(failure)) return true
+        if (!landedEarly) return false
+        val lowReserveExhausted = failure == "landed early: few fireworks" && totalFireworks <= PilotMachine.DEFAULT_RESERVE
+        return totalFireworks <= 0 || lowReserveExhausted || failure == "landed early: elytra worn" || inWater
+    }
+
+    /**
+     * Decides the post-flight leg after [net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot] ends.
+     *
+     * Preserves standard final-mile handoff ([ElytraEndAction.FINAL_WALK]) when within `192m`, and
+     * degrades cleanly to ground/Baritone (or BoatPilot over water/ice) via
+     * [ElytraEndAction.DEGRADE_TO_GROUND_OR_BOAT] when takeoff fails or rockets are genuinely exhausted
+     * even beyond `192m`, instead of hard-aborting the journey.
+     */
+    @Suppress("ReturnCount")
+    fun decidePostElytraAction(
+        reached: Boolean,
+        failure: String?,
+        atGoalBlock: Boolean,
+        distToGoalHoriz: Double,
+        goalAbove: Double = 0.0,
+        totalFireworks: Int = 0,
+        inWater: Boolean = false,
+    ): ElytraEndAction {
+        if (atGoalBlock || isFatalOrCancelled(reached, failure)) return ElytraEndAction.NONE
+        val landedEarly = failure != null && failure.startsWith("landed early:")
+        val cancelledOrHardFailed = !reached && !landedEarly
+        if (shouldChainFinalWalk(
+                reachedFlight = reached,
+                landedEarly = landedEarly,
+                cancelledOrHardFailed = cancelledOrHardFailed,
+                atGoalBlock = atGoalBlock,
+                distToGoalHoriz = distToGoalHoriz,
+                goalAbove = goalAbove,
+            )
+        ) {
+            return ElytraEndAction.FINAL_WALK
+        }
+        val reachableHeight = goalAbove < PilotMachine.LAND_DISTANCE || distToGoalHoriz > PilotMachine.LAND_DISTANCE
+        val shouldDegrade = reachableHeight && isDegradableFlightEnd(failure, landedEarly, totalFireworks, inWater)
+        return if (shouldDegrade) ElytraEndAction.DEGRADE_TO_GROUND_OR_BOAT else ElytraEndAction.NONE
+    }
 }
 
 /** The action feed line for an elytra flight that travel started: what it equipped and staged first. */
@@ -156,7 +239,6 @@ internal object SmartTravelCoordinator : EventListener {
 
     private const val TAKEOFF_HEADROOM_MIN = 4
     private const val TAKEOFF_SEARCH_RADIUS = 32
-    private const val EXACT_CENTER_TOLERANCE = 0.6
 
     private data class PendingFinalWalk(val goal: BaritoneGoal, val owner: String)
 
@@ -202,10 +284,11 @@ internal object SmartTravelCoordinator : EventListener {
 
     /** [report]: the gated goto upgrade asked, so a launch goes to the action feed; a typed `.b smart` does not */
     fun travel(goal: BaritoneGoal, owner: String = BaritoneService.OWNER_USER, report: Boolean = false): Boolean {
-        pending = null
-        finalWalkHandoffAtMs = 0L
-        val player = mc.player ?: return BaritoneService.goto(goal, owner, allowSmartUpgrade = false)
-        val level = mc.level ?: return BaritoneService.goto(goal, owner, allowSmartUpgrade = false)
+        cancel()
+        if (OpSecHardenedLock.isLocked) return false
+        val player = mc.player
+        val level = mc.level
+        if (player == null || level == null) return BaritoneService.goto(goal, owner, allowSmartUpgrade = false)
         val (goalX, goalZ) = when (goal) {
             is BaritoneGoal.Block -> goal.x to goal.z
             is BaritoneGoal.XZ -> goal.x to goal.z
@@ -215,14 +298,14 @@ internal object SmartTravelCoordinator : EventListener {
         val horizDist = hypot((goalX + 0.5) - player.x, (goalZ + 0.5) - player.z)
         val settings = ModuleBaritone.SmartSettings
         val canTakeoff = player.isFallFlying ||
-            PilotWorld.headroom(level, player) >= TAKEOFF_HEADROOM_MIN ||
+            (!player.isInLiquid && PilotWorld.headroom(level, player) >= TAKEOFF_HEADROOM_MIN) ||
             PilotWorld.takeoffSpot(level, player.blockPosition(), TAKEOFF_SEARCH_RADIUS) != null
 
         val ctx = TravelContext(
             horizontalDistance = horizDist,
             elytraMinDistance = settings.elytraMinDistance,
             elytraNativeAvailable = ElytraNative.available,
-            baritoneModuleEnabled = ModuleBaritone.enabled,
+            baritoneModuleEnabled = ModuleBaritone.running,
             wornElytraPercent = PilotItems.wornPercent(player),
             bestSpareElytraPercent = bestSparePercent(player),
             autoEquipElytra = settings.autoEquipElytra,
@@ -242,6 +325,7 @@ internal object SmartTravelCoordinator : EventListener {
                 val targetY = (goal as? BaritoneGoal.Block)?.y
                 val started = BaritoneService.elytra(goalX, goalZ, owner, targetY)
                 if (!started) {
+                    PilotItems.restoreChestplateIfSafe(player)
                     logger.info("[SmartTravel] Elytra launch declined; falling back to ground goto {}", goal.describe())
                     BaritoneService.goto(goal, owner, allowSmartUpgrade = false)
                 } else {
@@ -270,9 +354,11 @@ internal object SmartTravelCoordinator : EventListener {
     internal fun onElytraEnded(reached: Boolean, failure: String?) {
         val next = pending ?: return
         pending = null
+        if (OpSecHardenedLock.isLocked) {
+            finalWalkHandoffAtMs = 0L
+            return
+        }
         val player = mc.player ?: return
-        val landedEarly = failure != null && failure.startsWith("landed early:")
-        val cancelledOrHardFailed = !reached && !landedEarly
         val (gx, gy, gz) = when (val g = next.goal) {
             is BaritoneGoal.Block -> Triple(g.x + 0.5, g.y.toDouble(), g.z + 0.5)
             is BaritoneGoal.XZ -> Triple(g.x + 0.5, player.y, g.z + 0.5)
@@ -283,21 +369,41 @@ internal object SmartTravelCoordinator : EventListener {
         val dz = gz - player.z
         val distHoriz = hypot(dx, dz)
         val dist3d = sqrt(dx * dx + dy * dy + dz * dz)
-        val atGoalBlock = when (val g = next.goal) {
-            is BaritoneGoal.Block ->
-                player.blockX == g.x && player.blockY == g.y && player.blockZ == g.z && distHoriz <= EXACT_CENTER_TOLERANCE
-            is BaritoneGoal.XZ ->
-                player.blockX == g.x && player.blockZ == g.z && distHoriz <= EXACT_CENTER_TOLERANCE
-            is BaritoneGoal.Y -> player.blockY == g.y
-        }
         val goalAbove = SmartTravel.goalAbove(next.goal, player.y)
-        if (SmartTravel.shouldChainFinalWalk(reached, landedEarly, cancelledOrHardFailed, atGoalBlock, distHoriz, goalAbove)) {
-            logger.info("[SmartTravel] Handing off final {}m to Baritone goto {}", "%.1f".format(dist3d), next.goal.describe())
-            if (BaritoneService.goto(next.goal, next.owner, allowSmartUpgrade = false)) {
-                finalWalkHandoffAtMs = System.currentTimeMillis()
+        val action = SmartTravel.decidePostElytraAction(
+            reached = reached,
+            failure = failure,
+            atGoalBlock = isAtGoalBlock(player, next.goal, distHoriz),
+            distToGoalHoriz = distHoriz,
+            goalAbove = goalAbove,
+            totalFireworks = PilotItems.allFireworks(player),
+            inWater = player.isInWater,
+        )
+        when (action) {
+            ElytraEndAction.FINAL_WALK -> {
+                logger.info("[SmartTravel] Handing off final {}m to Baritone goto {}", "%.1f".format(dist3d), next.goal.describe())
+                handoffToGroundOrBoat(next)
             }
-        } else if (!cancelledOrHardFailed && goalAbove >= PilotMachine.LAND_DISTANCE) {
-            logger.info("[SmartTravel] Not walking to {}: landed {}m below it", next.goal.describe(), "%.1f".format(goalAbove))
+            ElytraEndAction.DEGRADE_TO_GROUND_OR_BOAT -> {
+                logger.info(
+                    "[SmartTravel] Degrading to ground/boat goto {} ({}, {}m remaining)",
+                    next.goal.describe(),
+                    failure ?: "flight ended",
+                    "%.1f".format(distHoriz),
+                )
+                handoffToGroundOrBoat(next)
+            }
+            ElytraEndAction.NONE -> {
+                if (!SmartTravel.isFatalOrCancelled(reached, failure) && goalAbove >= PilotMachine.LAND_DISTANCE) {
+                    logger.info("[SmartTravel] Not walking to {}: landed {}m below it", next.goal.describe(), "%.1f".format(goalAbove))
+                }
+            }
+        }
+    }
+
+    private fun handoffToGroundOrBoat(next: PendingFinalWalk) {
+        if (BaritoneService.goto(next.goal, next.owner, allowSmartUpgrade = false)) {
+            finalWalkHandoffAtMs = System.currentTimeMillis()
         }
     }
 
@@ -307,7 +413,6 @@ internal object SmartTravelCoordinator : EventListener {
         finalWalkHandoffAtMs = 0L
     }
 
-    private const val HOTBAR_SLOTS = 9
     private const val MAIN_INV_SLOTS = 36
 
     private fun bestSparePercent(player: LocalPlayer): Int {
@@ -319,22 +424,15 @@ internal object SmartTravelCoordinator : EventListener {
     }
 
     /** Swaps the largest rocket stack of the main inventory into the hotbar; returns its count, 0 when nothing moved */
-    private fun stageFireworksToHotbar(player: LocalPlayer): Int {
-        val gameMode = mc.gameMode ?: return 0
-        val inventory = player.inventory
-        val srcIndex = (HOTBAR_SLOTS until MAIN_INV_SLOTS)
-            .filter { PilotItems.isSafeBoostFirework(inventory.getItem(it)) }
-            .maxByOrNull { inventory.getItem(it).count } ?: return 0
-        val staged = inventory.getItem(srcIndex).count
-        val dstHotbar = (0 until HOTBAR_SLOTS).firstOrNull { inventory.getItem(it).isEmpty }
-            ?: (HOTBAR_SLOTS - 1 downTo 0).firstOrNull { slot ->
-                val st = inventory.getItem(slot)
-                !st.`is`(Items.TOTEM_OF_UNDYING) &&
-                    !st.`is`(Items.WATER_BUCKET) &&
-                    !st.`is`(Items.ELYTRA) &&
-                    st.get(DataComponents.FOOD) == null
-            } ?: (HOTBAR_SLOTS - 1)
-        gameMode.handleContainerInput(player.inventoryMenu.containerId, srcIndex, dstHotbar, ContainerInput.SWAP, player)
-        return staged
-    }
+    private fun stageFireworksToHotbar(player: LocalPlayer): Int = PilotItems.restockFireworksToHotbar(player)
+}
+
+private const val EXACT_CENTER_TOLERANCE = 0.6
+
+private fun isAtGoalBlock(player: LocalPlayer, goal: BaritoneGoal, distHoriz: Double): Boolean = when (goal) {
+    is BaritoneGoal.Block ->
+        player.blockX == goal.x && player.blockY == goal.y && player.blockZ == goal.z && distHoriz <= EXACT_CENTER_TOLERANCE
+    is BaritoneGoal.XZ ->
+        player.blockX == goal.x && player.blockZ == goal.z && distHoriz <= EXACT_CENTER_TOLERANCE
+    is BaritoneGoal.Y -> player.blockY == goal.y
 }

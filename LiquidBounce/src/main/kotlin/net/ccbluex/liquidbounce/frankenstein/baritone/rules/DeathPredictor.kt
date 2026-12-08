@@ -68,6 +68,8 @@ data class SelfSnapshot(
     val predictedTntDamage: Double = 0.0,
     /** Players whose arrow is already counted in [predictedProjectileDamage] (their aiming is not counted again) */
     val inFlightArrowOwnerNames: Set<String> = emptySet(),
+    /** Fall damage multiplier of the landing block (Honey/Hay = 0.2, Bed = 0.5, Slime = 0.0, default = 1.0) */
+    val landingFallMultiplier: Double = DeathPredictor.FALL_MULT_DEFAULT,
 )
 
 enum class ExplosiveKind(val power: Float, val label: String) {
@@ -99,10 +101,21 @@ object DeathPredictor {
     /** [SelfSnapshot.predictedLandingHazardLabel] for falling out of the world: fire resistance does not help */
     const val LANDING_VOID = "void"
 
+    internal const val FALL_MULT_DEFAULT = 1.0
+    internal const val FALL_MULT_BED = 0.5
+    internal const val FALL_MULT_HAY_OR_HONEY = 0.2
+    internal const val FALL_MULT_SLIME = 0.0
+
+    internal fun fallDamageMultiplier(isSlime: Boolean, isHoneyOrHay: Boolean, isBed: Boolean): Double = when {
+        isSlime -> FALL_MULT_SLIME
+        isHoneyOrHay -> FALL_MULT_HAY_OR_HONEY
+        isBed -> FALL_MULT_BED
+        else -> FALL_MULT_DEFAULT
+    }
+
     private const val SAFE_FALL = 3
     private const val RESISTANCE_PER_LEVEL = 0.2
     private const val MAX_RESISTANCE = 5
-    private const val TRIGGER_RANGE = 8.0
     private const val HOSTILE_HIT_MS = 5_000L
     private const val LAVA_DAMAGE = 16.0 // 4 every half second, two seconds
     private const val CRASH_DAMAGE_PER_SPEED = 10.0
@@ -133,33 +146,15 @@ object DeathPredictor {
     }
 
     fun predict(self: SelfSnapshot, explosives: List<Explosive>, players: List<PlayerSnapshot>): Prediction {
-        val effective = self.health + self.absorption + totemCount(self) * TOTEM_HEALTH
+        val effective = self.health + self.absorption + countUsableTotems(self) * TOTEM_HEALTH
         // Creative and spectator cannot die; a dead player (death screen) is not about to die again
         if (self.creativeOrSpectator || self.health <= 0f) return Prediction(false, 0.0, effective, emptyList())
 
         val tally = Tally()
-        addEnvironment(tally, self, armed(explosives, players))
+        addEnvironment(tally, self, filterArmedExplosives(explosives, players))
         addPlayers(tally, self, players)
         val damage = tally.damage * (1.0 - RESISTANCE_PER_LEVEL * self.resistance.coerceIn(0, MAX_RESISTANCE))
         return Prediction(damage > 0.0 && damage >= effective, damage, effective, tally.reasons)
-    }
-
-    /**
-     * Primed TNT goes off on its own; a crystal, bed or anchor needs someone to hit or use it, so it
-     * counts only while a non-friend player is within [TRIGGER_RANGE] of you (not End pillars or the
-     * crystals your own CrystalAura places).
-     */
-    private fun armed(explosives: List<Explosive>, players: List<PlayerSnapshot>): List<Explosive> {
-        val someoneClose = players.any { !it.friend && it.distance <= TRIGGER_RANGE }
-        return explosives.filter { someoneClose || it.kind == ExplosiveKind.TNT_PRIMED }
-    }
-
-    private fun totemCount(self: SelfSnapshot): Int {
-        val usable = self.totemsHeld > 0 || (self.autoTotem && self.totemsInventory > 0)
-        if (!usable) {
-            return 0
-        }
-        return self.totemsHeld + if (self.autoTotem) self.totemsInventory else 0
     }
 
     private fun addEnvironment(tally: Tally, self: SelfSnapshot, explosives: List<Explosive>) {
@@ -170,7 +165,8 @@ object DeathPredictor {
             )
         }
         if (self.fallHeight > SAFE_FALL && !self.waterBelow && !self.noFall && !self.bucketClutch) {
-            tally.add((self.fallHeight - SAFE_FALL).toDouble(), "${self.fallHeight}-block fall")
+            val multiplier = self.landingFallMultiplier.coerceIn(0.0, FALL_MULT_DEFAULT)
+            tally.add((self.fallHeight - SAFE_FALL).toDouble() * multiplier, "${self.fallHeight}-block fall")
         }
         // Flying into a wall: speed lost × 10 − 3, which armour does not reduce
         val crash = self.crashSpeed * CRASH_DAMAGE_PER_SPEED - CRASH_FREE_DAMAGE
@@ -216,17 +212,34 @@ object DeathPredictor {
         return (impact * impact + impact) / 2.0 * 7.0 * radius + 1.0
     }
 
-    private fun afterArmour(damage: Double, self: SelfSnapshot): Double {
-        val armour = self.armour.toDouble()
-        val absorbed = (armour - damage / (2.0 + self.toughness / 4.0)).coerceIn(armour * 0.2, 20.0)
-        return damage * (1.0 - absorbed / 25.0)
-    }
-
     /** Armour, then Protection (1 point per level, at most 20 points, 4 % each) */
     internal fun protectFromHit(damage: Double, self: SelfSnapshot): Double =
-        afterArmour(damage, self) * (1.0 - minOf(20, self.protection) * 4.0 / 100.0)
+        applyArmourReduction(damage, self) * (1.0 - minOf(20, self.protection) * 4.0 / 100.0)
 
     /** Armour, then Protection and Blast Protection (2 points per level) together */
     internal fun protectFromExplosion(damage: Double, self: SelfSnapshot): Double =
-        afterArmour(damage, self) * (1.0 - minOf(20, self.protection + self.blastProtection * 2) * 4.0 / 100.0)
+        applyArmourReduction(damage, self) * (1.0 - minOf(20, self.protection + self.blastProtection * 2) * 4.0 / 100.0)
+}
+
+private const val EXPLOSIVE_TRIGGER_RANGE = 8.0
+
+/**
+ * Primed TNT goes off on its own; a crystal, bed or anchor needs someone to hit or use it, so it
+ * counts only while a non-friend player is within [EXPLOSIVE_TRIGGER_RANGE] of you.
+ */
+private fun filterArmedExplosives(explosives: List<Explosive>, players: List<PlayerSnapshot>): List<Explosive> {
+    val someoneClose = players.any { !it.friend && it.distance <= EXPLOSIVE_TRIGGER_RANGE }
+    return explosives.filter { someoneClose || it.kind == ExplosiveKind.TNT_PRIMED }
+}
+
+private fun countUsableTotems(self: SelfSnapshot): Int {
+    val usable = self.totemsHeld > 0 || (self.autoTotem && self.totemsInventory > 0)
+    if (!usable) return 0
+    return self.totemsHeld + if (self.autoTotem) self.totemsInventory else 0
+}
+
+private fun applyArmourReduction(damage: Double, self: SelfSnapshot): Double {
+    val armour = self.armour.toDouble()
+    val absorbed = (armour - damage / (2.0 + self.toughness / 4.0)).coerceIn(armour * 0.2, 20.0)
+    return damage * (1.0 - absorbed / 25.0)
 }

@@ -228,8 +228,9 @@ object ModuleFlagCheck : ClientModule(
             alert(AlertReason.LAGBACK)
         }
 
-        // Auto-recovery: reset velocity to prevent continuous rubberbanding
-        if (autoResetVelocity) {
+        // Auto-recovery: reset velocity to prevent continuous rubberbanding,
+        // except while fall-flying where zeroing deltaMovement causes a mid-air Elytra stall drop.
+        if (shouldResetVelocityOnSetback(autoResetVelocity, player.isFallFlying)) {
             player.deltaMovement = Vec3.ZERO
         }
 
@@ -286,6 +287,11 @@ object ModuleFlagCheck : ClientModule(
             chat(message, metadata = MessageMetadata(id = "$name#${reason.key}"))
         }
     }
+
+    internal fun shouldResetVelocityOnSetback(
+        autoResetVelocity: Boolean,
+        isFallFlying: Boolean,
+    ): Boolean = autoResetVelocity && !isFallFlying
 
     @Suppress("SpellCheckingInspection")
     private enum class AlertReason(val key: String) {

@@ -105,14 +105,24 @@ object HudDefaults {
     // 480×270 and below.
     val CRUISE = Spec("Cruise", false, ScreenAxisX.LEFT, 16, ScreenAxisY.TOP, 252, 180f, 83f)
 
-    // Under the web module list's corner
+    // Under the web module list's corner; compact placeholder height until first frame measures active rows
     val ACTIVE_MODULES = Spec(
-        "Unified Active Modules", false, ScreenAxisX.RIGHT, 16, ScreenAxisY.TOP, 64, 140f, 166f,
+        "Unified Active Modules", false, ScreenAxisX.RIGHT, 16, ScreenAxisY.TOP, 64, 140f, 100f,
+    )
+
+    // Right column below Automation Simulation; compact idle height keeps crowded 640x360 packing overlap-free
+    val GOALS = Spec(
+        "Goal Progress", false, ScreenAxisX.RIGHT, 16, ScreenAxisY.TOP, 224, 160f, 24f,
+    )
+
+    // Right column below Goal Progress; compact pre-frame height keeps crowded 640x360 packing overlap-free
+    val SERVER_CONTEXT = Spec(
+        "Server Context", false, ScreenAxisX.RIGHT, 16, ScreenAxisY.TOP, 280, 160f, 56f,
     )
 
     val all: Map<String, Spec> = listOf(
         PERFORMANCE, MEMORY, FRAME_TIME, SERVER, FPS_GRAPH, STATUS, ANTI_CHEAT, WORLD, DIAGNOSTICS, MINIMAP,
         SMART,
-        DURABILITY, ELYTRA, BARITONE, TARGET, AUTOMATION, ACTIVE_MODULES, CRUISE,
+        DURABILITY, ELYTRA, BARITONE, TARGET, AUTOMATION, ACTIVE_MODULES, CRUISE, GOALS, SERVER_CONTEXT,
     ).associateBy { it.name }
 }

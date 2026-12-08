@@ -112,6 +112,39 @@ internal fun buildView(
     actions = actions.map { SmartActionView(it.seq, it.feature, it.text, it.at, shownLastAt(it.at, it.lastAt)) },
 )
 
+/** Converts [SmartAutomationView] into a plain map for MCP telemetry tools. */
+internal fun SmartAutomationView.toSummaryMap(): Map<String, Any?> = mapOf(
+    "master" to master,
+    "allowUnsafe" to allowUnsafe,
+    "paused" to paused,
+    "showActions" to showActions,
+    "pauseKey" to pauseKey,
+    "activity" to activity,
+    "danger" to danger,
+    "heldBack" to heldBack,
+    "features" to features.map { f ->
+        mapOf(
+            "id" to f.id,
+            "name" to f.name,
+            "kind" to f.kind,
+            "risk" to f.risk,
+            "situations" to f.situations,
+            "enabled" to f.enabled,
+            "state" to f.state,
+            "locked" to f.locked,
+        )
+    },
+    "actions" to actions.map { a ->
+        mapOf(
+            "seq" to a.seq,
+            "feature" to a.feature,
+            "text" to a.text,
+            "at" to a.at,
+            "lastAt" to a.lastAt,
+        )
+    },
+)
+
 /**
  * Body of PUT /api/v1/client/smart/automation, read by [smartUpdateFrom]; absent fields are left
  * alone. A feature whose value is JSON null is a null in [features], which refuses the update.

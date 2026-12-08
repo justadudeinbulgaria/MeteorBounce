@@ -18,11 +18,16 @@
  */
 package net.ccbluex.liquidbounce.injection.mixins.minecraft.network;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelPipeline;
 import net.ccbluex.liquidbounce.event.EventManager;
 import net.ccbluex.liquidbounce.event.events.PacketEvent;
 import net.ccbluex.liquidbounce.event.events.PipelineEvent;
 import net.ccbluex.liquidbounce.event.events.TransferOrigin;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecNetworkFilter;
+import net.ccbluex.liquidbounce.utils.client.ServerObserver;
 import net.minecraft.network.BandwidthDebugMonitor;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
@@ -30,6 +35,7 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.server.RunningOnDifferentThreadException;
+import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -42,6 +48,12 @@ public abstract class MixinConnection {
     @Shadow
     private static <T extends PacketListener> void genericsFtw(Packet<T> packet, PacketListener listener) {
     }
+
+    @Shadow
+    public abstract boolean isMemoryConnection();
+
+    @Shadow
+    public abstract PacketFlow getSending();
 
     /**
      * Handle sending packets
@@ -58,6 +70,29 @@ public abstract class MixinConnection {
         if (event.isCancelled()) {
             callbackInfo.cancel();
         }
+    }
+
+    @WrapMethod(method = "send(Lnet/minecraft/network/protocol/Packet;Lio/netty/channel/ChannelFutureListener;Z)V")
+    private void opsecFilterOutgoingPacket(
+        Packet<?> packet,
+        @Nullable ChannelFutureListener listener,
+        boolean flush,
+        Operation<Void> original
+    ) {
+        if (this.getSending() != PacketFlow.SERVERBOUND) {
+            original.call(packet, listener, flush);
+            return;
+        }
+        if (this.isMemoryConnection()) {
+            ServerObserver.INSTANCE.markMemoryConnection();
+            original.call(packet, listener, flush);
+            return;
+        }
+        Packet<?> filtered = OpSecNetworkFilter.INSTANCE.filterOutgoingPacket(packet);
+        if (filtered == null) {
+            return;
+        }
+        original.call(filtered, listener, flush);
     }
 
     /**

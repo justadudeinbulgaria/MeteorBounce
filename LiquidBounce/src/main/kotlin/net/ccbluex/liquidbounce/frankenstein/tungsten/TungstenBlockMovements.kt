@@ -21,7 +21,9 @@ package net.ccbluex.liquidbounce.frankenstein.tungsten
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.world.phys.Vec3
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -29,7 +31,7 @@ import kotlin.math.sin
 internal const val MAX_INTERACT_REACH = 4.5
 internal const val DEFAULT_AIM_TOLERANCE_DEG = 8.0f
 private const val MOVE_AXIS_DEADBAND = 0.38
-private const val FACE_VISIBILITY_MIN_DOT = -0.2
+private const val FACE_VISIBILITY_MIN_DOT = 0.0
 
 /** Wraps an angle difference in degrees into `[-180, 180)`. */
 internal fun wrapAngleDeltaDeg(deg: Float): Float {
@@ -105,11 +107,12 @@ private fun supportFaceTier(
 }
 
 /**
- * Selects the best reachable and player-visible solid support face adjacent to [target].
- * Rejects faces outside [maxReach] or facing away from [eye] (`(eye - hitVec).dot(faceNormal) <= -0.2`),
- * preferring horizontal faces on [preferredSupportPos] (`src.below()`) when bridging and the `UP` face
- * of [preferredSupportPos] when pillaring.
+ * Selects the best reachable and strictly front-facing player-visible solid support face adjacent to [target].
+ * Rejects faces outside [maxReach], back-facing or coplanar faces (`(eye - hitVec).dot(faceNormal) <= 0.0`),
+ * and occluded faces failing [hasLineOfSight], preferring horizontal faces on [preferredSupportPos] (`src.below()`)
+ * when bridging and the `UP` face of [preferredSupportPos] when pillaring.
  */
+@Suppress("LongParameterList")
 internal fun selectSupportFace(
     target: BlockPos,
     eye: Vec3,
@@ -117,6 +120,7 @@ internal fun selectSupportFace(
     preferTopFace: Boolean,
     canPlaceAgainst: (BlockPos) -> Boolean,
     maxReach: Double = MAX_INTERACT_REACH,
+    hasLineOfSight: (Vec3, BlockPos, Direction) -> Boolean = { _, _, _ -> true },
 ): SupportFaceCandidate? {
     val maxReachSq = maxReach * maxReach
     var best: SupportFaceCandidate? = null
@@ -135,6 +139,7 @@ internal fun selectSupportFace(
             (eye.y - hitVec.y) * face.stepY +
             (eye.z - hitVec.z) * face.stepZ
         if (eye.distanceToSqr(hitVec) > maxReachSq || visDot <= FACE_VISIBILITY_MIN_DOT) continue
+        if (!hasLineOfSight(hitVec, neighbor, face)) continue
         val tier = supportFaceTier(neighbor, face, preferredSupportPos, preferTopFace)
         if (tier < bestTier || (tier == bestTier && visDot > bestVisDot)) {
             bestTier = tier
@@ -143,6 +148,178 @@ internal fun selectSupportFace(
         }
     }
     return best
+}
+
+/**
+ * Short post-place RTT cooldown tracker preventing bridging/pillaring from spamming `useItemOn`
+ * every single tick while waiting for server block-update confirmation.
+ */
+internal class PlaceCooldownTracker(
+    val cooldownTicks: Int = BlockMovementStep.PLACE_RTT_COOLDOWN_TICKS,
+) {
+    private var nextAllowedTick: Int = Int.MIN_VALUE
+
+    fun isCoolingDown(currentTick: Int): Boolean = currentTick < nextAllowedTick
+
+    fun recordPlacement(currentTick: Int) {
+        nextAllowedTick = currentTick + cooldownTicks.coerceAtLeast(1)
+    }
+
+    fun reset() {
+        nextAllowedTick = Int.MIN_VALUE
+    }
+}
+
+/**
+ * Temporary blacklist for unbreakable, server-protected, or timed-out block breaks (analogous to
+ * native `PlaceRefusalTable`) so Tungsten detours cleanly instead of looping forever.
+ */
+internal class BreakRefusalTable {
+    private val refusedUntil = ConcurrentHashMap<BlockPos, Long>()
+
+    fun refuseForMs(
+        pos: BlockPos,
+        durationMs: Long = BlockMovementStep.BREAK_REFUSAL_MS,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        refusedUntil[pos.immutable()] = nowMs + durationMs.coerceAtLeast(1L)
+    }
+
+    fun isRefused(pos: BlockPos, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val until = refusedUntil[pos] ?: return false
+        if (until <= nowMs) {
+            refusedUntil.remove(pos, until)
+            return false
+        }
+        return true
+    }
+
+    fun clearPos(pos: BlockPos) {
+        refusedUntil.remove(pos)
+    }
+
+    fun drainExpired(nowMs: Long = System.currentTimeMillis()): List<BlockPos> {
+        val expired = ArrayList<BlockPos>()
+        for ((pos, until) in refusedUntil) {
+            if (until <= nowMs && refusedUntil.remove(pos, until)) {
+                expired.add(pos)
+            }
+        }
+        return expired
+    }
+
+    fun activePositions(nowMs: Long = System.currentTimeMillis()): Set<BlockPos> {
+        val active = HashSet<BlockPos>()
+        for ((pos, until) in refusedUntil) {
+            if (until > nowMs) {
+                active.add(pos)
+            }
+        }
+        return active
+    }
+
+    fun clear() {
+        refusedUntil.clear()
+    }
+}
+
+internal enum class OpenAttemptOutcome {
+    CLICK_ALLOWED,
+    ON_COOLDOWN,
+    REFUSED,
+}
+
+/**
+ * Tracks door/fence-gate/trapdoor open attempts with per-block cooldown and temporary refusal
+ * when a server protection plugin locks the door so Tungsten stops spamming and falls back cleanly.
+ */
+@Suppress("MagicNumber")
+internal class OpenRefusalTable(
+    private val cooldownTicks: Int = DEFAULT_COOLDOWN_TICKS,
+    private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
+    private val refusalMs: Long = DEFAULT_REFUSAL_MS,
+) {
+    private data class AttemptState(val count: Int, val cooldownUntilTick: Int)
+
+    private val attempts = ConcurrentHashMap<BlockPos, AttemptState>()
+    private val refusedUntil = ConcurrentHashMap<BlockPos, Long>()
+
+    fun isRefused(pos: BlockPos, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val until = refusedUntil[pos] ?: return false
+        if (until <= nowMs) {
+            refusedUntil.remove(pos, until)
+            return false
+        }
+        return true
+    }
+
+    fun canAttemptOpen(pos: BlockPos, currentTick: Int, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isRefused(pos, nowMs)) return false
+        val state = attempts[pos] ?: return true
+        return currentTick >= state.cooldownUntilTick
+    }
+
+    fun recordAttempt(pos: BlockPos, currentTick: Int, nowMs: Long = System.currentTimeMillis()): OpenAttemptOutcome {
+        val key = pos.immutable()
+        if (isRefused(key, nowMs)) return OpenAttemptOutcome.REFUSED
+        val prev = attempts[key]
+        if (prev != null && currentTick < prev.cooldownUntilTick) {
+            return OpenAttemptOutcome.ON_COOLDOWN
+        }
+        if (prev != null && prev.count >= maxAttempts) {
+            attempts.remove(key)
+            refusedUntil[key] = nowMs + refusalMs
+            return OpenAttemptOutcome.REFUSED
+        }
+        if (attempts.size > 64) {
+            attempts.entries.removeIf { it.value.cooldownUntilTick + cooldownTicks * 4 < currentTick }
+        }
+        attempts[key] = AttemptState(count = (prev?.count ?: 0) + 1, cooldownUntilTick = currentTick + cooldownTicks)
+        return OpenAttemptOutcome.CLICK_ALLOWED
+    }
+
+    fun clearPos(pos: BlockPos) {
+        attempts.remove(pos)
+        refusedUntil.remove(pos)
+    }
+
+    fun clear() {
+        attempts.clear()
+        refusedUntil.clear()
+    }
+
+    companion object {
+        const val DEFAULT_COOLDOWN_TICKS = 6
+        const val DEFAULT_MAX_ATTEMPTS = 3
+        const val DEFAULT_REFUSAL_MS = 60_000L
+    }
+}
+
+/** Scales step timeout from total estimated tool-aware break ticks so obsidian never times out prematurely. */
+@Suppress("MagicNumber")
+internal fun computeStepTimeoutTicks(estimatedBreakTicks: Float, hasPlace: Boolean = false): Int {
+    if (!estimatedBreakTicks.isFinite() || estimatedBreakTicks <= 0f) {
+        return BlockMovementStep.DEFAULT_STEP_TIMEOUT_TICKS
+    }
+    val breakBudget = ceil(estimatedBreakTicks * 1.6f).toInt()
+    val overhead = if (hasPlace) 100 else 80
+    return (breakBudget + overhead).coerceIn(
+        BlockMovementStep.DEFAULT_STEP_TIMEOUT_TICKS,
+        BlockMovementStep.MAX_STEP_TIMEOUT_TICKS,
+    )
+}
+
+/** Per-block break-attempt timeout derived from estimated break ticks before blacklisting in [BreakRefusalTable]. */
+@Suppress("MagicNumber")
+internal fun computeBlockBreakLimitTicks(estimatedBlockTicks: Float): Int {
+    if (!estimatedBlockTicks.isFinite() || estimatedBlockTicks <= 0f) {
+        return BlockMovementStep.DEFAULT_BREAK_TIMEOUT_TICKS
+    }
+    val scaled = ceil(estimatedBlockTicks * 1.6f).toInt() + 40
+    return scaled.coerceIn(
+        BlockMovementStep.DEFAULT_BREAK_TIMEOUT_TICKS,
+        BlockMovementStep.MAX_STEP_TIMEOUT_TICKS,
+    )
 }
 
 /**
@@ -159,6 +336,8 @@ data class MovementSensor(
     val segmentLethal: Boolean,
     val lookupProps: (BlockPos) -> VoxelArchetypeProfile,
     val hasThrowaway: Boolean = true,
+    val inWater: Boolean = false,
+    val onClimbable: Boolean = false,
 )
 
 enum class MovementStepStatus {
@@ -190,24 +369,72 @@ data class BlockMovementCommand(
  * - Tungsten `RouteHazards.java:58-92` (`segmentLethal`), `BreakRules.java:36-68` (`holdsLavaBack`),
  *   `PlaceRules.java:81-114` (G67 60_000 ms refusal memory; G82 thin carpet clear & stance gate)
  */
-@Suppress("MagicNumber", "CognitiveComplexMethod", "ReturnCount")
+@Suppress("MagicNumber", "CognitiveComplexMethod", "ReturnCount", "LongParameterList")
 sealed class BlockMovementStep {
 
     abstract val src: BlockPos
     abstract val dest: BlockPos
     abstract fun tick(sensor: MovementSensor): BlockMovementCommand
 
-    /** Called by the executor when aim alignment defers a place click so aiming ticks do not burn attempts. */
+    /** Called by the executor when aim alignment / missing support / cooldown defers a place click. */
     internal open fun onPlaceDeferred() = Unit
 
+    /** Called by the executor when aim alignment / settle / door-open defers a break click. */
+    internal open fun onBreakDeferred() = Unit
+
+    protected var activeBreakPos: BlockPos? = null
+    protected var breakAttempts: Int = 0
+
+    protected fun trackBreakOrAbort(
+        target: BlockPos,
+        maxBreakTicksPerBlock: Int,
+        isBreakRefused: (BlockPos) -> Boolean,
+        onRefuseBreak: (BlockPos, Long) -> Unit,
+    ): Boolean {
+        if (isBreakRefused(target)) return false
+        if (activeBreakPos != target) {
+            activeBreakPos = target
+            breakAttempts = 0
+        }
+        breakAttempts++
+        if (breakAttempts > maxBreakTicksPerBlock) {
+            onRefuseBreak(target, BREAK_REFUSAL_MS)
+            return false
+        }
+        return true
+    }
+
+    protected fun refuseActiveBreakIfStillSolid(
+        sensor: MovementSensor,
+        onRefuseBreak: (BlockPos, Long) -> Unit,
+    ) {
+        val pos = activeBreakPos ?: return
+        val props = sensor.lookupProps(pos)
+        if (needsBreakingForPassage(props)) {
+            onRefuseBreak(pos, BREAK_REFUSAL_MS)
+        }
+    }
+
     companion object {
+        internal fun isPassableShape(shapeKind: VoxelShapeKind): Boolean =
+            shapeKind == VoxelShapeKind.EMPTY ||
+                shapeKind == VoxelShapeKind.TRAPDOOR_OPEN ||
+                shapeKind == VoxelShapeKind.LADDER
+
+        internal fun needsBreakingForPassage(props: VoxelArchetypeProfile): Boolean =
+            !isPassableShape(props.shapeKind) || (props.flags and VoxelFlags.COBWEB) != 0
+
         const val PLACE_REFUSAL_MS = 60_000L
+        const val BREAK_REFUSAL_MS = 60_000L
+        const val PLACE_RTT_COOLDOWN_TICKS = 3
         const val DEFAULT_PLACE_TIMEOUT_TICKS = 35
+        const val DEFAULT_BREAK_TIMEOUT_TICKS = 60
         const val DEFAULT_STEP_TIMEOUT_TICKS = 160
-        private const val BRIDGE_EDGE_OFFSET = 0.42
-        private const val BRIDGE_PLACE_READY_DIST = 0.25
-        private const val BRIDGE_PLACE_READY_ALONG = 0.20
-        private const val BRIDGE_EDGE_HOLD_TOL = 0.06
+        const val MAX_STEP_TIMEOUT_TICKS = 1200
+        internal const val BRIDGE_EDGE_OFFSET = 0.65
+        private const val BRIDGE_PLACE_READY_DIST = 0.13
+        private const val BRIDGE_PLACE_READY_ALONG = 0.52
+        private const val BRIDGE_EDGE_HOLD_TOL = 0.05
         private const val PILLAR_CENTER_TOL = 0.22
         private const val PILLAR_COMPLETE_TOL = 0.45
         private const val DOWNWARD_CENTER_TOL = 0.14
@@ -216,13 +443,12 @@ sealed class BlockMovementStep {
     /**
      * Ported from Baritone `MovementTraverse.java:148-286` + Tungsten `PlaceRules.java:81-114`:
      * - Aborts immediately if `sensor.segmentLethal` turns true (`PathExecutor.java:302`).
-     * - Clears queued `toBreak` cells first.
-     * - For sneak-backplace bridging (`placeTarget != null`), walks while sneaking toward the ledge
-     *   edge of `src` adjacent to `dest` (`moveToX`/`moveToZ` projected onto actual `targetYaw`),
-     *   waits until `sensor.crouchingPose == true` (`player.hasPose(Pose.CROUCHING)`) so anti-cheat
-     *   never flags an uncrouched air-click, aborts cleanly without poisoning refusals if hotbar has
-     *   no throwaway blocks, and records a `60_000 ms` refusal via [onRefusePlace] on timeout.
-     * - Jumps on `ASCEND` (`dest.y > src.y`) once obstructions and placements are complete.
+     * - Clears queued `toBreak` cells first (with tool-aware timeouts and [onRefuseBreak] fallback).
+     * - For sneak-backplace bridging (`placeTarget != null`), walks while sneaking onto the sneak rim
+     *   overhang (`BRIDGE_EDGE_OFFSET = 0.65`) so the support side face is genuinely front-facing
+     *   (`visDot > 0.0`), waits until `sensor.crouchingPose == true`, aborts cleanly without poisoning
+     *   refusals if hotbar has no throwaway blocks, and records a `60_000 ms` refusal via [onRefusePlace].
+     * - Completes cleanly on solid ground, in water, or on climbables (`sensor.onGround || sensor.inWater || sensor.onClimbable`).
      */
     class TraverseBreakPlace(
         override val src: BlockPos,
@@ -231,6 +457,10 @@ sealed class BlockMovementStep {
         val placeTarget: BlockPos?,
         private val maxPlaceTicks: Int = DEFAULT_PLACE_TIMEOUT_TICKS,
         private val onRefusePlace: (BlockPos, Long) -> Unit = { _, _ -> },
+        private val maxStepTicks: Int = DEFAULT_STEP_TIMEOUT_TICKS,
+        private val maxBreakTicksPerBlock: Int = DEFAULT_BREAK_TIMEOUT_TICKS,
+        private val isBreakRefused: (BlockPos) -> Boolean = { false },
+        private val onRefuseBreak: (BlockPos, Long) -> Unit = { _, _ -> },
     ) : BlockMovementStep() {
 
         private var ticksElapsed = 0
@@ -240,16 +470,27 @@ sealed class BlockMovementStep {
             placeAttempts = (placeAttempts - 1).coerceAtLeast(0)
         }
 
+        override fun onBreakDeferred() {
+            breakAttempts = (breakAttempts - 1).coerceAtLeast(0)
+        }
+
         override fun tick(sensor: MovementSensor): BlockMovementCommand {
             ticksElapsed++
-            if (sensor.segmentLethal || ticksElapsed > DEFAULT_STEP_TIMEOUT_TICKS) {
+            if (sensor.segmentLethal) {
+                return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN, sneak = true)
+            }
+            if (ticksElapsed > maxStepTicks) {
+                refuseActiveBreakIfStillSolid(sensor, onRefuseBreak)
                 return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN, sneak = true)
             }
 
             // 1. Break any remaining obstructed head/feet blocks (MovementTraverse.java:172-204)
             for (bPos in toBreak) {
                 val props = sensor.lookupProps(bPos)
-                if (props.shapeKind != VoxelShapeKind.EMPTY || (props.flags and VoxelFlags.COBWEB) != 0) {
+                if (needsBreakingForPassage(props)) {
+                    if (!trackBreakOrAbort(bPos, maxBreakTicksPerBlock, isBreakRefused, onRefuseBreak)) {
+                        return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN, sneak = placeTarget != null)
+                    }
                     return BlockMovementCommand(
                         status = MovementStepStatus.RUNNING,
                         sneak = placeTarget != null,
@@ -257,6 +498,8 @@ sealed class BlockMovementStep {
                     )
                 }
             }
+            activeBreakPos = null
+            breakAttempts = 0
 
             // 2. Sneak-bridge if floor at dest is missing (MovementTraverse.java:214-262)
             if (placeTarget != null) {
@@ -268,17 +511,18 @@ sealed class BlockMovementStep {
                 }
             }
 
+            val supported = sensor.onGround || sensor.inWater || sensor.onClimbable
             val distXZ = hypot(sensor.feetX - (dest.x + 0.5), sensor.feetZ - (dest.z + 0.5))
-            if (distXZ <= 0.35 && sensor.onGround && abs(sensor.feetY - dest.y) <= 0.6) {
+            if (distXZ <= 0.35 && supported && abs(sensor.feetY - dest.y) <= 0.6) {
                 return BlockMovementCommand(status = MovementStepStatus.COMPLETED)
             }
 
-            val needAscendJump = dest.y > src.y && sensor.onGround && sensor.feetY < dest.y - 0.1
+            val needAscendJump = dest.y > src.y && supported && sensor.feetY < dest.y - 0.1
             return BlockMovementCommand(
                 status = MovementStepStatus.RUNNING,
                 forward = 1,
                 jump = needAscendJump,
-                sprint = placeTarget == null && dest.y <= src.y,
+                sprint = placeTarget == null && dest.y <= src.y && !sensor.inWater && !sensor.onClimbable,
                 sneak = false,
                 moveToX = dest.x + 0.5,
                 moveToZ = dest.z + 0.5,
@@ -301,10 +545,11 @@ sealed class BlockMovementStep {
 
             val stepDx = (dest.x - src.x).coerceIn(-1, 1)
             val stepDz = (dest.z - src.z).coerceIn(-1, 1)
+            val stepLen = hypot(stepDx.toDouble(), stepDz.toDouble()).coerceAtLeast(1.0)
             val edgeX = src.x + 0.5 + stepDx * BRIDGE_EDGE_OFFSET
             val edgeZ = src.z + 0.5 + stepDz * BRIDGE_EDGE_OFFSET
             val distToEdge = hypot(edgeX - sensor.feetX, edgeZ - sensor.feetZ)
-            val alongStep = (sensor.feetX - (src.x + 0.5)) * stepDx + (sensor.feetZ - (src.z + 0.5)) * stepDz
+            val alongStep = ((sensor.feetX - (src.x + 0.5)) * stepDx + (sensor.feetZ - (src.z + 0.5)) * stepDz) / stepLen
             val needMoveToEdge = distToEdge > BRIDGE_EDGE_HOLD_TOL && alongStep < BRIDGE_EDGE_OFFSET
             val moveX = if (needMoveToEdge) edgeX else null
             val moveZ = if (needMoveToEdge) edgeZ else null
@@ -350,6 +595,10 @@ sealed class BlockMovementStep {
         val toBreak: List<BlockPos> = emptyList(),
         private val maxPlaceTicks: Int = DEFAULT_PLACE_TIMEOUT_TICKS,
         private val onRefusePlace: (BlockPos, Long) -> Unit = { _, _ -> },
+        private val maxStepTicks: Int = DEFAULT_STEP_TIMEOUT_TICKS,
+        private val maxBreakTicksPerBlock: Int = DEFAULT_BREAK_TIMEOUT_TICKS,
+        private val isBreakRefused: (BlockPos) -> Boolean = { false },
+        private val onRefuseBreak: (BlockPos, Long) -> Unit = { _, _ -> },
     ) : BlockMovementStep() {
 
         private var ticksElapsed = 0
@@ -359,28 +608,32 @@ sealed class BlockMovementStep {
             placeAttempts = (placeAttempts - 1).coerceAtLeast(0)
         }
 
+        override fun onBreakDeferred() {
+            breakAttempts = (breakAttempts - 1).coerceAtLeast(0)
+        }
+
         override fun tick(sensor: MovementSensor): BlockMovementCommand {
             ticksElapsed++
-            if (sensor.segmentLethal || sensor.feetY < src.y - 0.25 || ticksElapsed > DEFAULT_STEP_TIMEOUT_TICKS) {
+            if (sensor.segmentLethal || sensor.feetY < src.y - 0.25) {
+                return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN)
+            }
+            if (ticksElapsed > maxStepTicks) {
+                refuseActiveBreakIfStillSolid(sensor, onRefuseBreak)
                 return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN)
             }
 
             val centerX = src.x + 0.5
             val centerZ = src.z + 0.5
             val distXZ = hypot(sensor.feetX - centerX, sensor.feetZ - centerZ)
-
             val feetProps = sensor.lookupProps(src)
             val isThinObstruction = feetProps.shapeKind == VoxelShapeKind.CARPET ||
                 (feetProps.shapeKind == VoxelShapeKind.SNOW_LAYER && (feetProps.flags and VoxelFlags.REPLACEABLE) == 0)
             val blockPlaced = !isThinObstruction && feetProps.shapeKind != VoxelShapeKind.EMPTY &&
                 (feetProps.flags and VoxelFlags.REPLACEABLE) == 0
 
-            // Completed once standing on placed block at dest.y and centered on column
             if (blockPlaced && sensor.feetY >= dest.y - 0.05 && sensor.onGround && distXZ <= PILLAR_COMPLETE_TOL) {
                 return BlockMovementCommand(status = MovementStepStatus.COMPLETED)
             }
-
-            // Center horizontally onto (src.x + 0.5, src.z + 0.5) before breaking/jumping (or if off-column after landing)
             if ((!blockPlaced && distXZ > PILLAR_CENTER_TOL) || (blockPlaced && distXZ > PILLAR_COMPLETE_TOL)) {
                 return BlockMovementCommand(
                     status = MovementStepStatus.RUNNING,
@@ -389,20 +642,18 @@ sealed class BlockMovementStep {
                     moveToZ = centerZ,
                 )
             }
-
             findPillarBreakTarget(sensor, isThinObstruction)?.let { breakPos ->
-                return BlockMovementCommand(
-                    status = MovementStepStatus.RUNNING,
-                    sneak = true,
-                    breakTarget = breakPos,
-                )
+                return if (!trackBreakOrAbort(breakPos, maxBreakTicksPerBlock, isBreakRefused, onRefuseBreak)) {
+                    BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN)
+                } else {
+                    BlockMovementCommand(status = MovementStepStatus.RUNNING, sneak = true, breakTarget = breakPos)
+                }
             }
-
+            activeBreakPos = null
+            breakAttempts = 0
             if (!blockPlaced && !sensor.hasThrowaway) {
-                // M2: no throwaway blocks left -> replan immediately without poisoning PlaceRefusalTable
                 return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN, sneak = true)
             }
-
             return tickPillarJumpAndPlace(
                 sensor = sensor,
                 blockPlaced = blockPlaced,
@@ -447,16 +698,15 @@ sealed class BlockMovementStep {
 
         private fun findPillarBreakTarget(sensor: MovementSensor, isThinObstruction: Boolean): BlockPos? {
             for (bPos in toBreak) {
-                val props = sensor.lookupProps(bPos)
-                if (props.shapeKind != VoxelShapeKind.EMPTY || (props.flags and VoxelFlags.COBWEB) != 0) {
+                if (needsBreakingForPassage(sensor.lookupProps(bPos))) {
                     return bPos
                 }
             }
             if (isThinObstruction) return src
             val above1 = src.above(1)
-            if (sensor.lookupProps(above1).shapeKind != VoxelShapeKind.EMPTY) return above1
+            if (needsBreakingForPassage(sensor.lookupProps(above1))) return above1
             val above2 = src.above(2)
-            if (sensor.lookupProps(above2).shapeKind != VoxelShapeKind.EMPTY) return above2
+            if (needsBreakingForPassage(sensor.lookupProps(above2))) return above2
             return null
         }
     }
@@ -469,17 +719,30 @@ sealed class BlockMovementStep {
     class DigDownward(
         override val src: BlockPos,
         override val dest: BlockPos,
+        private val maxStepTicks: Int = DEFAULT_STEP_TIMEOUT_TICKS,
+        private val maxBreakTicksPerBlock: Int = DEFAULT_BREAK_TIMEOUT_TICKS,
+        private val isBreakRefused: (BlockPos) -> Boolean = { false },
+        private val onRefuseBreak: (BlockPos, Long) -> Unit = { _, _ -> },
     ) : BlockMovementStep() {
 
         private var ticksElapsed = 0
 
+        override fun onBreakDeferred() {
+            breakAttempts = (breakAttempts - 1).coerceAtLeast(0)
+        }
+
         override fun tick(sensor: MovementSensor): BlockMovementCommand {
             ticksElapsed++
-            if (sensor.segmentLethal || ticksElapsed > DEFAULT_STEP_TIMEOUT_TICKS) {
+            if (sensor.segmentLethal) {
+                return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN)
+            }
+            if (ticksElapsed > maxStepTicks) {
+                refuseActiveBreakIfStillSolid(sensor, onRefuseBreak)
                 return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN)
             }
 
-            if (sensor.feetY <= dest.y + 0.08 && sensor.onGround) {
+            val supported = sensor.onGround || sensor.inWater || sensor.onClimbable
+            if (sensor.feetY <= dest.y + 0.08 && supported) {
                 return BlockMovementCommand(status = MovementStepStatus.COMPLETED)
             }
 
@@ -487,7 +750,7 @@ sealed class BlockMovementStep {
             val centerZ = src.z + 0.5
             val distXZ = hypot(sensor.feetX - centerX, sensor.feetZ - centerZ)
             val underProps = sensor.lookupProps(dest)
-            if (underProps.shapeKind != VoxelShapeKind.EMPTY) {
+            if (needsBreakingForPassage(underProps)) {
                 if (distXZ > DOWNWARD_CENTER_TOL) {
                     // Center strictly inside the 1x1 column with sneak before digging out the floor
                     return BlockMovementCommand(
@@ -498,6 +761,9 @@ sealed class BlockMovementStep {
                         moveToZ = centerZ,
                     )
                 }
+                if (!trackBreakOrAbort(dest, maxBreakTicksPerBlock, isBreakRefused, onRefuseBreak)) {
+                    return BlockMovementCommand(status = MovementStepStatus.ABORTED_REPLAN)
+                }
                 return BlockMovementCommand(
                     status = MovementStepStatus.RUNNING,
                     sneak = true,
@@ -505,6 +771,8 @@ sealed class BlockMovementStep {
                     breakTarget = dest,
                 )
             }
+            activeBreakPos = null
+            breakAttempts = 0
 
             // Block beneath is already broken: if perched on the 0.3-width rim, step off toward column center
             // without sneak so vanilla maybeBackOffFromEdge does not pin the hitbox on the adjacent rim.

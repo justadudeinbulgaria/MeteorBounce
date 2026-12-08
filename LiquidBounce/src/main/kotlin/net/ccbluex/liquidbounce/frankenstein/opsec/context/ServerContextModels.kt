@@ -1,0 +1,131 @@
+/*
+ * This file is part of LiquidBounce (https://github.com/CCBlueX/LiquidBounce)
+ *
+ * Copyright (c) 2015 - 2026 CCBlueX
+ *
+ * LiquidBounce is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * LiquidBounce is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with LiquidBounce. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package net.ccbluex.liquidbounce.frankenstein.opsec.context
+
+import net.ccbluex.liquidbounce.config.types.list.Tagged
+
+/**
+ * Passively inferred server software family based on brand, Brigadier command
+ * namespaces, decoded custom channels, offered known packs, and enchant RNG behavior.
+ */
+enum class ServerSoftware(val displayName: String) {
+    UNKNOWN("Unknown"),
+    SINGLEPLAYER("Singleplayer"),
+    VANILLA("Vanilla"),
+    FABRIC("Fabric"),
+    NEOFORGE("NeoForge"),
+    PAPER("Paper"),
+    PURPUR("Purpur"),
+    FOLIA("Folia"),
+    SPIGOT_BUKKIT("Spigot/Bukkit"),
+    VELOCITY_PROXY("Velocity"),
+    BUNGEECORD_PROXY("BungeeCord"),
+    CUSTOM_SPOOFED("Custom/Spoofed")
+}
+
+/**
+ * Operational security and automation posture derived for the active connection.
+ */
+enum class ServerPosture(val displayName: String) {
+    PROBING_JOIN("Probing Join"),
+    VANILLA_OR_TRUSTED_FABRIC("Vanilla / Trusted Fabric"),
+    PAPER_OR_PURPUR("Paper / Purpur"),
+    HARDENED_ANTICHEAT("Hardened Anti-Cheat")
+}
+
+/**
+ * Client-side OpSec stealth policy mode.
+ */
+enum class OpSecMode(override val tag: String) : Tagged {
+    VANILLA_STEALTH("VanillaStealth"),
+    TRUSTED_FABRIC("TrustedFabric"),
+    PASSTHROUGH("Passthrough")
+}
+
+/**
+ * Immutable snapshot of per-session blocked probes and privacy protections applied.
+ */
+data class OpSecCountersSnapshot(
+    val strippedKnownPacks: Long = 0,
+    val blockedChannels: Long = 0,
+    val rewrittenChannelPayloads: Long = 0,
+    val blockedSsrfUrls: Long = 0,
+    val isolatedCachePaths: Long = 0,
+    val isolatedCookies: Long = 0,
+    val blockedCookies: Long = 0,
+    val sandboxedTranslations: Long = 0,
+    val suppressedChatSessions: Long = 0,
+    val blockedTelemetryEvents: Long = 0,
+    val guardedDialogs: Long = 0
+)
+
+/**
+ * Result of passive multi-stream `ClientboundPingPacket` cadence and ID clustering analysis.
+ */
+data class PingStreamAnalysis(
+    val pingsPerSecond: Double = 0.0,
+    val initial40TickPings: Int = 0,
+    val distinctNegativeStreams: Int = 0,
+    val hasGrimPattern: Boolean = false,
+    val hasVulcanPattern: Boolean = false,
+    val hasInterleavedDualStream: Boolean = false,
+    val activeTransactionAcDetected: Boolean = false
+)
+
+/**
+ * Lightweight bridge payload injected by downstream OpSec modules so [ServerObserver]
+ * can assemble [ServerContextSnapshot] without circular module dependencies.
+ */
+data class OpSecStatusFeed(
+    val lockOnHardenedAc: Boolean = true,
+    val hardenedLockActive: Boolean = false,
+    val hardenedLockOverridden: Boolean = false,
+    val isTrustedFabricServer: Boolean = false,
+    val counters: OpSecCountersSnapshot = OpSecCountersSnapshot()
+)
+
+/**
+ * Unified immutable per-connection passive server intelligence and OpSec posture snapshot.
+ */
+data class ServerContextSnapshot(
+    val endpointKey: String = "",
+    val sessionTransferEpoch: Long = 0L,
+    val isSingleplayer: Boolean = false,
+    val rawBrand: String? = null,
+    val inferredSoftware: ServerSoftware = ServerSoftware.UNKNOWN,
+    val brandSpoofSuspected: Boolean = false,
+    val serverVersion: String? = null,
+    val onlineMode: Boolean? = null,
+    val enforcesSecureChat: Boolean = false,
+    val reducedDebugInfo: Boolean = false,
+    val chunkRadius: Int = 0,
+    val simulationDistance: Int = 0,
+    val knownPacksOffered: List<String> = emptyList(),
+    val decodedServerChannels: Set<String> = emptySet(),
+    val commandNamespaces: Set<String> = emptySet(),
+    val pingAnalysis: PingStreamAnalysis = PingStreamAnalysis(),
+    val detectedAntiCheat: String? = null,
+    val enchantMode: String? = null,
+    val posture: ServerPosture = ServerPosture.VANILLA_OR_TRUSTED_FABRIC,
+    val hardenedLockActive: Boolean = false,
+    val hardenedLockOverridden: Boolean = false,
+    val blockedProbes: OpSecCountersSnapshot = OpSecCountersSnapshot(),
+    val capturedAtMs: Long = 0L
+)

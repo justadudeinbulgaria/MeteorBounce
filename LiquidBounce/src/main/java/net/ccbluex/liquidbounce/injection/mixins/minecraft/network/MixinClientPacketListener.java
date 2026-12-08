@@ -19,6 +19,7 @@
 package net.ccbluex.liquidbounce.injection.mixins.minecraft.network;
 
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.sugar.Cancellable;
@@ -32,8 +33,12 @@ import net.ccbluex.liquidbounce.features.module.modules.misc.betterchat.ModuleBe
 import net.ccbluex.liquidbounce.features.module.modules.player.Limit;
 import net.ccbluex.liquidbounce.features.module.modules.player.ModuleAntiExploit;
 import net.ccbluex.liquidbounce.features.module.modules.player.ModuleNoRotateSet;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecCounterKind;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecCounters;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecNetworkFilter;
 import net.ccbluex.liquidbounce.utils.aiming.RotationManager;
 import net.ccbluex.liquidbounce.utils.aiming.data.Rotation;
+import net.ccbluex.liquidbounce.utils.client.ServerObserver;
 import net.ccbluex.liquidbounce.utils.kotlin.Priority;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
@@ -47,9 +52,11 @@ import net.minecraft.network.protocol.PacketUtils;
 import net.minecraft.network.protocol.game.*;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.player.ProfileKeyPair;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -62,6 +69,9 @@ import java.util.Optional;
 
 @Mixin(ClientPacketListener.class)
 public abstract class MixinClientPacketListener extends ClientCommonPacketListenerImpl {
+
+    @Shadow
+    private boolean serverEnforcesSecureChat;
 
     protected MixinClientPacketListener(Minecraft client, Connection connection, CommonListenerCookie connectionState) {
         super(client, connection, connectionState);
@@ -275,6 +285,40 @@ public abstract class MixinClientPacketListener extends ClientCommonPacketListen
         }
 
         return result;
+    }
+
+    @WrapWithCondition(
+        method = "handleLogin",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/client/multiplayer/ClientPacketListener;prepareKeyPair()V"
+        )
+    )
+    private boolean opsecAllowPrepareKeyPairOnLogin(
+        ClientPacketListener instance,
+        @Local(argsOnly = true) ClientboundLoginPacket packet
+    ) {
+        if (this.connection.isMemoryConnection()) {
+            ServerObserver.INSTANCE.markMemoryConnection();
+            return true;
+        }
+        if (OpSecNetworkFilter.INSTANCE.shouldSuppressChatSessionUpdate(packet.enforcesSecureChat(), false)) {
+            OpSecCounters.INSTANCE.increment(OpSecCounterKind.SUPPRESSED_CHAT_SESSIONS);
+            return false;
+        }
+        return true;
+    }
+
+    @Inject(method = "setKeyPair", at = @At("HEAD"), cancellable = true)
+    private void opsecGuardSetKeyPair(ProfileKeyPair keyPair, CallbackInfo ci) {
+        if (this.connection.isMemoryConnection()) {
+            ServerObserver.INSTANCE.markMemoryConnection();
+            return;
+        }
+        if (OpSecNetworkFilter.INSTANCE.shouldSuppressChatSessionUpdate(this.serverEnforcesSecureChat, false)) {
+            OpSecCounters.INSTANCE.increment(OpSecCounterKind.SUPPRESSED_CHAT_SESSIONS);
+            ci.cancel();
+        }
     }
 
 }

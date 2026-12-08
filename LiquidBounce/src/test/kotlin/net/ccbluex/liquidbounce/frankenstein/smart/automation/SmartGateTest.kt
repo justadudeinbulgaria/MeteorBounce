@@ -96,10 +96,11 @@ class SmartGateTest {
     }
 
     @Test
-    fun `the registry holds the twelve spec features with unique ids`() {
-        assertEquals(12, SmartFeature.entries.size)
-        assertEquals(12, SmartFeature.entries.map { it.id }.toSet().size)
+    fun `the registry holds the thirteen spec features with unique ids`() {
+        assertEquals(13, SmartFeature.entries.size)
+        assertEquals(13, SmartFeature.entries.map { it.id }.toSet().size)
         assertEquals(SmartFeature.FAST_PLACE, SmartFeature.byId("fastPlace"))
+        assertEquals(SmartFeature.SURVIVAL_SUPERVISOR, SmartFeature.byId("survivalSupervisor"))
         assertNull(SmartFeature.byId("nope"))
         assertEquals(
             setOf(

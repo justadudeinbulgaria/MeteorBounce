@@ -104,8 +104,21 @@ data class PlayerPhysicsSnapshot(
     val supported: Boolean = false,
     /** Elytra rocket boost ticks remaining (carried through the glide branch). */
     val boostTicks: Int = 0,
+    /** `-1` = no Slowness; `0` = Slowness I, `1` = II ... */
+    val slownessAmp: Int = -1,
+    /** Leggings Swift Sneak enchantment level (`0..3`). */
+    val swiftSneak: Int = 0,
+    /** True when the player has Dolphin's Grace active. */
+    val dolphinsGrace: Boolean = false,
+    /** True when actively using an item (0.2x movement input multiplier in vanilla). */
+    val usingItem: Boolean = false,
+    /** Carried swept-block stuck flags (`PEF_STUCK_WEB`, `PEF_STUCK_BERRY`, `PEF_STUCK_POWDER`). */
+    val stuckFlags: Int = 0,
+    /** Boots Soul Speed enchantment level (`0..3`). */
+    val soulSpeed: Int = 0,
 ) : SimStatePayload
 
+@Suppress("LongParameterList")
 data class BoatPhysicsSnapshot(
     val x: Float,
     val y: Float,
@@ -116,6 +129,9 @@ data class BoatPhysicsSnapshot(
     val yaw: Float,
     val deltaRot: Float,
     val surface: Int,
+    /** `0=AUTO, 1=IN_WATER, 2=UNDER_WATER, 3=UNDER_FLOWING_WATER, 4=ON_LAND, 5=IN_AIR`. */
+    val boatStatus: Int = 0,
+    val oldBoatStatus: Int = 0,
 ) : SimStatePayload
 
 data class ElytraPhysicsSnapshot(

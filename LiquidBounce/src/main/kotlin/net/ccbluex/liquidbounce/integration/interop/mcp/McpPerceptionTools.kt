@@ -38,7 +38,17 @@ import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
 import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatStatusDto
 import net.ccbluex.liquidbounce.frankenstein.bridge.MeteorModuleAdapter
 import net.ccbluex.liquidbounce.frankenstein.bridge.WurstHackAdapter
+import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
+import net.ccbluex.liquidbounce.frankenstein.goals.planner.ChestMemoryStore
+import net.ccbluex.liquidbounce.frankenstein.smart.ConflictMonitor
+import net.ccbluex.liquidbounce.frankenstein.smart.SmartContext
+import net.ccbluex.liquidbounce.frankenstein.smart.SmartContextSnapshot
+import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartAutomation
+import net.ccbluex.liquidbounce.frankenstein.smart.automation.toSummaryMap
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalStatusSnapshot
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalSupervisor
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
+import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenSafeguardSnapshot
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenWorldSync
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.buildTungstenStatusView
 import net.ccbluex.liquidbounce.integration.screen.CustomScreenType
@@ -222,6 +232,8 @@ internal object McpPerceptionTools {
 
     fun readAntiCheatStatus(): AntiCheatStatusDto = AntiCheatService.statusPayload()
 
+    fun readSmartStatus(): Map<String, Any?> = McpSmartPerception.readSmartStatus()
+
     internal fun buildGameStatePayload(
         world: McpWorldStateSnapshot,
         player: McpPlayerStateSnapshot?,
@@ -382,6 +394,7 @@ private object McpPerceptionToolDescriptors {
             handler = { withContext(Dispatchers.Minecraft) { buildTungstenStatusView() } },
         ),
         antiCheatStatusTool(),
+        smartStatusTool(),
     )
 
     private fun antiCheatStatusTool(): McpTool = McpTool(
@@ -395,6 +408,22 @@ private object McpPerceptionToolDescriptors {
                 withContext(Dispatchers.Minecraft) { McpPerceptionTools.readAntiCheatStatus() }
             } else {
                 McpPerceptionTools.readAntiCheatStatus()
+            }
+        },
+    )
+
+    private fun smartStatusTool(): McpTool = McpTool(
+        name = "getSmartStatus",
+        description = "Read-only Smart Layer status: SmartAutomation view, SmartContext vitals/threats snapshot, " +
+            "SurvivalSupervisor rescue state, active ResourceLeaseArbiter leases, TungstenLoopSafeguard health, " +
+            "GoalPlanner status, ChestMemoryStore count, and ServerContext OpSec posture/lock summary.",
+        inputSchema = McpToolSupport.schema(),
+        requiredScopes = setOf(McpScope.OBSERVE),
+        handler = {
+            if (NullableBypass.mc() != null) {
+                withContext(Dispatchers.Minecraft) { McpPerceptionTools.readSmartStatus() }
+            } else {
+                McpPerceptionTools.readSmartStatus()
             }
         },
     )
@@ -1469,4 +1498,117 @@ private object McpModulePerception {
         primitive.isNumber -> primitive.asNumber
         else -> primitive.asString
     }
+}
+
+private object McpSmartPerception {
+
+    fun readSmartStatus(): Map<String, Any?> {
+        val snap = SmartContext.snapshot
+        val raw = mapOf(
+            "automation" to SmartAutomation.view().toSummaryMap(),
+            "context" to snapshotToMap(snap),
+            "survival" to survivalToMap(SurvivalSupervisor.statusSnapshot()),
+            "resourceLeases" to leasesToList(),
+            "leasePreemptions" to ConflictMonitor.leases.totalPreemptions,
+            "conflicts" to ConflictMonitor.conflicts.map { conflict ->
+                mapOf(
+                    "resource" to conflict.resource.name,
+                    "effect" to conflict.resource.effect,
+                    "modules" to conflict.modules,
+                )
+            },
+            "tungstenSafeguard" to safeguardToMap(
+                runCatching { TungstenEngine.safeguardSnapshot() }.getOrElse {
+                    TungstenSafeguardSnapshot(
+                        tripped = false,
+                        consecutiveFailures = 0,
+                        totalTrips = 0,
+                        lastFailureReason = null,
+                        lastFailureAtMs = 0L,
+                        circuitRemainingTicks = 0,
+                    )
+                },
+            ),
+            "goalPlanner" to McpGoalSerializer.serializeStatusSummary(GoalTaskManager.statusSnapshot()),
+            "chestMemoryCount" to ChestMemoryStore.count(),
+            "serverContext" to McpOpSecTools.serializeCompactSummary(ServerObserver.serverContext),
+        )
+        @Suppress("UNCHECKED_CAST")
+        return McpToolSupport.sanitizeSpecialNumbers(raw) as Map<String, Any?>
+    }
+
+    private fun snapshotToMap(snap: SmartContextSnapshot): Map<String, Any?> = mapOf(
+        "tick" to snap.tick,
+        "timestampMs" to snap.timestampMs,
+        "inWorld" to snap.inWorld,
+        "creativeOrSpectator" to snap.creativeOrSpectator,
+        "activity" to snap.activity.name,
+        "danger" to snap.danger.name,
+        "dangerReasons" to snap.dangerReasons,
+        "health" to snap.health,
+        "maxHealth" to snap.maxHealth,
+        "absorption" to snap.absorption,
+        "effectiveHealth" to snap.effectiveHealth,
+        "foodLevel" to snap.foodLevel,
+        "saturation" to snap.saturation,
+        "airSupply" to snap.airSupply,
+        "maxAirSupply" to snap.maxAirSupply,
+        "isUnderWater" to snap.isUnderWater,
+        "isInWater" to snap.isInWater,
+        "isInLava" to snap.isInLava,
+        "isOnFire" to snap.isOnFire,
+        "hasFireResistance" to snap.hasFireResistance,
+        "isInWall" to snap.isInWall,
+        "freezingFraction" to snap.freezingFraction,
+        "hasPoison" to snap.hasPoison,
+        "hasWither" to snap.hasWither,
+        "isFallFlying" to snap.isFallFlying,
+        "fallHeight" to snap.fallHeight,
+        "waterBelow" to snap.waterBelow,
+        "fallVoidImminent" to snap.fallVoidImminent,
+        "lowestArmorDurabilityPct" to snap.lowestArmorDurabilityPct,
+        "elytraDurabilityRemaining" to snap.elytraDurabilityRemaining,
+        "nearbyHostilePlayers" to snap.nearbyHostilePlayers,
+        "nearbyHostileMobs" to snap.nearbyHostileMobs,
+        "nearestCreeperFuseDist" to snap.nearestCreeperFuseDist,
+        "nearestCreeperPos" to snap.nearestCreeperPos?.let { mapOf("x" to it.x, "y" to it.y, "z" to it.z) },
+        "nearestArmedExplosiveDist" to snap.nearestArmedExplosiveDist,
+        "nearestExplosivePos" to snap.nearestExplosivePos?.let { mapOf("x" to it.x, "y" to it.y, "z" to it.z) },
+        "predictedLethal" to snap.predictedLethal,
+        "predictedDamage" to snap.predictedDamage,
+        "predictedReasons" to snap.predictedReasons,
+    )
+
+    private fun survivalToMap(status: SurvivalStatusSnapshot): Map<String, Any?> = mapOf(
+        "enabled" to status.enabled,
+        "activeAction" to status.activeAction,
+        "reason" to status.reason,
+        "tungstenSynced" to status.tungstenSynced,
+        "rescueFeasible" to status.rescueFeasible,
+        "rescuesCompleted" to status.rescuesCompleted,
+        "lastAction" to status.lastAction,
+        "lastActionAtMs" to status.lastActionAtMs,
+    )
+
+    private fun leasesToList(): List<Map<String, Any?>> =
+        ConflictMonitor.leases.activeLeases().map { lease ->
+            mapOf(
+                "resource" to lease.resource.name,
+                "owner" to lease.owner,
+                "priority" to lease.priority.name,
+                "priorityRank" to lease.priority.rank,
+                "reason" to lease.reason,
+                "acquiredTick" to lease.acquiredTick,
+                "expiresAtTick" to lease.expiresAtTick,
+            )
+        }
+
+    private fun safeguardToMap(guard: TungstenSafeguardSnapshot): Map<String, Any?> = mapOf(
+        "tripped" to guard.tripped,
+        "consecutiveFailures" to guard.consecutiveFailures,
+        "totalTrips" to guard.totalTrips,
+        "lastFailureReason" to guard.lastFailureReason,
+        "lastFailureAtMs" to guard.lastFailureAtMs,
+        "circuitRemainingTicks" to guard.circuitRemainingTicks,
+    )
 }

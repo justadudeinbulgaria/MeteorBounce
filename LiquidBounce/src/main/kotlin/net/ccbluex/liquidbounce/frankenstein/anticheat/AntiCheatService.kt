@@ -39,6 +39,7 @@ import net.ccbluex.liquidbounce.features.module.ModuleCategories
 import net.ccbluex.liquidbounce.features.module.ModuleManager
 import net.ccbluex.liquidbounce.features.module.modules.misc.ModuleFlagCheck
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.FlaggableModules
+import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.ServerObserver
 import net.ccbluex.liquidbounce.utils.client.chat
@@ -358,6 +359,9 @@ object AntiCheatService {
     internal val culpritTracker: SetbackCulpritTracker = SetbackCulpritTracker()
 
     @Volatile
+    internal var onConfirmedSetbackResetHook: () -> Unit = { TungstenEngine.onRubberbandReset() }
+
+    @Volatile
     private var manualProfileState: AntiCheatProfile = AntiCheatProfile.AUTO
 
     @Volatile
@@ -591,6 +595,14 @@ object AntiCheatService {
         onRealSetbackOnClientThread = onRealSetbackOnClientThread,
     )
 
+    internal fun classifyPositionPacket(packet: ClientboundPlayerPositionPacket): TeleportFilterResult? =
+        AntiCheatSetbackCoordinator.classifyPositionPacket(packet)
+
+    internal fun classifyPositionPacketForTest(
+        packet: ClientboundPlayerPositionPacket,
+        snapshot: PositionSnapshot,
+    ): TeleportFilterResult? = AntiCheatSetbackCoordinator.classifyPositionPacket(packet, snapshot)
+
     internal fun handlePositionPacketForTest(
         packet: ClientboundPlayerPositionPacket,
         snapshot: PositionSnapshot,
@@ -776,6 +788,7 @@ object AntiCheatService {
             watchdogFilter.reset()
             culpritTracker.clear()
             AntiCheatSetbackCoordinator.resetContext()
+            onConfirmedSetbackResetHook = { TungstenEngine.onRubberbandReset() }
             currentReport = AntiCheatReport.EMPTY
             disconnectedSession = false
             lastWsPublishMs = 0L
@@ -906,7 +919,14 @@ private object AntiCheatSetbackCoordinator {
     private const val BLOCK_RESYNC_RADIUS_SQ: Double = 25.0
     private const val BLOCK_RESYNC_WINDOW_MS: Long = 500L
 
+    private data class CachedPacketClassification(
+        val packet: ClientboundPlayerPositionPacket,
+        val snapshot: PositionSnapshot,
+        val result: TeleportFilterResult,
+    )
+
     private val lastHandledPacket: AtomicReference<ClientboundPlayerPositionPacket?> = AtomicReference(null)
+    private val lastClassifiedPacket: AtomicReference<CachedPacketClassification?> = AtomicReference(null)
 
     @Volatile
     private var lastBlockResyncNearPlayerMs: Long = 0L
@@ -928,6 +948,7 @@ private object AntiCheatSetbackCoordinator {
 
     fun resetContext() {
         lastHandledPacket.set(null)
+        lastClassifiedPacket.set(null)
         lastBlockResyncNearPlayerMs = 0L
         wasPlayerSleeping = false
         wasEatingChorus = false
@@ -969,13 +990,19 @@ private object AntiCheatSetbackCoordinator {
         }
     }
 
-    fun handlePositionPacket(
+    fun classifyPositionPacket(
         packet: ClientboundPlayerPositionPacket,
-        allowAutoDisable: Boolean,
-        onRealSetbackOnClientThread: ((PositionPacketOutcome) -> Unit)?,
         snapshotOverride: PositionSnapshot? = null,
-    ): PositionPacketOutcome? {
-        if (lastHandledPacket.getAndSet(packet) === packet) return null
+    ): TeleportFilterResult? = classifyOrReuse(packet, snapshotOverride)?.result
+
+    private fun classifyOrReuse(
+        packet: ClientboundPlayerPositionPacket,
+        snapshotOverride: PositionSnapshot?,
+    ): CachedPacketClassification? {
+        val cached = lastClassifiedPacket.get()
+        if (cached != null && cached.packet === packet) {
+            return cached
+        }
         val snap = snapshotOverride ?: capturePositionSnapshot(packet) ?: return null
         val filterResult = AntiCheatService.watchdogFilter.evaluate(
             nowMs = snap.nowMs,
@@ -984,6 +1011,21 @@ private object AntiCheatSetbackCoordinator {
             forcedRotationOnly = snap.forcedRotationOnly,
             isDeadOrSpectator = snap.isDeadOrSpectator,
         )
+        val entry = CachedPacketClassification(packet, snap, filterResult)
+        lastClassifiedPacket.set(entry)
+        return entry
+    }
+
+    fun handlePositionPacket(
+        packet: ClientboundPlayerPositionPacket,
+        allowAutoDisable: Boolean,
+        onRealSetbackOnClientThread: ((PositionPacketOutcome) -> Unit)?,
+        snapshotOverride: PositionSnapshot? = null,
+    ): PositionPacketOutcome? {
+        if (lastHandledPacket.getAndSet(packet) === packet) return null
+        val classified = classifyOrReuse(packet, snapshotOverride) ?: return null
+        val snap = classified.snapshot
+        val filterResult = classified.result
 
         lastKnownYaw = snap.targetYaw
         lastKnownPitch = snap.targetPitch
@@ -1155,6 +1197,7 @@ private object AntiCheatSetbackCoordinator {
         if (AntiCheatPacketHygiene.engine.shouldSuppressClientSprint()) {
             NullableBypass.mc()?.player?.isSprinting = false
         }
+        runCatching { AntiCheatService.onConfirmedSetbackResetHook.invoke() }
         AntiCheatService.culpritTracker.timeWindowMs = ModuleFlagCheck.timeWindowMs.toLong()
         AntiCheatService.culpritTracker.flagThreshold = ModuleFlagCheck.flagThreshold
 

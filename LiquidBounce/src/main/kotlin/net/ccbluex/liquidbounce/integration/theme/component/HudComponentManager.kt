@@ -35,8 +35,10 @@ import net.ccbluex.liquidbounce.integration.theme.component.components.frankenst
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.ElytraTelemetryHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.FrametimeHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.GameStatsDashboardHudComponent
+import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.GoalProgressHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.NetworkGraphHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.PerformanceHudComponent
+import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.ServerContextHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.ServerTpsHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.SmartAutomationHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.StatusHudComponent
@@ -73,6 +75,8 @@ object HudComponentManager {
         CruiseHudComponent,
         TungstenAutomationHudComponent,
         SmartAutomationHudComponent,
+        GoalProgressHudComponent,
+        ServerContextHudComponent,
     )
 
     val nativeComponents: List<HudComponent>

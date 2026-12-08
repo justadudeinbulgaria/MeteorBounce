@@ -42,9 +42,11 @@ import net.ccbluex.liquidbounce.frankenstein.bridge.WurstHackAdapter
 import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModIntegrations
 import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModManager
 import net.ccbluex.liquidbounce.frankenstein.companions.CompanionStateFile
+import net.ccbluex.liquidbounce.frankenstein.goals.GoalCommandRegistrar
 import net.ccbluex.liquidbounce.frankenstein.interconnect.InterconnectManager
 import net.ccbluex.liquidbounce.frankenstein.modules.GhostFlight
 import net.ccbluex.liquidbounce.frankenstein.modules.GhostKillAura
+import net.ccbluex.liquidbounce.frankenstein.modules.OpSecCommandRegistrar
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartReports
 import net.ccbluex.liquidbounce.integration.backend.isBrowserDisabled
 import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
@@ -214,6 +216,8 @@ object CommandMeteorBounce : CommandRegistrar {
             familyAction("sync", ::syncOptions)
             registerMcpSubcommands(::say)
             registerAcSubcommands(::say)
+            GoalCommandRegistrar.register(this, ::say)
+            OpSecCommandRegistrar.register(this, ::say)
             cevShortcuts()
         }
     }

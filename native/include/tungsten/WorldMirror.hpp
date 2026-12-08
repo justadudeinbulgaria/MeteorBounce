@@ -43,6 +43,13 @@ struct WorldViewPod {
     const VoxelPhysicsProps* archetypes{nullptr};
     uint64_t mirrorEpoch{0};
 
+    inline bool isInWindowWorld(int32_t wx, int32_t wz) const noexcept {
+        const int32_t gx = (wx >> 4) - minChunkX;
+        const int32_t gz = (wz >> 4) - minChunkZ;
+        return static_cast<uint32_t>(gx) < static_cast<uint32_t>(gridChunksX) &&
+               static_cast<uint32_t>(gz) < static_cast<uint32_t>(gridChunksZ);
+    }
+
     inline uint16_t getArchetypeWorld(int32_t wx, int32_t wy, int32_t wz) const noexcept {
         if (wy < minY || wy >= minY + height) return 0;
         const int32_t cx = wx >> 4;

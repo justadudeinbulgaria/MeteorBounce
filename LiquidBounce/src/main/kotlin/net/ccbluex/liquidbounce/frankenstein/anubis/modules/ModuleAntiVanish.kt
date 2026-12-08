@@ -31,6 +31,7 @@ import net.ccbluex.liquidbounce.features.module.ModuleCategories
 import net.ccbluex.liquidbounce.frankenstein.anubis.AntiVanishAnalyzer
 import net.ccbluex.liquidbounce.frankenstein.anubis.AntiVanishAnalyzer.SignalKind
 import net.ccbluex.liquidbounce.frankenstein.anubis.AnubisModule
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.client.MessageMetadata
 import net.ccbluex.liquidbounce.utils.client.chat
 import net.ccbluex.liquidbounce.utils.client.notification
@@ -168,7 +169,9 @@ object ModuleAntiVanish : ClientModule(
 
         drainPendingTabRemovals(nowMs)
 
-        if (commandProbe && tickCounter - lastProbeTick >= probeIntervalSeconds * TICKS_PER_SECOND) {
+        if (commandProbe && !OpSecHardenedLock.isLocked &&
+            tickCounter - lastProbeTick >= probeIntervalSeconds * TICKS_PER_SECOND
+        ) {
             lastProbeTick = tickCounter
             val txId = synchronized(analyzerLock) { analyzer.allocateProbeId() }
             connection.send(ServerboundCommandSuggestionPacket(txId, "msg "))

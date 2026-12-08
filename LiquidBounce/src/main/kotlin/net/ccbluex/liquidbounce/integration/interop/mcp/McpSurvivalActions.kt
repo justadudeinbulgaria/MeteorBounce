@@ -24,6 +24,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct
+import net.ccbluex.liquidbounce.frankenstein.goals.exec.CraftingGridDriver
+import net.ccbluex.liquidbounce.frankenstein.goals.model.CatalogCraftRecipe
+import net.ccbluex.liquidbounce.frankenstein.goals.model.GoalKnowledgeCatalog
 import net.ccbluex.liquidbounce.utils.aiming.RotationManager
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.entity.interactBlock
@@ -32,7 +35,6 @@ import net.ccbluex.liquidbounce.utils.entity.interactEntity
 import net.ccbluex.liquidbounce.utils.entity.interactEntityLikeVanilla
 import net.ccbluex.liquidbounce.utils.entity.useItem as performUseItem
 import net.ccbluex.liquidbounce.utils.kotlin.Minecraft
-import net.minecraft.client.gui.screens.recipebook.SearchRecipeBookCategory
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.multiplayer.MultiPlayerGameMode
 import net.minecraft.client.player.LocalPlayer
@@ -51,7 +53,6 @@ import net.minecraft.world.inventory.CraftingMenu
 import net.minecraft.world.inventory.InventoryMenu
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.item.crafting.display.SlotDisplayContext
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.AABB
@@ -61,9 +62,7 @@ import net.minecraft.world.phys.Vec3
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.ceil
 import kotlin.math.hypot
-import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -125,7 +124,7 @@ internal object McpSurvivalActions {
         val batches: Int,
         val outputCount: Int,
         val requiresCraftingTable: Boolean,
-        val recipe: McpCraftingRecipe? = null,
+        val recipe: CatalogCraftRecipe? = null,
         val missing: List<Map<String, Any?>> = emptyList(),
         val error: String? = null,
     )
@@ -939,54 +938,22 @@ private object McpInventoryCrafting {
         isCraftingTableOpen: Boolean,
         inventoryCounts: Map<String, Int>,
     ): McpSurvivalActions.CraftingPlan {
-        require(requestedCount > 0) { "Craft count must be positive (got $requestedCount)" }
-        val normalizedTarget = normalizeItemId(targetItemId)
-        require(normalizedTarget.isNotEmpty()) { "Item ID cannot be blank" }
-        val canonicalTarget = canonicalItemId(normalizedTarget)
-
-        val recipe = McpCraftingRecipes.findRecipe(canonicalTarget)
-            ?: return McpSurvivalActions.CraftingPlan(
-                canCraft = false,
-                outputItemId = canonicalTarget,
-                batches = 0,
-                outputCount = 0,
-                requiresCraftingTable = false,
-                error = "No built-in recipe for '$canonicalTarget'",
-            )
-
-        val batches = ceil(requestedCount.toDouble() / recipe.outputPerCraft.toDouble()).toInt().coerceAtLeast(1)
-        val missing = computeMissingIngredients(recipe, batches, inventoryCounts)
-        val needsTable = recipe.requires3x3 && !isCraftingTableOpen
-        return when {
-            needsTable -> McpSurvivalActions.CraftingPlan(
-                canCraft = false,
-                outputItemId = recipe.outputItemId,
-                batches = batches,
-                outputCount = 0,
-                requiresCraftingTable = true,
-                recipe = recipe,
-                missing = missing,
-                error = "Recipe for '${recipe.outputItemId}' requires an open 3x3 Crafting Table",
-            )
-            missing.isNotEmpty() -> McpSurvivalActions.CraftingPlan(
-                canCraft = false,
-                outputItemId = recipe.outputItemId,
-                batches = batches,
-                outputCount = 0,
-                requiresCraftingTable = false,
-                recipe = recipe,
-                missing = missing,
-                error = "Insufficient ingredients for '${recipe.outputItemId}'",
-            )
-            else -> McpSurvivalActions.CraftingPlan(
-                canCraft = true,
-                outputItemId = recipe.outputItemId,
-                batches = batches,
-                outputCount = batches * recipe.outputPerCraft,
-                requiresCraftingTable = false,
-                recipe = recipe,
-            )
-        }
+        val gridPlan = CraftingGridDriver.resolvePlan(
+            itemId = targetItemId,
+            count = requestedCount,
+            hasCraftingTable = isCraftingTableOpen,
+            inventoryCounts = inventoryCounts,
+        )
+        return McpSurvivalActions.CraftingPlan(
+            canCraft = gridPlan.canCraft,
+            outputItemId = gridPlan.outputItemId,
+            batches = gridPlan.batches,
+            outputCount = gridPlan.outputCount,
+            requiresCraftingTable = gridPlan.requiresCraftingTable,
+            recipe = gridPlan.recipe,
+            missing = gridPlan.missing,
+            error = gridPlan.error,
+        )
     }
 
     fun selectHotbarSlot(slot: Int?, itemId: String?, exactOnly: Boolean = false): Map<String, Any?> {
@@ -1045,15 +1012,21 @@ private object McpInventoryCrafting {
         val player = mc.player ?: error("Not in world")
         val gameMode = mc.gameMode ?: error("Not in world")
         val menu = player.containerMenu
+        val canonicalTarget = GoalKnowledgeCatalog.canonicalizeItemId(itemId)
         if (menu !is InventoryMenu && menu !is CraftingMenu) {
             return mapOf(
                 "craftedCount" to 0,
-                "outputItem" to canonicalItemId(normalizeItemId(itemId)),
+                "outputItem" to canonicalTarget,
                 "missing" to emptyList<Map<String, Any?>>(),
                 "error" to "Cannot craft while non-crafting container '${menu::class.simpleName}' is open",
             )
         }
-        val plan = resolveCraftingPlan(itemId, count, menu is CraftingMenu, countPlayerInventoryItems(player))
+        val plan = CraftingGridDriver.resolvePlan(
+            itemId = itemId,
+            count = count,
+            hasCraftingTable = menu is CraftingMenu,
+            inventoryCounts = CraftingGridDriver.countPlayerInventory(player),
+        )
         if (plan.recipe != null) {
             return if (!plan.canCraft) {
                 buildMap {
@@ -1064,10 +1037,16 @@ private object McpInventoryCrafting {
                     plan.error?.let { put("error", it) }
                 }
             } else {
-                executeBuiltInGridCraft(player, gameMode, menu, plan)
+                CraftingGridDriver.executeBuiltInCraft(player, gameMode, menu, plan)
             }
         }
-        return tryRecipeBookFallback(player, gameMode, menu, canonicalItemId(normalizeItemId(itemId)), count)
+        return CraftingGridDriver.tryRecipeBookFallback(
+            player = player,
+            gameMode = gameMode,
+            menu = menu,
+            canonicalTarget = canonicalTarget,
+            count = count,
+        )
     }
 
     fun applyHotbarSelection(player: LocalPlayer, hotbarSlot: Int) {
@@ -1154,374 +1133,5 @@ private object McpInventoryCrafting {
             if (matchesItemQuery(id, query, exactOnly)) return slot
         }
         return null
-    }
-
-    private fun countPlayerInventoryItems(player: LocalPlayer): Map<String, Int> {
-        val counts = LinkedHashMap<String, Int>()
-        for (slot in 0 until MAIN_INV_SIZE) {
-            val stack = player.inventory.getItem(slot)
-            if (stack.isEmpty) continue
-            val id = itemIdOf(stack)
-            counts[id] = (counts[id] ?: 0) + stack.count
-        }
-        return counts
-    }
-
-    private fun computeMissingIngredients(
-        recipe: McpCraftingRecipe,
-        batches: Int,
-        inventoryCounts: Map<String, Int>,
-    ): List<Map<String, Any?>> {
-        val requiredBySpec = LinkedHashMap<McpIngredientSpec, Int>()
-        for (cell in recipe.cells) {
-            if (cell != null) requiredBySpec[cell] = (requiredBySpec[cell] ?: 0) + batches
-        }
-        return buildList {
-            for ((spec, needed) in requiredBySpec) {
-                val available = inventoryCounts.entries.filter { (id, _) -> spec.matches(id) }.sumOf { it.value }
-                if (available < needed) {
-                    add(mapOf("item" to spec.label, "required" to needed, "available" to available, "missing" to (needed - available)))
-                }
-            }
-        }
-    }
-
-    private fun executeBuiltInGridCraft(
-        player: LocalPlayer,
-        gameMode: MultiPlayerGameMode,
-        menu: AbstractContainerMenu,
-        plan: McpSurvivalActions.CraftingPlan,
-    ): Map<String, Any?> {
-        val recipe = requireNotNull(plan.recipe)
-        val gridWidth = if (menu is CraftingMenu) 3 else 2
-        clearGridAndCursor(player, gameMode, menu, gridWidth * gridWidth)
-
-        val passBatches = min(plan.batches, max(1, min(64, 64 / recipe.outputPerCraft)))
-        val slotStart = if (menu is CraftingMenu) 10 else 9
-        val slotEnd = if (menu is CraftingMenu) 46 else 45
-
-        for (row in 0 until recipe.height) {
-            for (col in 0 until recipe.width) {
-                val spec = recipe.cells[row * recipe.width + col] ?: continue
-                placeIntoGridSlot(player, gameMode, menu, spec, 1 + row * gridWidth + col, passBatches, slotStart until slotEnd)
-            }
-        }
-        gameMode.handleContainerInput(menu.containerId, 0, 0, ContainerInput.QUICK_MOVE, player)
-
-        val remaining = computeRemainingIngredients(recipe, countPlayerInventoryItems(player))
-        return mapOf(
-            "craftedCount" to passBatches * recipe.outputPerCraft,
-            "batches" to passBatches,
-            "outputItem" to recipe.outputItemId,
-            "usedCraftingTable" to (menu is CraftingMenu),
-            "remainingIngredients" to remaining,
-        )
-    }
-
-    private fun clearGridAndCursor(
-        player: LocalPlayer,
-        gameMode: MultiPlayerGameMode,
-        menu: AbstractContainerMenu,
-        gridCount: Int,
-    ) {
-        if (!menu.carried.isEmpty) {
-            menu.slots.firstOrNull { it.container === player.inventory && it.item.isEmpty }?.let { emptySlot ->
-                gameMode.handleContainerInput(menu.containerId, emptySlot.index, 0, ContainerInput.PICKUP, player)
-            }
-        }
-        for (gridSlot in 1..gridCount) {
-            if (!menu.slots[gridSlot].item.isEmpty) {
-                gameMode.handleContainerInput(menu.containerId, gridSlot, 0, ContainerInput.QUICK_MOVE, player)
-            }
-        }
-    }
-
-    @Suppress("LongParameterList")
-    private fun placeIntoGridSlot(
-        player: LocalPlayer,
-        gameMode: MultiPlayerGameMode,
-        menu: AbstractContainerMenu,
-        spec: McpIngredientSpec,
-        gridSlotId: Int,
-        amount: Int,
-        playerSlotRange: IntRange,
-    ) {
-        var remaining = amount
-        val preferredItem = selectDominantMatchingItem(menu, spec, playerSlotRange, amount)
-        for (slotIdx in playerSlotRange) {
-            if (remaining <= 0) break
-            val stack = menu.slots[slotIdx].item
-            if (!canUseSlotForGrid(stack, menu.slots[gridSlotId].item, spec, preferredItem)) continue
-
-            gameMode.handleContainerInput(menu.containerId, slotIdx, 0, ContainerInput.PICKUP, player)
-            val take = min(remaining, menu.carried.count)
-            repeat(take) {
-                gameMode.handleContainerInput(menu.containerId, gridSlotId, 1, ContainerInput.PICKUP, player)
-            }
-            remaining -= take
-            if (!menu.carried.isEmpty) {
-                gameMode.handleContainerInput(menu.containerId, slotIdx, 0, ContainerInput.PICKUP, player)
-            }
-            if (!menu.carried.isEmpty) {
-                playerSlotRange.firstOrNull { menu.slots[it].item.isEmpty }?.let { empty ->
-                    gameMode.handleContainerInput(menu.containerId, empty, 0, ContainerInput.PICKUP, player)
-                }
-            }
-        }
-        check(remaining <= 0) { "Failed to gather enough '${spec.label}' for crafting grid slot $gridSlotId" }
-    }
-
-    private fun canUseSlotForGrid(
-        stack: ItemStack,
-        currentGrid: ItemStack,
-        spec: McpIngredientSpec,
-        preferredItem: String?,
-    ): Boolean {
-        if (stack.isEmpty || !spec.matches(itemIdOf(stack))) return false
-        if (!currentGrid.isEmpty) {
-            return ItemStack.isSameItemSameComponents(currentGrid, stack)
-        }
-        return preferredItem == null || itemIdOf(stack) == preferredItem
-    }
-
-    private fun selectDominantMatchingItem(
-        menu: AbstractContainerMenu,
-        spec: McpIngredientSpec,
-        playerSlotRange: IntRange,
-        minCount: Int,
-    ): String? {
-        if (spec.exactOrSet.size <= 1 || minCount <= 1) return null
-        val totals = LinkedHashMap<String, Int>()
-        for (idx in playerSlotRange) {
-            val st = menu.slots[idx].item
-            if (st.isEmpty) continue
-            val id = itemIdOf(st)
-            if (spec.matches(id)) {
-                totals[id] = (totals[id] ?: 0) + st.count
-            }
-        }
-        return totals.entries
-            .filter { it.value >= minCount }
-            .maxByOrNull { it.value }
-            ?.key
-    }
-
-    private fun computeRemainingIngredients(recipe: McpCraftingRecipe, counts: Map<String, Int>): Map<String, Int> {
-        val result = LinkedHashMap<String, Int>()
-        for (spec in recipe.cells.filterNotNull().distinct()) {
-            result[spec.label] = max(0, counts.entries.filter { (id, _) -> spec.matches(id) }.sumOf { it.value })
-        }
-        return result
-    }
-
-    private fun tryRecipeBookFallback(
-        player: LocalPlayer,
-        gameMode: MultiPlayerGameMode,
-        menu: AbstractContainerMenu,
-        canonicalTarget: String,
-        count: Int,
-    ): Map<String, Any?> {
-        val level = mc.level ?: return mapOf(
-            "craftedCount" to 0,
-            "outputItem" to canonicalTarget,
-            "missing" to emptyList<Map<String, Any?>>(),
-            "error" to "No recipe found for '$canonicalTarget'",
-        )
-        val context = SlotDisplayContext.fromLevel(level)
-        for (collection in player.recipeBook.getCollection(SearchRecipeBookCategory.CRAFTING)) {
-            for (recipe in collection.recipes) {
-                val resultStack = recipe.resultItems(context).firstOrNull { itemIdOf(it) == canonicalTarget } ?: continue
-                if (!collection.isCraftable(recipe.id)) {
-                    return mapOf(
-                        "craftedCount" to 0,
-                        "outputItem" to canonicalTarget,
-                        "missing" to listOf(mapOf("item" to canonicalTarget, "reason" to "missing ingredients")),
-                        "error" to "Recipe '$canonicalTarget' is not currently craftable with inventory items",
-                    )
-                }
-                val perCraft = resultStack.count.coerceAtLeast(1)
-                gameMode.handlePlaceRecipe(menu.containerId, recipe.id, count > perCraft)
-                gameMode.handleContainerInput(menu.containerId, 0, 0, ContainerInput.QUICK_MOVE, player)
-                return mapOf(
-                    "craftedCount" to perCraft,
-                    "batches" to 1,
-                    "outputItem" to canonicalTarget,
-                    "usedCraftingTable" to (menu is CraftingMenu),
-                    "usedRecipeBookFallback" to true,
-                    "remainingIngredients" to emptyMap<String, Int>(),
-                )
-            }
-        }
-        return mapOf(
-            "craftedCount" to 0,
-            "outputItem" to canonicalTarget,
-            "missing" to emptyList<Map<String, Any?>>(),
-            "error" to "No known or craftable recipe for '$canonicalTarget'",
-        )
-    }
-
-    private fun normalizeItemId(raw: String): String = raw.trim().lowercase(Locale.ENGLISH)
-
-    private fun canonicalItemId(normalized: String): String =
-        if (normalized.contains(':')) normalized else "minecraft:$normalized"
-}
-
-internal data class McpIngredientSpec(
-    val label: String,
-    val exactOrSet: Set<String>,
-) {
-    fun matches(itemId: String): Boolean = itemId in exactOrSet
-}
-
-internal data class McpCraftingRecipe(
-    val outputItemId: String,
-    val outputPerCraft: Int,
-    val width: Int,
-    val height: Int,
-    val cells: List<McpIngredientSpec?>,
-) {
-    val requires3x3: Boolean get() = width > 2 || height > 2
-}
-
-private object McpCraftingRecipes {
-
-    private val WOOD_TYPES = listOf(
-        "oak", "spruce", "birch", "jungle", "acacia", "dark_oak",
-        "mangrove", "cherry", "pale_oak",
-    )
-    private val NETHER_WOOD_TYPES = listOf("crimson", "warped")
-
-    private val ALL_PLANKS = (WOOD_TYPES + NETHER_WOOD_TYPES + "bamboo")
-        .mapTo(LinkedHashSet()) { "minecraft:${it}_planks" }
-    private val ANY_PLANKS = McpIngredientSpec("minecraft:oak_planks (any planks)", ALL_PLANKS)
-    private val ANY_COAL = McpIngredientSpec(
-        "minecraft:coal|charcoal",
-        setOf("minecraft:coal", "minecraft:charcoal"),
-    )
-    private val ANY_COBBLE = McpIngredientSpec(
-        "minecraft:cobblestone",
-        setOf("minecraft:cobblestone", "minecraft:cobbled_deepslate", "minecraft:blackstone"),
-    )
-
-    private fun exact(id: String): McpIngredientSpec {
-        val full = if (id.contains(':')) id else "minecraft:$id"
-        return McpIngredientSpec(full, setOf(full))
-    }
-
-    private val recipes: Map<String, McpCraftingRecipe> = buildMap {
-        registerWoodRecipes()
-        registerCoreSurvivalRecipes()
-        registerToolAndArmorRecipes()
-        registerBuildingBlockRecipes()
-    }
-
-    fun findRecipe(canonicalOutputId: String): McpCraftingRecipe? = recipes[canonicalOutputId]
-
-    private fun MutableMap<String, McpCraftingRecipe>.registerWoodRecipes() {
-        for (wood in WOOD_TYPES) {
-            val planks = "minecraft:${wood}_planks"
-            val logs = McpIngredientSpec(
-                "minecraft:${wood}_log",
-                setOf(
-                    "minecraft:${wood}_log",
-                    "minecraft:${wood}_wood",
-                    "minecraft:stripped_${wood}_log",
-                    "minecraft:stripped_${wood}_wood",
-                ),
-            )
-            put(planks, McpCraftingRecipe(planks, 4, 1, 1, listOf(logs)))
-            registerWoodFurniture(wood, exact(planks))
-        }
-        for (wood in NETHER_WOOD_TYPES) {
-            val planks = "minecraft:${wood}_planks"
-            val stems = McpIngredientSpec(
-                "minecraft:${wood}_stem",
-                setOf(
-                    "minecraft:${wood}_stem",
-                    "minecraft:${wood}_hyphae",
-                    "minecraft:stripped_${wood}_stem",
-                    "minecraft:stripped_${wood}_hyphae",
-                ),
-            )
-            put(planks, McpCraftingRecipe(planks, 4, 1, 1, listOf(stems)))
-            registerWoodFurniture(wood, exact(planks))
-        }
-        val bambooPlanks = "minecraft:bamboo_planks"
-        val bambooBlocks = McpIngredientSpec(
-            "minecraft:bamboo_block",
-            setOf("minecraft:bamboo_block", "minecraft:stripped_bamboo_block"),
-        )
-        put(bambooPlanks, McpCraftingRecipe(bambooPlanks, 2, 1, 1, listOf(bambooBlocks)))
-        registerWoodFurniture("bamboo", exact(bambooPlanks))
-    }
-
-    private fun MutableMap<String, McpCraftingRecipe>.registerWoodFurniture(
-        wood: String,
-        plank: McpIngredientSpec,
-    ) {
-        val stick = exact("stick")
-        put("minecraft:${wood}_door", McpCraftingRecipe("minecraft:${wood}_door", 3, 2, 3, listOf(plank, plank, plank, plank, plank, plank)))
-        put("minecraft:${wood}_slab", McpCraftingRecipe("minecraft:${wood}_slab", 6, 3, 1, listOf(plank, plank, plank)))
-        put("minecraft:${wood}_stairs", McpCraftingRecipe("minecraft:${wood}_stairs", 4, 3, 3, listOf(plank, null, null, plank, plank, null, plank, plank, plank)))
-        put("minecraft:${wood}_fence", McpCraftingRecipe("minecraft:${wood}_fence", 3, 3, 2, listOf(plank, stick, plank, plank, stick, plank)))
-        put("minecraft:${wood}_fence_gate", McpCraftingRecipe("minecraft:${wood}_fence_gate", 1, 3, 2, listOf(stick, plank, stick, stick, plank, stick)))
-        put("minecraft:${wood}_pressure_plate", McpCraftingRecipe("minecraft:${wood}_pressure_plate", 1, 2, 1, listOf(plank, plank)))
-        put("minecraft:${wood}_button", McpCraftingRecipe("minecraft:${wood}_button", 1, 1, 1, listOf(plank)))
-        if (wood != "crimson" && wood != "warped" && wood != "bamboo") {
-            put("minecraft:${wood}_boat", McpCraftingRecipe("minecraft:${wood}_boat", 1, 3, 2, listOf(plank, null, plank, plank, plank, plank)))
-        }
-    }
-
-    private fun MutableMap<String, McpCraftingRecipe>.registerCoreSurvivalRecipes() {
-        val stick = exact("stick")
-        put("minecraft:stick", McpCraftingRecipe("minecraft:stick", 4, 1, 2, listOf(ANY_PLANKS, ANY_PLANKS)))
-        put("minecraft:crafting_table", McpCraftingRecipe("minecraft:crafting_table", 1, 2, 2, listOf(ANY_PLANKS, ANY_PLANKS, ANY_PLANKS, ANY_PLANKS)))
-        put("minecraft:torch", McpCraftingRecipe("minecraft:torch", 4, 1, 2, listOf(ANY_COAL, stick)))
-        put("minecraft:chest", McpCraftingRecipe("minecraft:chest", 1, 3, 3, listOf(ANY_PLANKS, ANY_PLANKS, ANY_PLANKS, ANY_PLANKS, null, ANY_PLANKS, ANY_PLANKS, ANY_PLANKS, ANY_PLANKS)))
-        put("minecraft:furnace", McpCraftingRecipe("minecraft:furnace", 1, 3, 3, listOf(ANY_COBBLE, ANY_COBBLE, ANY_COBBLE, ANY_COBBLE, null, ANY_COBBLE, ANY_COBBLE, ANY_COBBLE, ANY_COBBLE)))
-        put("minecraft:ladder", McpCraftingRecipe("minecraft:ladder", 3, 3, 3, listOf(stick, null, stick, stick, stick, stick, stick, null, stick)))
-        put("minecraft:bread", McpCraftingRecipe("minecraft:bread", 1, 3, 1, listOf(exact("wheat"), exact("wheat"), exact("wheat"))))
-        put("minecraft:bucket", McpCraftingRecipe("minecraft:bucket", 1, 3, 2, listOf(exact("iron_ingot"), null, exact("iron_ingot"), null, exact("iron_ingot"), null)))
-        put("minecraft:shears", McpCraftingRecipe("minecraft:shears", 1, 2, 2, listOf(null, exact("iron_ingot"), exact("iron_ingot"), null)))
-        put("minecraft:flint_and_steel", McpCraftingRecipe("minecraft:flint_and_steel", 1, 2, 2, listOf(exact("iron_ingot"), null, null, exact("flint"))))
-        put("minecraft:shield", McpCraftingRecipe("minecraft:shield", 1, 3, 3, listOf(ANY_PLANKS, exact("iron_ingot"), ANY_PLANKS, ANY_PLANKS, ANY_PLANKS, ANY_PLANKS, null, ANY_PLANKS, null)))
-    }
-
-    private fun MutableMap<String, McpCraftingRecipe>.registerToolAndArmorRecipes() {
-        registerToolSet("wooden", ANY_PLANKS)
-        registerToolSet("stone", ANY_COBBLE)
-        registerToolSet("iron", exact("iron_ingot"))
-        registerToolSet("golden", exact("gold_ingot"))
-        registerToolSet("diamond", exact("diamond"))
-        registerArmorSet("iron", exact("iron_ingot"))
-        registerArmorSet("diamond", exact("diamond"))
-    }
-
-    private fun MutableMap<String, McpCraftingRecipe>.registerToolSet(tier: String, mat: McpIngredientSpec) {
-        val stick = exact("stick")
-        put("minecraft:${tier}_pickaxe", McpCraftingRecipe("minecraft:${tier}_pickaxe", 1, 3, 3, listOf(mat, mat, mat, null, stick, null, null, stick, null)))
-        put("minecraft:${tier}_axe", McpCraftingRecipe("minecraft:${tier}_axe", 1, 2, 3, listOf(mat, mat, mat, stick, null, stick)))
-        put("minecraft:${tier}_shovel", McpCraftingRecipe("minecraft:${tier}_shovel", 1, 1, 3, listOf(mat, stick, stick)))
-        put("minecraft:${tier}_sword", McpCraftingRecipe("minecraft:${tier}_sword", 1, 1, 3, listOf(mat, mat, stick)))
-        put("minecraft:${tier}_hoe", McpCraftingRecipe("minecraft:${tier}_hoe", 1, 2, 3, listOf(mat, mat, null, stick, null, stick)))
-    }
-
-    private fun MutableMap<String, McpCraftingRecipe>.registerArmorSet(tier: String, mat: McpIngredientSpec) {
-        put("minecraft:${tier}_helmet", McpCraftingRecipe("minecraft:${tier}_helmet", 1, 3, 2, listOf(mat, mat, mat, mat, null, mat)))
-        put("minecraft:${tier}_chestplate", McpCraftingRecipe("minecraft:${tier}_chestplate", 1, 3, 3, listOf(mat, null, mat, mat, mat, mat, mat, mat, mat)))
-        put("minecraft:${tier}_leggings", McpCraftingRecipe("minecraft:${tier}_leggings", 1, 3, 3, listOf(mat, mat, mat, mat, null, mat, mat, null, mat)))
-        put("minecraft:${tier}_boots", McpCraftingRecipe("minecraft:${tier}_boots", 1, 3, 2, listOf(mat, null, mat, mat, null, mat)))
-    }
-
-    private fun MutableMap<String, McpCraftingRecipe>.registerBuildingBlockRecipes() {
-        val cobble = exact("cobblestone")
-        val stone = exact("stone")
-        put("minecraft:cobblestone_slab", McpCraftingRecipe("minecraft:cobblestone_slab", 6, 3, 1, listOf(cobble, cobble, cobble)))
-        put("minecraft:cobblestone_stairs", McpCraftingRecipe("minecraft:cobblestone_stairs", 4, 3, 3, listOf(cobble, null, null, cobble, cobble, null, cobble, cobble, cobble)))
-        put("minecraft:cobblestone_wall", McpCraftingRecipe("minecraft:cobblestone_wall", 6, 3, 2, listOf(cobble, cobble, cobble, cobble, cobble, cobble)))
-        put("minecraft:stone_slab", McpCraftingRecipe("minecraft:stone_slab", 6, 3, 1, listOf(stone, stone, stone)))
-        put("minecraft:stone_stairs", McpCraftingRecipe("minecraft:stone_stairs", 4, 3, 3, listOf(stone, null, null, stone, stone, null, stone, stone, stone)))
-        put("minecraft:stone_bricks", McpCraftingRecipe("minecraft:stone_bricks", 4, 2, 2, listOf(stone, stone, stone, stone)))
-        put("minecraft:white_bed", McpCraftingRecipe("minecraft:white_bed", 1, 3, 2, listOf(exact("white_wool"), exact("white_wool"), exact("white_wool"), ANY_PLANKS, ANY_PLANKS, ANY_PLANKS)))
     }
 }

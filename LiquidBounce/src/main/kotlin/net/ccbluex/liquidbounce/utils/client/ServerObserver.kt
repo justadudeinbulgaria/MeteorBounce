@@ -18,6 +18,8 @@
  */
 package net.ccbluex.liquidbounce.utils.client
 
+import com.mojang.brigadier.tree.ArgumentCommandNode
+import com.mojang.brigadier.tree.CommandNode
 import net.ccbluex.fastutil.objectRBTreeSetOf
 import net.ccbluex.liquidbounce.api.thirdparty.IpInfoApi
 import net.ccbluex.liquidbounce.config.types.list.Tagged
@@ -36,33 +38,52 @@ import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatScorer
 import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatSignals
 import net.ccbluex.liquidbounce.frankenstein.anticheat.PingSample
 import net.ccbluex.liquidbounce.frankenstein.anticheat.SetbackHint
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecStatusFeed
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.PassiveFingerprintAnalyzer
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.PingStreamAnalysis
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerContextSnapshot
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerPosture
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerSoftware
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecCounters
 import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention.FIRST_PRIORITY
 import net.ccbluex.liquidbounce.utils.text.asPlainText
+import net.fabricmc.fabric.impl.networking.CommonRegisterPayload
+import net.fabricmc.fabric.impl.networking.CommonVersionPayload
+import net.fabricmc.fabric.impl.networking.RegistrationPayload
 import net.minecraft.ChatFormatting
 import net.minecraft.client.gui.screens.ConnectScreen
 import net.minecraft.client.gui.screens.TitleScreen
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen
 import net.minecraft.client.multiplayer.ServerData
 import net.minecraft.client.multiplayer.resolver.ServerAddress
+import net.minecraft.commands.synchronization.SuggestionProviders
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket
 import net.minecraft.network.protocol.common.ClientboundPingPacket
+import net.minecraft.network.protocol.common.custom.BrandPayload
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.network.protocol.configuration.ClientboundSelectKnownPacks
 import net.minecraft.network.protocol.game.ClientboundCommandSuggestionsPacket
 import net.minecraft.network.protocol.game.ClientboundCommandsPacket
 import net.minecraft.network.protocol.game.ClientboundLoginPacket
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket
+import net.minecraft.network.protocol.game.ClientboundStartConfigurationPacket
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket
 import net.minecraft.network.protocol.game.ServerboundCommandSuggestionPacket
 import net.minecraft.network.protocol.login.ClientboundHelloPacket
 import net.minecraft.resources.Identifier
+import net.minecraft.server.packs.repository.KnownPack
 import java.net.InetAddress
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.Locale
 import java.util.NavigableSet
 import java.util.concurrent.ConcurrentSkipListSet
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.random.Random
 import kotlin.time.Duration
 
+@Suppress("TooManyFunctions")
 object ServerObserver : EventListener {
 
     @Suppress("SpellCheckingInspection")
@@ -98,6 +119,19 @@ object ServerObserver : EventListener {
     @Volatile
     var isCapturingTransactions = false
 
+    @Volatile
+    var serverContext: ServerContextSnapshot = ServerContextSnapshot()
+    @Volatile
+    var opSecContextBridge: (() -> OpSecStatusFeed)? = null
+    @Volatile
+    var onServerContextUpdated: ((ServerContextSnapshot) -> Unit)? = null
+
+    val activeEndpointKey: String
+        get() = contextTracker.activeEndpointKey.ifEmpty { serverContext.endpointKey }
+
+    val previousEndpointKey: String?
+        get() = contextTracker.previousEndpointKey
+
     private const val MAX_PING_HISTORY = 32
     private const val INITIAL_PING_LIMIT = 8
     private const val MAX_CHAT_HINTS = 8
@@ -106,6 +140,7 @@ object ServerObserver : EventListener {
     private const val PING_NOTIFY_INTERVAL = 64
 
     private val signalLock = Any()
+    private val contextTracker = ServerContextTracker(signalLock)
     private val pingHistoryDeque = ArrayDeque<PingSample>(MAX_PING_HISTORY)
     private val initialPingsBuffer = mutableListOf<PingSample>()
     private val commandRootsSet = LinkedHashSet<String>()
@@ -144,10 +179,7 @@ object ServerObserver : EventListener {
 
     val onSignalsUpdated: CopyOnWriteArrayList<() -> Unit> = CopyOnWriteArrayList()
 
-    // defines how many packets are recorded to get the average
     private const val AVERAGE_OF = 15
-
-    // stores last intervals between WorldTimeUpdateS2CPackets
     private val intervals = ArrayDeque<Double>(AVERAGE_OF + 1)
     private val chronometer = Chronometer()
     @Volatile
@@ -177,8 +209,15 @@ object ServerObserver : EventListener {
 
     @Suppress("unused")
     private val handleServerConnect = handler<ServerConnectEvent> { event ->
-        this.serverInfo = event.serverInfo
-        this.serverAddress = event.address
+        synchronized(signalLock) {
+            this.serverInfo = event.serverInfo
+            this.serverAddress = event.address
+            this.payloadChannels.clear()
+            this.cachedServerBrand = null
+            this.cachedIsSingleplayer = false
+            contextTracker.onServerConnectLocked(event.address)
+        }
+        refreshServerContext()
     }
 
     /**
@@ -205,9 +244,6 @@ object ServerObserver : EventListener {
      * Requests completions for all given commands.
      * This is an exploit for servers that block the `/plugins` command.
      *
-     * Plugins will add themselves to the command suggestions list with a prefix like `/pluginname:command`.
-     * This can be used to get a list of plugins on the server.
-     *
      * @see [ServerboundCommandSuggestionPacket]
      * @see [ModulePlugins]
      */
@@ -215,10 +251,6 @@ object ServerObserver : EventListener {
         this.plugins = null
         val completionId = Random.nextInt(0, 32767)
         network.send(ServerboundCommandSuggestionPacket(completionId, "/"))
-        /**
-         * Server sends a command suggestions packet with a list of commands.
-         * These commands are usually prefixed with the plugin name and a colon.
-         */
         val packet = waitMatchesWithTimeout<PacketEvent>(timeout, priority = FIRST_PRIORITY) {
             it.packet is ClientboundCommandSuggestionsPacket && it.packet.id == completionId
         }?.packet ?: return false
@@ -227,12 +259,14 @@ object ServerObserver : EventListener {
 
         this.plugins = packet.toSuggestions().list.mapNotNullTo(objectRBTreeSetOf()) { cmd ->
             val command = cmd.text.split(':')
-
             if (command.size > 1) {
                 command[0].replace("/", "")
             } else {
                 null
             }
+        }
+        synchronized(signalLock) {
+            contextTracker.bumpGenerationLocked()
         }
         notifySignalsUpdated()
         return !this.plugins.isNullOrEmpty()
@@ -241,8 +275,6 @@ object ServerObserver : EventListener {
     suspend fun requestHostingInformation() {
         val hostAddress: String = this.serverAddress?.host ?: return
         val ipAddress: InetAddress = try {
-            // If it's already an IP address, it will parse it directly
-            // If it's a domain name, it will resolve it to an IP address
             InetAddress.getByName(hostAddress)
         } catch (e: Exception) {
             logger.error("Failed to resolve host address: $hostAddress", e)
@@ -257,10 +289,6 @@ object ServerObserver : EventListener {
     @Suppress("unused")
     private val packetObserver = handler<PacketEvent> { event ->
         when (val packet = event.packet) {
-            /**
-             * The world time update packet should be sent once every second.
-             * This allows us to calculate the TPS (ticks per second) of the server.
-             */
             is ClientboundSetTimePacket -> {
                 if (wasDisconnected && intervals.isEmpty()) {
                     wasDisconnected = false
@@ -287,28 +315,25 @@ object ServerObserver : EventListener {
                 }
             }
 
-            /**
-             * Server version detection reading the version from the server resource pack which
-             * is not being spoofed by anything at the moment. Most realiable way to detect the version
-             * of the server even when it spoofs the brand.
-             *
-             * @author nekosarekawaii
-             */
             is ClientboundSelectKnownPacks -> {
-                for (knownPack in packet.knownPacks()) {
-                    if (knownPack.isVanilla && knownPack.id() == "core") { // Works for 1.20.5+ servers
+                val packs = packet.knownPacks()
+                for (knownPack in packs) {
+                    if (knownPack.isVanilla && knownPack.id() == "core") {
                         this.serverVersion = knownPack.version()
                         break
                     }
                 }
+                contextTracker.onSelectKnownPacks(packs)
+                refreshServerContext()
             }
 
-            /**
-             * Server sents a hello packet with the server id and public key,
-             * as well as if the server is cracked or not.
-             */
+            is ClientboundStartConfigurationPacket -> {
+                this.payloadChannels.clear()
+                this.cachedServerBrand = null
+                contextTracker.onStartConfiguration()
+            }
+
             is ClientboundHelloPacket -> {
-                // The Server ID is not often present and likely reserved for official servers.
                 if (packet.serverId.isNotEmpty()) {
                     this.serverId = packet.serverId
                 }
@@ -319,12 +344,18 @@ object ServerObserver : EventListener {
                 }
             }
 
-            /**
-             * Watches for the payload channels that are being used by the server.
-             */
             is ClientboundCustomPayloadPacket -> {
                 val payload = packet.payload
-                if (payloadChannels.add(payload.type().id)) {
+                val addedChannel = payloadChannels.add(payload.type().id)
+                val brand = (payload as? BrandPayload)?.brand()
+                if (brand != null) {
+                    cachedServerBrand = brand
+                }
+                val decodedChanged = contextTracker.onCustomPayload(payload)
+                if (addedChannel || decodedChanged) {
+                    if (!decodedChanged) {
+                        synchronized(signalLock) { contextTracker.bumpGenerationLocked() }
+                    }
                     notifySignalsUpdated()
                 }
             }
@@ -332,12 +363,13 @@ object ServerObserver : EventListener {
             is ClientboundPingPacket -> handlePingPacket(packet)
 
             is ClientboundLoginPacket -> {
+                val singleplayerNow = runCatching { mc.hasSingleplayerServer() || mc.isLocalServer }.getOrDefault(false)
                 this.plugins = null
                 this.payloadChannels.clear()
-                this.cachedServerBrand = null
-                this.cachedIsSingleplayer = false
                 this.cachedCurrentServerIp = null
                 synchronized(signalLock) {
+                    this.cachedIsSingleplayer = cachedIsSingleplayer || singleplayerNow
+                    cachedServerBrand = contextTracker.configServerBrand
                     transactions.clear()
                     pingHistoryDeque.clear()
                     initialPingsBuffer.clear()
@@ -349,6 +381,7 @@ object ServerObserver : EventListener {
                     noPingGraceNotified = false
                     isCapturingTransactions = true
                     loginTimestampMs = System.currentTimeMillis()
+                    contextTracker.onLoginLocked(packet)
                 }
                 this.pendingCommandRootCapture = true
                 this.isConnectedSession = true
@@ -356,8 +389,6 @@ object ServerObserver : EventListener {
             }
 
             is ClientboundCommandsPacket -> {
-                // Schedule passive command-root capture on the next render tick after MC 26.2 PacketProcessor
-                // has applied the incoming command tree to mc.connection.commands.
                 this.pendingCommandRootCapture = true
             }
 
@@ -371,14 +402,13 @@ object ServerObserver : EventListener {
                                 chatHintsDeque.removeFirst()
                             }
                             chatHintsDeque.addLast(matched)
+                            contextTracker.bumpGenerationLocked()
                         }
                         notifySignalsUpdated()
                     }
                 }
             }
-
         }
-
     }
 
     @Suppress("unused")
@@ -392,23 +422,31 @@ object ServerObserver : EventListener {
         val metadataChanged = nextBrand != cachedServerBrand ||
             singleplayer != cachedIsSingleplayer ||
             nextServerIp != cachedCurrentServerIp
-        cachedServerBrand = nextBrand
-        cachedIsSingleplayer = singleplayer
-        cachedCurrentServerIp = nextServerIp
+        if (metadataChanged) {
+            synchronized(signalLock) {
+                cachedServerBrand = nextBrand
+                cachedIsSingleplayer = singleplayer
+                cachedCurrentServerIp = nextServerIp
+                contextTracker.bumpGenerationLocked()
+            }
+        }
 
         if (pendingCommandRootCapture) {
             pendingCommandRootCapture = false
-            val liveRoots = conn.commands.root.children.mapTo(LinkedHashSet()) { it.name }
-            val changed = synchronized(signalLock) {
+            val rootNode = conn.commands.root
+            val liveRoots = rootNode.children.mapTo(LinkedHashSet()) { it.name }
+            val namespacesChanged = contextTracker.captureCommandNamespaces(rootNode)
+            val rootsChanged = synchronized(signalLock) {
                 if (liveRoots != commandRootsSet) {
                     commandRootsSet.clear()
                     commandRootsSet.addAll(liveRoots)
+                    contextTracker.bumpGenerationLocked()
                     true
                 } else {
                     false
                 }
             }
-            if (changed) {
+            if (rootsChanged || namespacesChanged || metadataChanged) {
                 notifySignalsUpdated()
             }
         } else if (metadataChanged) {
@@ -416,6 +454,10 @@ object ServerObserver : EventListener {
         }
 
         val now = System.currentTimeMillis()
+        if (contextTracker.consumeProbeWindowExpired(singleplayer, loginTimestampMs, now)) {
+            refreshServerContext()
+        }
+
         val graceExpired = synchronized(signalLock) {
             val elapsed = if (loginTimestampMs > 0L) now - loginTimestampMs else 0L
             if (!singleplayer &&
@@ -425,6 +467,7 @@ object ServerObserver : EventListener {
                 elapsed >= AntiCheatSignals.NO_PING_GRACE_MS
             ) {
                 noPingGraceNotified = true
+                contextTracker.bumpGenerationLocked()
                 true
             } else {
                 false
@@ -438,37 +481,88 @@ object ServerObserver : EventListener {
 
     @Suppress("unused")
     private val disconnectHandler = handler<DisconnectEvent> {
-        this.isConnectedSession = false
-        this.pendingCommandRootCapture = false
-        this.cachedServerBrand = null
-        this.cachedIsSingleplayer = false
-        this.cachedCurrentServerIp = null
-        this.wasDisconnected = true
-        this.intervals.clear()
-        this.tps = Double.NaN
-        // Do NOT set to NULL because we need to keep the server address for reconnecting
-        // this.serverInfo = null
-        this.serverVersion = null
-        this.plugins = null
-        this.serverAddress = null
-        this.hostingInformation = null
-        this.serverId = null
-        this.serverType = null
-        this.payloadChannels.clear()
         synchronized(signalLock) {
-            this.transactions.clear()
-            this.pingHistoryDeque.clear()
-            this.initialPingsBuffer.clear()
-            this.commandRootsSet.clear()
-            this.chatHintsDeque.clear()
-            this.setbackHintsDeque.clear()
-            this.totalPingsReceived = 0
-            this.notifiedInitialTransactions = false
-            this.noPingGraceNotified = false
-            this.isCapturingTransactions = false
-            this.loginTimestampMs = 0L
+            this.isConnectedSession = false
+            this.cachedIsSingleplayer = false
+            // Do NOT clear serverInfo because we need to keep the server address for reconnecting
+            this.serverAddress = null
+            clearSessionSignalsLocked()
+            contextTracker.onDisconnectLocked()
         }
         notifySignalsUpdated()
+    }
+
+    /**
+     * Marks an in-memory integrated singleplayer connection immediately (e.g. during
+     * Configuration phase before `ClientboundLoginPacket`), keeping singleplayer exempt
+     * from multiplayer OpSec/Hardened-AC restrictions.
+     */
+    fun markMemoryConnection() {
+        if (cachedIsSingleplayer && serverContext.isSingleplayer) return
+        synchronized(signalLock) {
+            this.cachedIsSingleplayer = true
+            this.isConnectedSession = true
+            contextTracker.bumpGenerationLocked()
+        }
+        refreshServerContext()
+    }
+
+    /**
+     * Reports the passively inferred server enchantment RNG mode (e.g. `PAPER_SHARED_RNG`
+     * vs `VANILLA_48BIT_SYNC`) into the unified [serverContext].
+     */
+    fun reportEnchantMode(modeName: String) {
+        if (contextTracker.reportEnchantMode(modeName)) {
+            notifySignalsUpdated()
+        }
+    }
+
+    /**
+     * Records the destination host and port of an incoming transfer target so cache
+     * isolation, cookie guards, and [serverContext] track the target endpoint.
+     */
+    fun recordTransferTarget(host: String, port: Int) {
+        if (contextTracker.recordTransferTarget(host, port)) {
+            refreshServerContext()
+        }
+    }
+
+    /**
+     * Atomically resets all per-server session signals on a main-thread `ClientboundTransferPacket`,
+     * advances [ServerContextSnapshot.sessionTransferEpoch], updates [activeEndpointKey] to the
+     * normalized transfer target, clears [previousEndpointKey], and resets per-session [OpSecCounters].
+     */
+    fun recordTransferReset(targetHost: String, targetPort: Int) {
+        val trimmedHost = targetHost.trim()
+        synchronized(signalLock) {
+            clearSessionSignalsLocked()
+            this.serverInfo = null
+            this.serverAddress = trimmedHost.takeIf { it.isNotEmpty() }?.let { ServerAddress(it, targetPort) }
+            this.isConnectedSession = true
+            this.cachedIsSingleplayer = false
+            contextTracker.onTransferResetLocked(targetHost, targetPort)
+        }
+        runCatching { OpSecCounters.resetSession() }
+        refreshServerContext()
+    }
+
+    /**
+     * Recomputes the immutable [serverContext] snapshot from all passively collected signals
+     * and publishes it monotonically (never allowing a stale concurrent snapshot to overwrite
+     * a newer generation).
+     */
+    fun refreshServerContext() {
+        val generated = contextTracker.buildSnapshot(
+            inputsProvider = ::snapshotObserverInputsLocked,
+            bridge = opSecContextBridge,
+            antiCheatScorer = ::scoreActiveAntiCheat
+        )
+        contextTracker.publishSnapshot(
+            generated = generated,
+            getCurrent = { serverContext },
+            setCurrent = { serverContext = it },
+            callback = onServerContextUpdated
+        )
     }
 
     /**
@@ -480,6 +574,7 @@ object ServerObserver : EventListener {
                 setbackHintsDeque.removeFirst()
             }
             setbackHintsDeque.addLast(hint)
+            contextTracker.bumpGenerationLocked()
         }
         notifySignalsUpdated()
     }
@@ -495,29 +590,21 @@ object ServerObserver : EventListener {
         val nowMs = System.currentTimeMillis()
         val onRenderThread = runCatching { mc.isSameThread }.getOrDefault(false)
         val hasLiveConnection = !onRenderThread || runCatching { mc.connection != null }.getOrDefault(false)
-
-        val loginTs: Long
-        val pings: List<PingSample>
-        val initialPings: List<PingSample>
-        val storedRoots: Set<String>
-        val chats: List<String>
-        val setbacks: List<SetbackHint>
-        synchronized(signalLock) {
-            loginTs = loginTimestampMs
-            pings = pingHistoryDeque.toList()
-            initialPings = initialPingsBuffer.toList()
-            storedRoots = commandRootsSet.toSet()
-            chats = chatHintsDeque.toList()
-            setbacks = setbackHintsDeque.toList()
+        val snapshot = synchronized(signalLock) {
+            RawAntiCheatSnapshot(
+                loginTs = loginTimestampMs,
+                pings = pingHistoryDeque.toList(),
+                initialPings = initialPingsBuffer.toList(),
+                storedRoots = commandRootsSet.toSet(),
+                decodedChannels = contextTracker.decodedChannelsLocked(),
+                chats = chatHintsDeque.toList(),
+                setbacks = setbackHintsDeque.toList()
+            )
         }
 
         val overrideAddress = addressOverride?.takeIf { it.isNotBlank() }
-        if (!isConnectedSession || loginTs == 0L || !hasLiveConnection) {
-            return AntiCheatSignals(
-                serverAddress = overrideAddress,
-                manualOverride = manualOverride,
-                nowMs = nowMs
-            )
+        if (!isConnectedSession || snapshot.loginTs == 0L || !hasLiveConnection) {
+            return AntiCheatSignals(serverAddress = overrideAddress, manualOverride = manualOverride, nowMs = nowMs)
         }
 
         val singleplayer = if (onRenderThread) {
@@ -531,26 +618,29 @@ object ServerObserver : EventListener {
             cachedServerBrand
         }
         val liveIp = if (onRenderThread) runCatching { mc.currentServer?.ip }.getOrNull() else null
-        val roots = if (storedRoots.isEmpty() && onRenderThread) {
+        val roots = if (snapshot.storedRoots.isEmpty() && onRenderThread) {
             runCatching {
                 mc.connection?.commands?.root?.children?.mapTo(LinkedHashSet()) { it.name }.orEmpty()
             }.getOrDefault(emptySet())
         } else {
-            storedRoots
+            snapshot.storedRoots
+        }
+        val mergedChannels = payloadChannels.mapTo(LinkedHashSet()) { it.toString() }.apply {
+            addAll(snapshot.decodedChannels)
         }
 
         return AntiCheatSignals(
             serverAddress = overrideAddress ?: liveIp ?: cachedCurrentServerIp ?: serverAddress?.host ?: serverInfo?.ip,
             serverBrand = brand,
             isSingleplayer = singleplayer,
-            payloadChannels = payloadChannels.mapTo(LinkedHashSet()) { it.toString() },
-            pingHistory = pings,
-            initialPings = initialPings,
+            payloadChannels = mergedChannels,
+            pingHistory = snapshot.pings,
+            initialPings = snapshot.initialPings,
             commandRoots = roots,
             plugins = plugins?.toSet().orEmpty(),
-            setbackHints = setbacks,
-            chatHints = chats,
-            connectedDurationMs = (nowMs - loginTs).coerceAtLeast(0L),
+            setbackHints = snapshot.setbacks,
+            chatHints = snapshot.chats,
+            connectedDurationMs = (nowMs - snapshot.loginTs).coerceAtLeast(0L),
             manualOverride = manualOverride,
             nowMs = nowMs
         )
@@ -562,9 +652,10 @@ object ServerObserver : EventListener {
     fun analyzeAntiCheat(
         addressOverride: String? = null,
         manualOverride: AntiCheatProfile? = null
-    ): AntiCheatReport = AntiCheatScorer.score(
-        collectAntiCheatSignals(addressOverride = addressOverride, manualOverride = manualOverride)
-    )
+    ): AntiCheatReport {
+        val signals = collectAntiCheatSignals(addressOverride = addressOverride, manualOverride = manualOverride)
+        return AntiCheatScorer.score(signals, serverContext.takeIf { isConnectedSession })
+    }
 
     /**
      * Legacy string summary delegating to the multi-signal [AntiCheatScorer].
@@ -578,10 +669,53 @@ object ServerObserver : EventListener {
         }
     }
 
+    private fun clearSessionSignalsLocked() {
+        this.pendingCommandRootCapture = false
+        this.cachedServerBrand = null
+        this.cachedCurrentServerIp = null
+        this.wasDisconnected = true
+        this.intervals.clear()
+        this.tps = Double.NaN
+        this.serverVersion = null
+        this.plugins = null
+        this.hostingInformation = null
+        this.serverId = null
+        this.serverType = null
+        this.payloadChannels.clear()
+        this.transactions.clear()
+        this.pingHistoryDeque.clear()
+        this.initialPingsBuffer.clear()
+        this.commandRootsSet.clear()
+        this.chatHintsDeque.clear()
+        this.setbackHintsDeque.clear()
+        this.totalPingsReceived = 0
+        this.notifiedInitialTransactions = false
+        this.noPingGraceNotified = false
+        this.isCapturingTransactions = false
+        this.loginTimestampMs = 0L
+    }
+
+    private fun snapshotObserverInputsLocked(): ObserverInputs = ObserverInputs(
+        connected = isConnectedSession,
+        loginTs = loginTimestampMs,
+        cachedSingleplayer = cachedIsSingleplayer,
+        cachedBrand = cachedServerBrand,
+        cachedServerIp = cachedCurrentServerIp,
+        serverAddress = serverAddress,
+        serverInfoIp = serverInfo?.ip,
+        serverVersion = serverVersion
+    )
+
+    private fun scoreActiveAntiCheat(prelim: ServerContextSnapshot): String? {
+        val signals = collectAntiCheatSignals()
+        return AntiCheatScorer.score(signals, prelim).detectedProfile.takeIf { it.isRealAntiCheat }?.displayName
+    }
+
     private fun handlePingPacket(packet: ClientboundPingPacket) {
         val sample = PingSample(id = packet.id, timestampMs = System.currentTimeMillis())
         var triggerModuleCompleted = false
         var shouldNotify = false
+        var shouldRefreshContext = false
 
         synchronized(signalLock) {
             isCapturingTransactions = true
@@ -590,11 +724,9 @@ object ServerObserver : EventListener {
                 pingHistoryDeque.removeFirst()
             }
             pingHistoryDeque.addLast(sample)
-
             if (initialPingsBuffer.size < INITIAL_PING_LIMIT) {
                 initialPingsBuffer.add(sample)
             }
-
             if (transactions.size >= MAX_PING_HISTORY) {
                 transactions.removeAt(0)
             }
@@ -613,17 +745,20 @@ object ServerObserver : EventListener {
                 totalPingsReceived == 20 ||
                 totalPingsReceived == MAX_PING_HISTORY ||
                 totalPingsReceived % PING_NOTIFY_INTERVAL == 0
+            shouldRefreshContext = contextTracker.recordPingLocked(sample, totalPingsReceived)
         }
 
         if (triggerModuleCompleted) {
             mc.execute { ModuleAntiCheatDetect.completed() }
         }
-        if (shouldNotify) {
-            notifySignalsUpdated()
+        when {
+            shouldNotify -> notifySignalsUpdated()
+            shouldRefreshContext -> refreshServerContext()
         }
     }
 
     private fun notifySignalsUpdated() {
+        refreshServerContext()
         for (listener in onSignalsUpdated) {
             runCatching { listener() }
         }
@@ -644,3 +779,463 @@ object ServerObserver : EventListener {
     }
 
 }
+
+@Suppress("TooManyFunctions")
+private class ServerContextTracker(private val lock: Any) {
+
+    private val streamPingHistory = ArrayDeque<PingSample>(MAX_STREAM_PING_HISTORY)
+    private val knownPacksOffered = mutableListOf<String>()
+    private val decodedServerChannels = LinkedHashSet<String>()
+    private val commandNamespaces = LinkedHashSet<String>()
+    private val callbackDepth = ThreadLocal.withInitial { 0 }
+    private val publishLock = Any()
+
+    private var stateGeneration = 0L
+    private var lastPublishedGeneration = -1L
+    private var transferEpoch = 0L
+    private var loginOnlineMode: Boolean? = null
+    private var loginEnforcesSecureChat = false
+    private var loginReducedDebugInfo = false
+    private var loginChunkRadius = 0
+    private var loginSimulationDistance = 0
+    private var reportedEnchantMode: String? = null
+    private var pendingTransferEndpointKey: String? = null
+    private var probeWindowExpiredNotified = false
+
+    @Volatile
+    var activeEndpointKey: String = ""
+        private set
+    @Volatile
+    var previousEndpointKey: String? = null
+        private set
+    @Volatile
+    var configServerBrand: String? = null
+        private set
+
+    fun bumpGenerationLocked() {
+        stateGeneration++
+    }
+
+    fun onServerConnectLocked(address: ServerAddress) {
+        val normalized = PassiveFingerprintAnalyzer.normalizeEndpointKey(formatHostPort(address.host, address.port))
+        activeEndpointKey = normalized
+        previousEndpointKey = null
+        pendingTransferEndpointKey = null
+        clearContextFieldsLocked()
+        stateGeneration++
+    }
+
+    fun onSelectKnownPacks(packs: List<KnownPack>) {
+        val formatted = packs.map { "${it.namespace()}:${it.id()}@${it.version()}" }
+        synchronized(lock) {
+            knownPacksOffered.clear()
+            knownPacksOffered.addAll(formatted)
+            stateGeneration++
+        }
+    }
+
+    fun onStartConfiguration() {
+        synchronized(lock) {
+            knownPacksOffered.clear()
+            decodedServerChannels.clear()
+            reportedEnchantMode = null
+            configServerBrand = null
+            stateGeneration++
+        }
+    }
+
+    fun onCustomPayload(payload: CustomPacketPayload): Boolean = synchronized(lock) {
+        val changed = when (payload) {
+            is BrandPayload -> {
+                val brand = payload.brand()
+                (configServerBrand != brand).also { configServerBrand = brand }
+            }
+            is RegistrationPayload -> {
+                val ids = payload.channels().map { it.toString() }
+                if (payload.type() == RegistrationPayload.UNREGISTER) {
+                    decodedServerChannels.removeAll(ids.toSet())
+                } else {
+                    decodedServerChannels.addAll(ids)
+                }
+            }
+            is CommonRegisterPayload -> decodedServerChannels.addAll(payload.channels().map { it.toString() })
+            is CommonVersionPayload -> decodedServerChannels.add(payload.type().id.toString())
+            else -> {
+                val idStr = payload.type().id.toString()
+                idStr !in wrapperChannelIds && decodedServerChannels.add(idStr)
+            }
+        }
+        if (changed) stateGeneration++
+        changed
+    }
+
+    fun onLoginLocked(packet: ClientboundLoginPacket) {
+        streamPingHistory.clear()
+        commandNamespaces.clear()
+        probeWindowExpiredNotified = false
+        transferEpoch++
+        reportedEnchantMode = null
+        loginEnforcesSecureChat = packet.enforcesSecureChat()
+        loginOnlineMode = packet.onlineMode()
+        loginReducedDebugInfo = packet.reducedDebugInfo()
+        loginChunkRadius = packet.chunkRadius()
+        loginSimulationDistance = packet.simulationDistance()
+        stateGeneration++
+    }
+
+    fun onDisconnectLocked() {
+        streamPingHistory.clear()
+        clearContextFieldsLocked()
+        previousEndpointKey = null
+        val pendingTransfer = pendingTransferEndpointKey
+        if (pendingTransfer != null) {
+            activeEndpointKey = pendingTransfer
+            pendingTransferEndpointKey = null
+        } else {
+            activeEndpointKey = ""
+        }
+        stateGeneration++
+    }
+
+    fun onTransferResetLocked(targetHost: String, targetPort: Int) {
+        val normalized = PassiveFingerprintAnalyzer.normalizeEndpointKey(formatHostPort(targetHost, targetPort))
+        streamPingHistory.clear()
+        clearContextFieldsLocked()
+        transferEpoch++
+        activeEndpointKey = normalized
+        pendingTransferEndpointKey = normalized.takeIf { it.isNotEmpty() }
+        previousEndpointKey = null
+        stateGeneration++
+    }
+
+    fun recordPingLocked(sample: PingSample, totalPings: Int): Boolean {
+        if (streamPingHistory.size >= MAX_STREAM_PING_HISTORY) {
+            streamPingHistory.removeFirst()
+        }
+        streamPingHistory.addLast(sample)
+        stateGeneration++
+        return totalPings in earlyContextPingMarks || (totalPings <= 40 && totalPings % 5 == 0)
+    }
+
+    fun decodedChannelsLocked(): Set<String> = decodedServerChannels.toSet()
+
+    fun reportEnchantMode(modeName: String): Boolean {
+        val normalized = modeName.trim().ifEmpty { null }
+        return synchronized(lock) {
+            val diff = reportedEnchantMode != normalized
+            reportedEnchantMode = normalized
+            if (diff) stateGeneration++
+            diff
+        }
+    }
+
+    fun recordTransferTarget(host: String, port: Int): Boolean {
+        val normalized = PassiveFingerprintAnalyzer.normalizeEndpointKey(formatHostPort(host, port))
+        if (normalized.isEmpty()) return false
+        synchronized(lock) {
+            if (activeEndpointKey.isNotEmpty() && activeEndpointKey != normalized) {
+                previousEndpointKey = activeEndpointKey
+            }
+            activeEndpointKey = normalized
+            pendingTransferEndpointKey = normalized
+            stateGeneration++
+        }
+        return true
+    }
+
+    fun consumeProbeWindowExpired(singleplayer: Boolean, loginTs: Long, nowMs: Long): Boolean = synchronized(lock) {
+        val elapsed = if (loginTs > 0L) nowMs - loginTs else 0L
+        val expired = !singleplayer &&
+            !probeWindowExpiredNotified &&
+            loginTs > 0L &&
+            elapsed >= PassiveFingerprintAnalyzer.JOIN_PROBE_WINDOW_MS
+        if (expired) {
+            probeWindowExpiredNotified = true
+            stateGeneration++
+        }
+        expired
+    }
+
+    fun captureCommandNamespaces(root: CommandNode<*>): Boolean {
+        val namespaces = LinkedHashSet<String>()
+        val visited = Collections.newSetFromMap(IdentityHashMap<CommandNode<*>, Boolean>())
+        val queue = ArrayDeque<CommandNode<*>>()
+
+        for (child in root.children) {
+            child.name.takeIf { ':' in it }?.substringBefore(':')?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { namespaces.add(it) }
+            if (visited.add(child)) queue.addLast(child)
+        }
+
+        while (queue.isNotEmpty() && visited.size < MAX_COMMAND_TREE_NODES) {
+            val node = queue.removeFirst()
+            extractSuggestionNamespace(node)?.let { namespaces.add(it) }
+            for (next in node.children) {
+                if (visited.size < MAX_COMMAND_TREE_NODES && visited.add(next)) {
+                    queue.addLast(next)
+                }
+            }
+        }
+
+        return synchronized(lock) {
+            if (namespaces != commandNamespaces) {
+                commandNamespaces.clear()
+                commandNamespaces.addAll(namespaces)
+                stateGeneration++
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    fun buildSnapshot(
+        inputsProvider: () -> ObserverInputs,
+        bridge: (() -> OpSecStatusFeed)?,
+        antiCheatScorer: (ServerContextSnapshot) -> String?
+    ): GeneratedContextSnapshot {
+        val nowMs = System.currentTimeMillis()
+        val state = readLockedState(inputsProvider)
+        val inputs = state.inputs
+        val pingAnalysis = PassiveFingerprintAnalyzer.analyzePingStreams(state.streamPings, inputs.loginTs, nowMs)
+        val (software, spoofSuspected) = PassiveFingerprintAnalyzer.inferServerSoftware(
+            rawBrand = state.rawBrand,
+            commandNamespaces = state.commandNamespaces,
+            decodedChannels = state.decodedChannels,
+            knownPacks = state.knownPacks,
+            enforcesSecureChat = state.enforcesSecureChat.takeIf { inputs.connected },
+            enchantMode = state.enchantMode,
+            isSingleplayer = state.singleplayer
+        )
+        val detectedAcName = if (inputs.connected) {
+            antiCheatScorer(buildPrelimSnapshot(state, software, spoofSuspected, pingAnalysis))
+        } else {
+            null
+        }
+        val feed = runCatching { bridge?.invoke() }.getOrNull() ?: OpSecStatusFeed()
+        val elapsedMs = if (inputs.connected && inputs.loginTs > 0L) (nowMs - inputs.loginTs).coerceAtLeast(0L) else -1L
+        val posture = PassiveFingerprintAnalyzer.resolvePosture(
+            software = software,
+            pingAnalysis = pingAnalysis,
+            detectedAcName = detectedAcName,
+            isSingleplayer = state.singleplayer,
+            isTrustedFabricServer = feed.isTrustedFabricServer,
+            elapsedSinceLoginMs = elapsedMs,
+            lockOnHardenedAc = feed.lockOnHardenedAc
+        )
+        val snapshot = assembleSnapshot(
+            state = state,
+            software = software,
+            spoofSuspected = spoofSuspected,
+            pingAnalysis = pingAnalysis,
+            detectedAcName = detectedAcName,
+            posture = posture,
+            feed = feed,
+            nowMs = nowMs
+        )
+        return GeneratedContextSnapshot(generation = state.generation, snapshot = snapshot)
+    }
+
+    fun publishSnapshot(
+        generated: GeneratedContextSnapshot,
+        getCurrent: () -> ServerContextSnapshot,
+        setCurrent: (ServerContextSnapshot) -> Unit,
+        callback: ((ServerContextSnapshot) -> Unit)?
+    ) {
+        val shouldNotify: Boolean
+        synchronized(publishLock) {
+            if (generated.generation < lastPublishedGeneration) return
+            lastPublishedGeneration = generated.generation
+            val prev = getCurrent()
+            setCurrent(generated.snapshot)
+            shouldNotify = prev.copy(capturedAtMs = 0L) != generated.snapshot.copy(capturedAtMs = 0L)
+        }
+        if (!shouldNotify || callback == null) return
+        val depth = callbackDepth.get()
+        if (depth >= MAX_CONTEXT_CALLBACK_DEPTH) return
+        callbackDepth.set(depth + 1)
+        try {
+            runCatching { callback(generated.snapshot) }
+        } finally {
+            callbackDepth.set(depth)
+        }
+    }
+
+    private fun clearContextFieldsLocked() {
+        knownPacksOffered.clear()
+        decodedServerChannels.clear()
+        commandNamespaces.clear()
+        reportedEnchantMode = null
+        configServerBrand = null
+        loginOnlineMode = null
+        loginEnforcesSecureChat = false
+        loginReducedDebugInfo = false
+        loginChunkRadius = 0
+        loginSimulationDistance = 0
+        probeWindowExpiredNotified = false
+    }
+
+    private fun readLockedState(inputsProvider: () -> ObserverInputs): LockedContextState {
+        val onRenderThread = runCatching { mc.isSameThread }.getOrDefault(false)
+        val liveBrand = if (onRenderThread) runCatching { mc.connection?.serverBrand() }.getOrNull() else null
+        val liveIp = if (onRenderThread) runCatching { mc.currentServer?.ip }.getOrNull() else null
+        val mcLocal = runCatching { mc.hasSingleplayerServer() || mc.isLocalServer }.getOrDefault(false)
+
+        return synchronized(lock) {
+            val inputs = inputsProvider()
+            val singleplayer = inputs.cachedSingleplayer || (inputs.connected && mcLocal)
+            val endpoint = when {
+                singleplayer -> "singleplayer"
+                activeEndpointKey.isNotEmpty() -> activeEndpointKey
+                inputs.connected -> {
+                    val fallback = inputs.serverAddress?.let { formatHostPort(it.host, it.port) }
+                        ?: liveIp ?: inputs.cachedServerIp ?: inputs.serverInfoIp
+                    PassiveFingerprintAnalyzer.normalizeEndpointKey(fallback)
+                }
+                else -> ""
+            }
+            LockedContextState(
+                generation = stateGeneration,
+                inputs = inputs,
+                transferEpoch = transferEpoch,
+                singleplayer = singleplayer,
+                endpointKey = endpoint,
+                rawBrand = liveBrand ?: inputs.cachedBrand ?: configServerBrand,
+                onlineMode = loginOnlineMode,
+                enforcesSecureChat = loginEnforcesSecureChat,
+                reducedDebugInfo = loginReducedDebugInfo,
+                chunkRadius = loginChunkRadius,
+                simulationDistance = loginSimulationDistance,
+                knownPacks = knownPacksOffered.toList(),
+                decodedChannels = decodedServerChannels.toSet(),
+                commandNamespaces = commandNamespaces.toSet(),
+                streamPings = streamPingHistory.toList(),
+                enchantMode = reportedEnchantMode
+            )
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun assembleSnapshot(
+        state: LockedContextState,
+        software: ServerSoftware,
+        spoofSuspected: Boolean,
+        pingAnalysis: PingStreamAnalysis,
+        detectedAcName: String?,
+        posture: ServerPosture,
+        feed: OpSecStatusFeed,
+        nowMs: Long
+    ): ServerContextSnapshot = ServerContextSnapshot(
+        endpointKey = state.endpointKey,
+        sessionTransferEpoch = state.transferEpoch,
+        isSingleplayer = state.singleplayer,
+        rawBrand = state.rawBrand,
+        inferredSoftware = software,
+        brandSpoofSuspected = spoofSuspected,
+        serverVersion = state.inputs.serverVersion,
+        onlineMode = state.onlineMode,
+        enforcesSecureChat = state.enforcesSecureChat,
+        reducedDebugInfo = state.reducedDebugInfo,
+        chunkRadius = state.chunkRadius,
+        simulationDistance = state.simulationDistance,
+        knownPacksOffered = state.knownPacks,
+        decodedServerChannels = state.decodedChannels,
+        commandNamespaces = state.commandNamespaces,
+        pingAnalysis = pingAnalysis,
+        detectedAntiCheat = detectedAcName,
+        enchantMode = state.enchantMode,
+        posture = posture,
+        hardenedLockActive = feed.hardenedLockActive,
+        hardenedLockOverridden = feed.hardenedLockOverridden,
+        blockedProbes = feed.counters,
+        capturedAtMs = nowMs
+    )
+
+    private fun buildPrelimSnapshot(
+        state: LockedContextState,
+        software: ServerSoftware,
+        spoofSuspected: Boolean,
+        pingAnalysis: PingStreamAnalysis
+    ): ServerContextSnapshot = ServerContextSnapshot(
+        endpointKey = state.endpointKey,
+        isSingleplayer = state.singleplayer,
+        rawBrand = state.rawBrand,
+        inferredSoftware = software,
+        brandSpoofSuspected = spoofSuspected,
+        decodedServerChannels = state.decodedChannels,
+        commandNamespaces = state.commandNamespaces,
+        pingAnalysis = pingAnalysis,
+        enchantMode = state.enchantMode
+    )
+
+    private fun extractSuggestionNamespace(node: CommandNode<*>): String? {
+        val provider = (node as? ArgumentCommandNode<*, *>)?.customSuggestions ?: return null
+        val suggestionId = SuggestionProviders.getName(provider)
+        return suggestionId.namespace.lowercase(Locale.ROOT).takeIf { it != "minecraft" }
+    }
+
+    private fun formatHostPort(host: String, port: Int): String {
+        val trimmed = host.trim()
+        val wrapped = if (':' in trimmed && !trimmed.startsWith('[')) "[$trimmed]" else trimmed
+        return "$wrapped:$port"
+    }
+
+    private data class LockedContextState(
+        val generation: Long,
+        val inputs: ObserverInputs,
+        val transferEpoch: Long,
+        val singleplayer: Boolean,
+        val endpointKey: String,
+        val rawBrand: String?,
+        val onlineMode: Boolean?,
+        val enforcesSecureChat: Boolean,
+        val reducedDebugInfo: Boolean,
+        val chunkRadius: Int,
+        val simulationDistance: Int,
+        val knownPacks: List<String>,
+        val decodedChannels: Set<String>,
+        val commandNamespaces: Set<String>,
+        val streamPings: List<PingSample>,
+        val enchantMode: String?
+    )
+
+    private companion object {
+        const val MAX_STREAM_PING_HISTORY = 96
+        const val MAX_COMMAND_TREE_NODES = 2048
+        const val MAX_CONTEXT_CALLBACK_DEPTH = 2
+        val earlyContextPingMarks = setOf(3, 6, 15)
+        val wrapperChannelIds = setOf(
+            "minecraft:brand",
+            "minecraft:register",
+            "minecraft:unregister",
+            "c:register"
+        )
+    }
+}
+
+private data class RawAntiCheatSnapshot(
+    val loginTs: Long,
+    val pings: List<PingSample>,
+    val initialPings: List<PingSample>,
+    val storedRoots: Set<String>,
+    val decodedChannels: Set<String>,
+    val chats: List<String>,
+    val setbacks: List<SetbackHint>
+)
+
+private data class GeneratedContextSnapshot(
+    val generation: Long,
+    val snapshot: ServerContextSnapshot
+)
+
+private data class ObserverInputs(
+    val connected: Boolean,
+    val loginTs: Long,
+    val cachedSingleplayer: Boolean,
+    val cachedBrand: String?,
+    val cachedServerIp: String?,
+    val serverAddress: ServerAddress?,
+    val serverInfoIp: String?,
+    val serverVersion: String?
+)

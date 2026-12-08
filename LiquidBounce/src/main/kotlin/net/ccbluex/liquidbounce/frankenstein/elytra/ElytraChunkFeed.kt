@@ -51,6 +51,7 @@ internal class ElytraChunkFeed(
     private var open = true
     private var ticks = 0
     private val buffer = ChunkBuffer()
+    private val retryQueue = ChunkRetryQueue()
     private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "MeteorBounce elytra chunks").apply { isDaemon = true } }
 
     override val running: Boolean get() = open
@@ -70,6 +71,8 @@ internal class ElytraChunkFeed(
 
     /** Packs [chunk] off to the side and publishes it whole: a search never sees it half written (writer thread only) */
     private fun pack(chunk: LevelChunk) {
+        val cx = chunk.pos.x()
+        val cz = chunk.pos.z()
         runCatching {
             buffer.clear()
             val sections = chunk.sections
@@ -80,11 +83,17 @@ internal class ElytraChunkFeed(
                     ?.let { buffer.putSection(index, it) }
             }
             if (open) {
-                ElytraNative.insertChunk(ctx, chunk.pos.x(), chunk.pos.z(), buffer)
+                ElytraNative.insertChunk(ctx, cx, cz, buffer)
+                retryQueue.onSucceeded(cx, cz)
             }
         }.onFailure { err ->
-            // Concurrent PalettedContainer mutation on the main thread can throw ReportedException/ThreadingDetector
-            logger.debug("[Elytra] skipped chunk ({}, {}) during concurrent edit: {}", chunk.pos.x(), chunk.pos.z(), err.message)
+            // Concurrent PalettedContainer mutation on the main thread can throw ReportedException/ThreadingDetector;
+            // re-queue for the next game tick so we never leave a permanent air hole in the native octree.
+            if (open && retryQueue.enqueue(cx, cz)) {
+                logger.debug("[Elytra] queued chunk ({}, {}) for retry after concurrent edit: {}", cx, cz, err.message)
+            } else {
+                logger.debug("[Elytra] dropped chunk ({}, {}) after retries exhausted: {}", cx, cz, err.message)
+            }
         }
     }
 
@@ -111,10 +120,23 @@ internal class ElytraChunkFeed(
 
     @Suppress("unused")
     private val cullHandler = handler<GameTickEvent> {
+        if (!open) return@handler
+        drainRetryQueue()
         val player = mc.player ?: return@handler
-        if (!open || ++ticks % CULL_TICKS != 0) return@handler
+        if (++ticks % CULL_TICKS != 0) return@handler
         val (cx, cz) = player.blockX shr 4 to (player.blockZ shr 4)
         runCatching { writer.execute { if (open) ElytraNative.cull(ctx, cx, cz, CULL_DISTANCE) } }
+    }
+
+    private fun drainRetryQueue() {
+        for ((cx, cz) in retryQueue.drainForTick()) {
+            val chunk = level.chunkSource.getChunk(cx, cz, false)?.takeIf { !it.isEmpty }
+            if (chunk != null) {
+                queue(chunk)
+            } else {
+                retryQueue.onSucceeded(cx, cz)
+            }
+        }
     }
 
     override fun close() = close(free = true)
@@ -123,6 +145,7 @@ internal class ElytraChunkFeed(
     fun beginClose() {
         if (!open) return
         open = false
+        retryQueue.clear()
         unregister()
         ElytraNative.cancel(ctx)
     }
@@ -143,5 +166,78 @@ internal class ElytraChunkFeed(
     private companion object {
         const val CULL_TICKS = 200
         const val CULL_DISTANCE = 512
+    }
+}
+
+/**
+ * Thread-safe retry queue for chunk packs interrupted by concurrent `PalettedContainer` edits.
+ * Bounds per-chunk retry attempts and per-tick drain rate so failed reads recover on the next
+ * game tick without leaving permanent air holes in the native octree.
+ */
+internal class ChunkRetryQueue(
+    private val maxRetries: Int = DEFAULT_MAX_RETRIES,
+    private val maxPending: Int = DEFAULT_MAX_PENDING,
+) {
+    private val lock = Any()
+    private val pending = LinkedHashSet<Long>()
+    private val attempts = HashMap<Long, Int>()
+
+    val pendingCount: Int
+        get() = synchronized(lock) { pending.size }
+
+    fun enqueue(cx: Int, cz: Int): Boolean = synchronized(lock) {
+        val key = packCoord(cx, cz)
+        val nextAttempt = (attempts[key] ?: 0) + 1
+        if (nextAttempt > maxRetries) {
+            attempts.remove(key)
+            pending.remove(key)
+            return@synchronized false
+        }
+        if (key !in pending && pending.size >= maxPending) {
+            return@synchronized false
+        }
+        attempts[key] = nextAttempt
+        pending.add(key)
+        true
+    }
+
+    fun onSucceeded(cx: Int, cz: Int) {
+        val key = packCoord(cx, cz)
+        synchronized(lock) {
+            attempts.remove(key)
+            pending.remove(key)
+        }
+    }
+
+    fun drainForTick(maxItems: Int = DEFAULT_MAX_DRAIN_PER_TICK): List<Pair<Int, Int>> = synchronized(lock) {
+        if (pending.isEmpty() || maxItems <= 0) return@synchronized emptyList()
+        val out = ArrayList<Pair<Int, Int>>(minOf(pending.size, maxItems))
+        val it = pending.iterator()
+        while (it.hasNext() && out.size < maxItems) {
+            val key = it.next()
+            it.remove()
+            out.add(unpackX(key) to unpackZ(key))
+        }
+        out
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            pending.clear()
+            attempts.clear()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_RETRIES = 5
+        const val DEFAULT_MAX_PENDING = 256
+        const val DEFAULT_MAX_DRAIN_PER_TICK = 16
+
+        private fun packCoord(cx: Int, cz: Int): Long =
+            (cx.toLong() shl 32) or (cz.toLong() and 0xffffffffL)
+
+        private fun unpackX(key: Long): Int = (key shr 32).toInt()
+
+        private fun unpackZ(key: Long): Int = key.toInt()
     }
 }

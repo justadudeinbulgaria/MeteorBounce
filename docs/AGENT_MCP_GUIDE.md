@@ -13,7 +13,7 @@ Connect **Claude Desktop**, **Claude Code**, **Cursor**, **Antigravity**, **Wind
 3. [Zero-Config Client Plug-In Setup](#3-zero-config-client-plug-in-setup)
 4. [Permission Tiers, Scopes & Protected Denylist](#4-permission-tiers-scopes--protected-denylist)
 5. [In-Game Visual Indicators & Live Controls](#5-in-game-visual-indicators--live-controls)
-6. [Complete MCP Tool Reference (39 Tools)](#6-complete-mcp-tool-reference-39-tools)
+6. [Complete MCP Tool Reference (51 Tools)](#6-complete-mcp-tool-reference-51-tools)
 7. [Survival Play & Building Agent Loop Example](#7-survival-play--building-agent-loop-example)
 8. [MeteorBounce 6-Engine & Subsystem Directory for Agents](#8-meteorbounce-6-engine--subsystem-directory-for-agents)
 9. [Diagnostics & Troubleshooting](#9-diagnostics--troubleshooting)
@@ -193,7 +193,7 @@ Beacon schema written atomically (`0600`) to `~/.frankenstein/mcp.json` and `<Co
   "fullAgentic": false,
   "paused": false,
   "pid": 12345,
-  "clientVersion": "0.42.0",
+  "clientVersion": "0.43.0",
   "mcVersion": "26.2",
   "startedAtEpochMs": 1764950000000
 }
@@ -264,11 +264,11 @@ Whenever MeteorBounce starts with MCP enabled, it surfaces persistent visual ind
 
 ---
 
-## 6. Complete MCP Tool Reference (39 Tools)
+## 6. Complete MCP Tool Reference (51 Tools)
 
-Every `tools/list` call returns all 39 tools; any currently disallowed tool has `[LOCKED — requires <SCOPE>]` or `[PAUSED by player]` appended to its description so models adapt without guessing.
+Every `tools/list` call returns all 51 tools; any currently disallowed tool has `[LOCKED — requires <SCOPE>]`, `[PAUSED by player]`, or `[LOCKED by OpSec Hardened AC]` appended to its description so models adapt without guessing.
 
-### A. Perception & Inspection (`OBSERVE` — 17 Tools)
+### A. Perception & Inspection (`OBSERVE` — 22 Tools)
 
 | Tool | Arguments | Returns / Notes |
 |---|---|---|
@@ -284,6 +284,11 @@ Every `tools/list` call returns all 39 tools; any currently disallowed tool has 
 | `takeScreenshot` | `name?: string ("mcp")`, `includeImage?: boolean (false)`, `maxWidth?: integer (960, 320..1280)` | Writes PNG to `screenshots/<name>.png` (`[A-Za-z0-9_-]{1,64}`); if `includeImage=true`, returns text summary + downscaled MCP `image` block (`image/png` or `image/jpeg`) |
 | `getTungstenStatus` | *(none)* | Tungsten physics + Metal 4 / C++20 SIMD MPPI telemetry, rollouts/s, drift, Compute Boost state, scene mirror |
 | `getAntiCheatStatus` | *(none)* | Passive detected anti-cheat profile & confidence, Active Adapt state, strictness, active module adaptations, exempt list, Approach C packet hygiene counters, and SetbackWatchdog pause/flag telemetry |
+| `getSmartStatus` | *(none)* | Unified Smart Layer, `SurvivalSupervisor`, active leases, Tungsten loop safeguard, active goal progress, and `serverContext` summary |
+| `getServerContext` | *(none)* | Zero-packet passive `ServerContext` fingerprint (software, brand spoof flag, ping stream cadence, posture, Hardened-AC lock/override state, OpSec counters) |
+| `planGoal` | `item?`, `kit?`, `count?: int (1)` | Dry-run hierarchical Survival crafting/resource/smelting/hunting goal plan without mutating game state |
+| `goalStatus` | *(none)* | Active or last `GoalTaskManager` goal status, step progress, active lease, and stall/failure telemetry |
+| `getChestMemory` | `item?: string`, `limit?: int` | Passively remembered opened chests partitioned by `(endpointKey, sessionTransferEpoch)` |
 | `listModules` | `query?: string`, `engine?: string`, `category?: string`, `enabledOnly?: boolean (false)`, `limit?: integer (100, 1..500)` | Search across all 6 engines (`lb`, `meteor`, `wurst`, `cev`, `thunder`, `anubis`) |
 | `getModuleSettings` | `module?: string` *(or `name`)* | Full settings tree (credentials & `AutoAccount` redacted) |
 | `listWorlds` | *(none)* | Local singleplayer world saves (`folder`, `name`, `gameMode`, `difficulty`, `hardcore`, `commandsAllowed`, `lastPlayed`, `version`, `locked`, `compatible`) |
@@ -318,10 +323,17 @@ Every `tools/list` call returns all 39 tools; any currently disallowed tool has 
 | `interactEntity` | `entityId: int`, `hand?: string ("MAIN_HAND")` | Right-clicks entity (villager, boat, horse, sheep) within reach |
 | `sendChat` | `message: string` | Plain player chat only (rejects `/` or `.` prefixes and control chars; max 256 chars) |
 
-### E. Navigation, Modules & Commands (`NAVIGATION`, `MODULES`, `COMMANDS` — 9 Tools)
+### E. Autonomous Goals, Navigation, Modules & Commands (`NAVIGATION`, `INVENTORY`, `WORLD_BUILD`, `COMBAT_ENTITY`, `MODULES`, `COMMANDS` — 16 Tools)
 
 | Tool | Required Scope | Arguments | Returns / Notes |
 |---|---|---|---|
+| `startGoal` | `NAVIGATION` + `INVENTORY` + `WORLD_BUILD` | `item?`, `kit?`, `count?: int (1)` | Starts autonomous hierarchical Survival crafting/resource goal execution (`GoalTaskManager`) |
+| `pauseGoal` | `NAVIGATION` | *(none)* | Pauses active `GoalTaskManager` goal cleanly |
+| `resumeGoal` | `NAVIGATION` + `INVENTORY` + `WORLD_BUILD` | *(none)* | Resumes paused `GoalTaskManager` goal |
+| `cancelGoal` | `NAVIGATION` | `reason?: string` | Cancels active `GoalTaskManager` goal and releases leases |
+| `withdrawFromChest` | `NAVIGATION` + `INVENTORY` + `WORLD_BUILD` | `item: string`, `count?: int (1)` | Walks to remembered chest and withdraws requested item count |
+| `smeltItem` | `NAVIGATION` + `INVENTORY` + `WORLD_BUILD` | `item: string`, `count?: int (1)` | Smelts items in a nearby/crafted furnace with fuel management |
+| `huntMob` | `NAVIGATION` + `COMBAT_ENTITY` | `mob?: string`, `item?: string`, `count?: int (1)` | Hunts matching passive/hostile mobs for requested drop |
 | `gotoXYZ` | `NAVIGATION` | `x: int`, `y: int`, `z: int` | Baritone + Tungsten navigation (`walkOnly=true` when `MODULES` is OFF) |
 | `stopPathing` | `NAVIGATION` | *(none)* | Stops Baritone, Tungsten, BoatPilot, and ElytraPilot |
 | `smartGoto` | `NAVIGATION` + `MODULES` | `x: int`, `y: int`, `z: int` | Multi-modal SmartTravel (ElytraPilot + BoatPilot + Tungsten) |

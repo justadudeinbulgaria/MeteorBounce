@@ -177,6 +177,22 @@ class SimulatedPlayer(
         }
 
         /**
+         * MC 1.20.5+ / 26.2 thin under-feet ledge support probe AABB.
+         *
+         * Adapted from vanilla `Player.canFallAtLeast` and GrimAC `Collisions.canFallAtLeast`
+         * (`GrimAnticheat/Grim`, GPL-3.0): probes only the thin slab strictly beneath `box.minY`
+         * inset horizontally by `1.0E-7`, preventing adjacent walls/parapets from defeating ledge backoff.
+         */
+        internal fun underFeetLedgeProbe(box: AABB, dx: Double, dz: Double, height: Double): AABB = AABB(
+            box.minX + 1.0E-7 + dx,
+            box.minY - height - 1.0E-7,
+            box.minZ + 1.0E-7 + dz,
+            box.maxX - 1.0E-7 + dx,
+            box.minY,
+            box.maxZ - 1.0E-7 + dz,
+        )
+
+        /**
          * TODO(26.3): should be replaced
          */
         @JvmStatic
@@ -718,6 +734,10 @@ class SimulatedPlayer(
     }
 
     /**
+     * MC 1.20.5+ / 26.2 ledge-backoff using the thin under-feet slab probe ([canFallAtLeast]).
+     * Adapted from vanilla `Player.maybeBackOffFromEdge` and GrimAC `Collisions.canFallAtLeast`
+     * (`GrimAnticheat/Grim`, GPL-3.0).
+     *
      * @see net.minecraft.world.entity.player.Player.maybeBackOffFromEdge(Vec3, MoverType)
      */
     private fun maybeBackOffFromEdge(movement: Vec3): Vec3 {
@@ -727,11 +747,7 @@ class SimulatedPlayer(
             var xMovement = adjustedMovement.x
             var zMovement = adjustedMovement.z
             val step = 0.05
-            while (xMovement != 0.0 && level.noCollision(
-                    player,
-                    boundingBox.move(xMovement, -STEP_HEIGHT, 0.0)
-                )
-            ) {
+            while (xMovement != 0.0 && canFallAtLeast(xMovement, 0.0, STEP_HEIGHT)) {
                 if (xMovement < step && xMovement >= -step) {
                     xMovement = 0.0
                     continue
@@ -742,11 +758,7 @@ class SimulatedPlayer(
                 }
                 xMovement += step
             }
-            while (zMovement != 0.0 && level.noCollision(
-                    player,
-                    boundingBox.move(0.0, -STEP_HEIGHT, zMovement)
-                )
-            ) {
+            while (zMovement != 0.0 && canFallAtLeast(0.0, zMovement, STEP_HEIGHT)) {
                 if (zMovement < step && zMovement >= -step) {
                     zMovement = 0.0
                     continue
@@ -757,11 +769,7 @@ class SimulatedPlayer(
                 }
                 zMovement += step
             }
-            while (xMovement != 0.0 && zMovement != 0.0 && level.noCollision(
-                    player,
-                    boundingBox.move(xMovement, -STEP_HEIGHT, zMovement)
-                )
-            ) {
+            while (xMovement != 0.0 && zMovement != 0.0 && canFallAtLeast(xMovement, zMovement, STEP_HEIGHT)) {
                 xMovement =
                     if (xMovement < step && xMovement >= -step) 0.0 else if (xMovement > 0.0) {
                         xMovement - step
@@ -790,15 +798,15 @@ class SimulatedPlayer(
         return adjustedMovement
     }
 
+    private fun canFallAtLeast(dx: Double, dz: Double, height: Double): Boolean =
+        level.noCollision(player, underFeetLedgeProbe(boundingBox, dx, dz, height))
+
     private fun shouldClipAtLedge(): Boolean {
         return !this.input.ignoreClippingAtLedge && (this.input.keyPresses.shift || this.input.forceSafeWalk)
     }
 
     private fun isAboveGround(): Boolean {
-        return onGround || this.fallDistance < STEP_HEIGHT && !level.noCollision(
-            player,
-            boundingBox.move(0.0, this.fallDistance - STEP_HEIGHT, 0.0)
-        )
+        return onGround || this.fallDistance < STEP_HEIGHT && !canFallAtLeast(0.0, 0.0, STEP_HEIGHT - this.fallDistance)
     }
 
     /**

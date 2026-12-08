@@ -47,6 +47,8 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
 import net.ccbluex.liquidbounce.frankenstein.baritone.view
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalSupervisor
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.TungstenThrottleRequest
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.applyTungstenThrottleRequest
@@ -62,6 +64,10 @@ internal data class McpImagePayload(
     val textSummary: String,
     val mimeType: String,
     val base64Data: String,
+)
+
+internal data class McpPolicyDenialPayload(
+    val message: String,
 )
 
 internal class McpTool(
@@ -292,14 +298,17 @@ internal object McpInteropServer {
         val arr = JsonArray()
         for (tool in tools) {
             val check = McpAccessPolicy.checkToolAccess(tool.name, tool.requiredScopes)
-            val effectiveDescription = if (check.allowed) {
-                tool.description
-            } else if (snap.paused && tool.requiredScopes.any { it != McpScope.OBSERVE }) {
-                "${tool.description} [PAUSED by player]"
-            } else {
-                val missing = tool.requiredScopes.filter { snap.scopes[it] != true }
-                val scopeLabel = (missing.ifEmpty { tool.requiredScopes.toList() }).joinToString("+") { it.name }
-                "${tool.description} [LOCKED — requires $scopeLabel]"
+            val isMutating = tool.requiredScopes.any { it != McpScope.OBSERVE }
+            val effectiveDescription = when {
+                check.allowed -> tool.description
+                snap.paused && isMutating -> "${tool.description} [PAUSED by player]"
+                OpSecHardenedLock.isLocked && isMutating ->
+                    "${tool.description} [LOCKED — Hardened Anti-Cheat passive-only lock]"
+                else -> {
+                    val missing = tool.requiredScopes.filter { snap.scopes[it] != true }
+                    val scopeLabel = (missing.ifEmpty { tool.requiredScopes.toList() }).joinToString("+") { it.name }
+                    "${tool.description} [LOCKED — requires $scopeLabel]"
+                }
             }
             arr.add(
                 JsonObject().apply {
@@ -360,6 +369,15 @@ internal object McpInteropServer {
         return try {
             val payload = if (toolOverride != null) toolOverride(tool.name, args) else tool.handler(args)
             val elapsedMs = System.currentTimeMillis() - startedMs
+            if (payload is McpPolicyDenialPayload) {
+                McpAccessPolicy.recordAudit(
+                    tool = tool.name,
+                    allowed = false,
+                    summary = "denied: ${payload.message}",
+                    durationMs = elapsedMs,
+                )
+                return buildToolContent(payload.message, isError = true)
+            }
             McpAccessPolicy.recordAudit(
                 tool = tool.name,
                 allowed = true,
@@ -466,6 +484,21 @@ private fun summarizeToolCall(toolName: String, args: JsonObject): String {
                 ?: keys.joinToString(",")
         "buildBlueprint" ->
             "origin=(${args.get("originX")},${args.get("originY")},${args.get("originZ")})"
+        "planGoal", "startGoal" ->
+            McpToolSupport.argStrOpt(args, "item")
+                ?: McpToolSupport.argStrOpt(args, "kit")
+                ?: keys.joinToString(",")
+        "withdrawFromChest" ->
+            "${McpToolSupport.argStrOpt(args, "item") ?: "?"}@(${args.get("x")},${args.get("y")},${args.get("z")})"
+        "smeltItem" ->
+            McpToolSupport.argStrOpt(args, "output")
+                ?: McpToolSupport.argStrOpt(args, "item")
+                ?: McpToolSupport.argStrOpt(args, "input")
+                ?: keys.joinToString(",")
+        "huntMob" ->
+            McpToolSupport.argStrOpt(args, "dropItem")
+                ?: McpToolSupport.argStrOpt(args, "entityType")
+                ?: keys.joinToString(",")
         else -> keys.joinToString(",")
     }
 }
@@ -477,6 +510,7 @@ private fun extractModuleArg(toolName: String, args: JsonObject): String? = when
         McpToolSupport.argStrOpt(args, "name") ?: McpToolSupport.argStrOpt(args, "module")
 }
 
+@Suppress("LongParameterList")
 internal data class PathStatusTelemetry(
     val activeMode: String = "IDLE",
     val baritoneProcess: String = BaritoneProcess.IDLE.name,
@@ -484,6 +518,8 @@ internal data class PathStatusTelemetry(
     val predictedDriftCm: Float = 0f,
     val boatActive: Boolean = false,
     val elytraActive: Boolean = false,
+    val survivalAction: String? = null,
+    val safeguardTripped: Boolean = false,
 )
 
 internal object McpToolCatalog {
@@ -501,12 +537,17 @@ internal object McpToolCatalog {
         lastMcpGoal = null
     }
 
-    fun buildTools(): List<McpTool> =
-        McpPerceptionTools.tools() +
+    fun buildTools(): List<McpTool> {
+        McpBlueprintBuilder.ensureGoalMutualExclusionWired()
+        McpGoalTools.wirePolicyHooks()
+        return McpPerceptionTools.tools() +
             McpNavigationToolDescriptors.tools() +
             McpSurvivalToolDescriptors.tools() +
             McpWorldBuildToolDescriptors.tools() +
-            McpClientToolDescriptors.tools()
+            McpGoalTools.tools() +
+            McpClientToolDescriptors.tools() +
+            McpOpSecTools.tools()
+    }
 
     fun readPathStatus(): Map<String, Any?> {
         val player = mc.player
@@ -525,6 +566,8 @@ internal object McpToolCatalog {
                 predictedDriftCm = TungstenEngine.lastMppiDecision?.predictedDriftCm ?: 0f,
                 boatActive = BoatPilot.active,
                 elytraActive = ElytraPilot.active,
+                survivalAction = SurvivalSupervisor.statusSnapshot().activeAction,
+                safeguardTripped = runCatching { TungstenEngine.safeguardSnapshot().tripped }.getOrDefault(false),
             ),
         )
     }
@@ -561,6 +604,8 @@ internal object McpToolCatalog {
             "predictedDriftCm" to telemetry.predictedDriftCm,
             "boatActive" to telemetry.boatActive,
             "elytraActive" to telemetry.elytraActive,
+            "survivalAction" to telemetry.survivalAction,
+            "safeguardTripped" to telemetry.safeguardTripped,
         )
     }
 }

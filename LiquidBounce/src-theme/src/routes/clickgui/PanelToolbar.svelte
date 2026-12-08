@@ -2,6 +2,7 @@
     import {
         antiCheatPanelOpen,
         arrangeRequest,
+        configsPanelOpen,
         enabledOnly,
         engineFilter,
         type EngineFilter,
@@ -11,12 +12,27 @@
     import {setItem} from "../../integration/persistent_storage";
     import BaritoneChip from "./BaritoneChip.svelte";
     import AntiCheatChip from "./AntiCheatChip.svelte";
+    import ConfigsChip from "./ConfigsChip.svelte";
 
     interface Props {
         counts: Record<EngineFilter, number>;
+        activeConfigName?: string | null;
+        configsOpen?: boolean;
+        configSavedFlash?: boolean;
+        espPreviewOpen?: boolean;
+        onToggleConfigs?: () => void;
+        onToggleEspPreview?: () => void;
     }
 
-    let {counts}: Props = $props();
+    let {
+        counts,
+        activeConfigName = null,
+        configsOpen = false,
+        configSavedFlash = false,
+        espPreviewOpen = false,
+        onToggleConfigs = () => {},
+        onToggleEspPreview = () => {}
+    }: Props = $props();
 
     const options: { id: EngineFilter, label: string }[] = [
         {id: "all", label: "All"},
@@ -75,13 +91,37 @@
             title="Keyboard shortcuts"
             onclick={() => {
                 const next = !$shortcutsOpen;
-                if (next) $antiCheatPanelOpen = false;
+                if (next) {
+                    $antiCheatPanelOpen = false;
+                    $configsPanelOpen = false;
+                }
                 $shortcutsOpen = next;
             }}
     >?</button>
 
     <BaritoneChip/>
     <AntiCheatChip/>
+    <ConfigsChip
+            activeProfileName={activeConfigName}
+            open={configsOpen}
+            savedFlash={configSavedFlash}
+            ontoggle={onToggleConfigs}
+    />
+    <button
+            type="button"
+            class="arrange esp-toggle"
+            class:active={espPreviewOpen}
+            aria-pressed={espPreviewOpen}
+            aria-label="Toggle live ESP preview"
+            title="Toggle Live ESP Preview"
+            onclick={onToggleEspPreview}
+    >
+        <svg class="eye-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M2.2 12C3.9 7.9 7.6 5.5 12 5.5C16.4 5.5 20.1 7.9 21.8 12C20.1 16.1 16.4 18.5 12 18.5C7.6 18.5 3.9 16.1 2.2 12Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.8"/>
+        </svg>
+        <span>ESP</span>
+    </button>
 </div>
 
 <style lang="scss">
@@ -95,7 +135,7 @@
     flex-wrap: wrap;
     justify-content: center;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     z-index: 999998;
     pointer-events: none;
 
@@ -134,11 +174,11 @@
     --engine-color: var(--accent-color);
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     background: transparent;
     border: none;
     border-radius: 16px;
-    padding: 5px 12px;
+    padding: 5px 10px;
     font-size: 11.5px;
     font-weight: 500;
     color: var(--clickgui-text-dimmed-color);
@@ -201,7 +241,7 @@
     display: flex;
     align-items: center;
     white-space: nowrap;
-    padding: 0 14px;
+    padding: 0 11px;
     font-size: 11.5px;
     font-weight: 500;
     color: var(--clickgui-text-dimmed-color);
@@ -217,6 +257,46 @@
       color: var(--clickgui-text-color);
       border-color: var(--accent-color);
       background-color: color-mix(in srgb, var(--accent-color) 25%, var(--clickgui-search-background-color));
+    }
+
+    &.help {
+      padding: 0 10px;
+    }
+
+    &.esp-toggle {
+      gap: 4px;
+      padding: 0 9px;
+    }
+  }
+
+  .eye-icon {
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 1640px) {
+    .toolbar {
+      gap: 5px;
+
+      :global(.chip) {
+        max-width: 150px;
+        padding: 0 10px;
+        font-size: 11px;
+      }
+
+      :global(.chip-row) {
+        gap: 5px;
+      }
+    }
+
+    .segment {
+      padding: 4px 8px;
+      font-size: 11px;
+      gap: 4px;
+    }
+
+    .arrange {
+      padding: 0 9px;
+      font-size: 11px;
     }
   }
 </style>

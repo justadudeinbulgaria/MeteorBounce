@@ -109,7 +109,20 @@ class TungstenWave2RegressionTest {
         val target = BlockPos(3, 63, 0)
         val srcBelow = BlockPos(2, 63, 0)
         val ceilingAboveTarget = BlockPos(3, 64, 0)
-        val eyeAtEdge = Vec3(2.92, 65.27, 0.5)
+        // Sneak rim overhang (2.5 + 0.65 = 3.15): EAST face (x=3.0) is genuinely front-facing (visDot = +0.15 > 0)
+        val eyeAtEdge = Vec3(3.15, 65.27, 0.5)
+
+        // Back-face behind x=3.0 plane (visDot = -0.08 <= 0.0) must be rejected
+        val backFaceEye = Vec3(2.92, 65.27, 0.5)
+        assertNull(
+            selectSupportFace(
+                target = target,
+                eye = backFaceEye,
+                preferredSupportPos = srcBelow,
+                preferTopFace = false,
+                canPlaceAgainst = { pos -> pos == srcBelow },
+            ),
+        )
 
         // Both ceiling (UP neighbor -> occluded DOWN face) and srcBelow (WEST neighbor -> visible EAST face) are solid
         val pickedBridge = selectSupportFace(
@@ -171,7 +184,7 @@ class TungstenWave2RegressionTest {
             onRefusePlace = { _, _ -> refused = true },
         )
 
-        // Far from edge at src center: sneak-walk toward edge (2.92, 0.5), do not emit placeTarget yet
+        // Far from edge at src center: sneak-walk onto rim overhang (2.5 + 0.65 = 3.15), do not emit placeTarget yet
         val approach = bridge.tick(
             MovementSensor(
                 feetX = 2.50,
@@ -185,14 +198,14 @@ class TungstenWave2RegressionTest {
         )
         assertTrue(approach.sneak)
         assertNull(approach.placeTarget)
-        assertEquals(2.92, approach.moveToX!!, 1e-4)
+        assertEquals(3.15, approach.moveToX!!, 1e-4)
         assertEquals(0.50, approach.moveToZ!!, 1e-4)
 
-        // Near edge: emits placeTarget; deferring for aim alignment must NOT burn placeAttempts
+        // On sneak rim overhang (alongStep = 0.60 >= 0.52): emits placeTarget; aim deferrals must NOT burn placeAttempts
         repeat(3) {
             val cmd = bridge.tick(
                 MovementSensor(
-                    feetX = 2.88,
+                    feetX = 3.10,
                     feetY = 64.0,
                     feetZ = 0.50,
                     onGround = true,
@@ -210,7 +223,7 @@ class TungstenWave2RegressionTest {
         // M2: running out of throwaway blocks aborts cleanly WITHOUT poisoning PlaceRefusalTable
         val noBlocks = bridge.tick(
             MovementSensor(
-                feetX = 2.88,
+                feetX = 3.10,
                 feetY = 64.0,
                 feetZ = 0.50,
                 onGround = true,
@@ -638,11 +651,11 @@ class TungstenWave2RegressionTest {
         val openGate = Blocks.OAK_FENCE_GATE.defaultBlockState().setValue(FenceGateBlock.OPEN, true)
 
         assertEquals(VoxelShapeKind.EMPTY, registry.propsOf(openOakDoor).shapeKind)
-        assertEquals(VoxelShapeKind.EMPTY, registry.propsOf(closedOakDoor).shapeKind)
+        assertTrue(registry.propsOf(closedOakDoor).shapeKind != VoxelShapeKind.EMPTY, "Closed wooden door must retain solid shape")
         assertEquals(VoxelShapeKind.EMPTY, registry.propsOf(openIronDoor).shapeKind)
         assertTrue(registry.propsOf(closedIronDoor).shapeKind != VoxelShapeKind.EMPTY, "Closed iron door must stay solid")
         assertEquals(VoxelShapeKind.EMPTY, registry.propsOf(openGate).shapeKind)
-        assertEquals(VoxelShapeKind.EMPTY, registry.propsOf(closedGate).shapeKind)
+        assertTrue(registry.propsOf(closedGate).shapeKind != VoxelShapeKind.EMPTY, "Closed fence gate must retain solid shape")
         assertEquals(VoxelShapeKind.FENCE_WALL_1_5, registry.propsOf(Blocks.OAK_FENCE.defaultBlockState()).shapeKind)
         assertEquals(VoxelShapeKind.FENCE_WALL_1_5, registry.propsOf(Blocks.COBBLESTONE_WALL.defaultBlockState()).shapeKind)
 

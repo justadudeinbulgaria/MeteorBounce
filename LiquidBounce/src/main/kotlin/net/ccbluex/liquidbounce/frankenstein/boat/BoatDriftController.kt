@@ -158,14 +158,19 @@ class BoatDriftController(
         waypoints: List<PathPoint>,
         world: DriftWorld
     ): Boolean {
-        if (!brakeAtSpanEnd || !state.surface.isIce || waypoints.isEmpty()) return false
+        if (!brakeAtSpanEnd || waypoints.isEmpty()) return false
         val speed = hypot(state.vx, state.vz)
-        if (speed <= 0.45) return false
+        if (speed <= BoatMachine.SAFE_DISMOUNT_SPEED_BPT) return false
         val last = waypoints.last()
         val distToEnd = hypot(last.x + 0.5 - state.x, last.z + 0.5 - state.z)
-        if (distToEnd > 14.0) return false
-        val (_, brakeDist) = BoatVelocitySimulator.simulateBraking(state, world, safeSpeedBlocksPerTick = 0.45)
-        return distToEnd <= minOf(brakeDist + 2.0, 14.0)
+        val (_, brakeDist) = BoatVelocitySimulator.simulateBraking(
+            initial = state,
+            world = world,
+            safeSpeedBlocksPerTick = BoatMachine.SAFE_DISMOUNT_SPEED_BPT,
+            maxTicks = 120,
+        )
+        val triggerDist = maxOf(brakeDist + BoatMachine.BRAKE_MARGIN_BLOCKS, if (state.surface.isIce) 8.0 else 4.0)
+        return distToEnd <= triggerDist
     }
 
     private fun computeDriftTargetYaw(

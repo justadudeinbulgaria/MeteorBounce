@@ -25,15 +25,18 @@ import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.tags.BlockTags
 import net.minecraft.tags.FluidTags
 import net.minecraft.tags.TagKey
+import net.minecraft.world.item.Item
 import net.minecraft.world.level.EmptyBlockGetter
 import net.minecraft.world.level.block.AbstractFurnaceBlock
 import net.minecraft.world.level.block.BarrelBlock
 import net.minecraft.world.level.block.BaseFireBlock
 import net.minecraft.world.level.block.BasePressurePlateBlock
 import net.minecraft.world.level.block.BeaconBlock
+import net.minecraft.world.level.block.BedBlock
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.BrewingStandBlock
+import net.minecraft.world.level.block.BubbleColumnBlock
 import net.minecraft.world.level.block.CampfireBlock
 import net.minecraft.world.level.block.CarpetBlock
 import net.minecraft.world.level.block.CaveVinesBlock
@@ -48,6 +51,7 @@ import net.minecraft.world.level.block.FenceGateBlock
 import net.minecraft.world.level.block.HoneyBlock
 import net.minecraft.world.level.block.HopperBlock
 import net.minecraft.world.level.block.LadderBlock
+import net.minecraft.world.level.block.LilyPadBlock
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.level.block.MossyCarpetBlock
 import net.minecraft.world.level.block.PowderSnowBlock
@@ -77,6 +81,7 @@ import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 enum class VoxelShapeKind(val id: Int) {
@@ -117,6 +122,11 @@ object VoxelFlags {
     const val PRESSURE_PLATE = 1 shl 16
     const val MAGMA = 1 shl 17
     const val WITHER_ROSE = 1 shl 18
+    const val BUBBLE_UP = 1 shl 19
+    const val BUBBLE_DOWN = 1 shl 20
+    const val SCAFFOLDING = 1 shl 21
+    const val LILY_PAD = 1 shl 22
+    const val BED = 1 shl 23
 }
 
 data class VoxelArchetypeProfile(
@@ -137,6 +147,164 @@ data class VoxelArchetypeProfile(
     val velMulY: Float = 1.0f,
     val breakTicks: Float = Float.POSITIVE_INFINITY,
 )
+
+internal data class MiningToolEntry(
+    val item: Item,
+    val efficiencyLevel: Int = 0,
+)
+
+internal data class MiningToolProfile(
+    val tools: Set<MiningToolEntry> = emptySet(),
+    val hasteAmp: Int = -1,
+    val miningFatigueAmp: Int = -1,
+)
+
+@Suppress("MagicNumber")
+private fun miningFatigueMultiplier(amplifier: Int): Float = when (amplifier) {
+    0 -> 0.3f
+    1 -> 0.09f
+    2 -> 0.0027f
+    else -> 8.1E-4f
+}
+
+@Suppress("MagicNumber", "LongParameterList")
+private fun effectiveMiningSpeed(
+    toolSpeed: Float,
+    efficiencyLevel: Int,
+    hasteAmp: Int,
+    miningFatigueAmp: Int,
+    inWaterWithoutAquaAffinity: Boolean,
+    offGround: Boolean,
+): Float {
+    var speed = toolSpeed.coerceAtLeast(1.0f)
+    if (speed > 1.0f && efficiencyLevel > 0) {
+        speed += (efficiencyLevel * efficiencyLevel + 1).toFloat()
+    }
+    if (hasteAmp >= 0) speed *= 1.0f + (hasteAmp + 1).toFloat() * 0.2f
+    if (miningFatigueAmp >= 0) speed *= miningFatigueMultiplier(miningFatigueAmp)
+    if (inWaterWithoutAquaAffinity) speed /= 5.0f
+    if (offGround) speed /= 5.0f
+    return speed
+}
+
+/**
+ * Vanilla 1.21.11/26.2 block break duration in ticks matching `BlockBehaviour.getDestroyProgress` and
+ * `Player.getDestroySpeed` (factoring tool speed, Efficiency `lvl^2 + 1`, Haste, Mining Fatigue,
+ * underwater/off-ground penalties, and correct-tool `30` vs `100` divisor).
+ */
+@Suppress("MagicNumber", "LongParameterList", "ReturnCount")
+internal fun estimateVanillaBreakTicks(
+    hardness: Float,
+    requiresCorrectTool: Boolean,
+    toolSpeed: Float,
+    isCorrectTool: Boolean,
+    efficiencyLevel: Int = 0,
+    hasteAmp: Int = -1,
+    miningFatigueAmp: Int = -1,
+    inWaterWithoutAquaAffinity: Boolean = false,
+    offGround: Boolean = false,
+): Float {
+    if (hardness < 0f || !hardness.isFinite()) return Float.POSITIVE_INFINITY
+    if (hardness == 0f) return 1.0f
+    val speed = effectiveMiningSpeed(
+        toolSpeed = toolSpeed,
+        efficiencyLevel = efficiencyLevel,
+        hasteAmp = hasteAmp,
+        miningFatigueAmp = miningFatigueAmp,
+        inWaterWithoutAquaAffinity = inWaterWithoutAquaAffinity,
+        offGround = offGround,
+    )
+    val divisor = if (!requiresCorrectTool || isCorrectTool) 30.0f else 100.0f
+    val progress = speed / hardness / divisor
+    return if (progress <= 0f || !progress.isFinite()) Float.POSITIVE_INFINITY else ceil(1.0f / progress)
+}
+
+/** Computes the fastest vanilla break duration in ticks for [state] using [profile] (hotbar best tool + effects). */
+@Suppress("MagicNumber")
+internal fun estimateBestBreakTicksForProfile(
+    state: BlockState,
+    profile: MiningToolProfile,
+    inWaterWithoutAquaAffinity: Boolean = false,
+    offGround: Boolean = false,
+): Float {
+    val hardness = state.getDestroySpeed(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+    if (hardness < 0f || !hardness.isFinite()) return Float.POSITIVE_INFINITY
+    if (hardness == 0f) return 1.0f
+    val requiresCorrect = state.requiresCorrectToolForDrops()
+    var bestTicks = estimateVanillaBreakTicks(
+        hardness = hardness,
+        requiresCorrectTool = requiresCorrect,
+        toolSpeed = 1.0f,
+        isCorrectTool = false,
+        efficiencyLevel = 0,
+        hasteAmp = profile.hasteAmp,
+        miningFatigueAmp = profile.miningFatigueAmp,
+        inWaterWithoutAquaAffinity = inWaterWithoutAquaAffinity,
+        offGround = offGround,
+    )
+    for (entry in profile.tools) {
+        val (toolSpeed, isCorrectTool) = resolveToolStatsForBlock(entry.item, state)
+        val ticks = estimateVanillaBreakTicks(
+            hardness = hardness,
+            requiresCorrectTool = requiresCorrect,
+            toolSpeed = toolSpeed,
+            isCorrectTool = isCorrectTool,
+            efficiencyLevel = entry.efficiencyLevel,
+            hasteAmp = profile.hasteAmp,
+            miningFatigueAmp = profile.miningFatigueAmp,
+            inWaterWithoutAquaAffinity = inWaterWithoutAquaAffinity,
+            offGround = offGround,
+        )
+        if (ticks < bestTicks) bestTicks = ticks
+    }
+    return bestTicks
+}
+
+@Suppress("MagicNumber")
+private fun resolveToolStatsForBlock(item: Item, state: BlockState): Pair<Float, Boolean> =
+    runCatching {
+        val stack = item.defaultInstance
+        stack.getDestroySpeed(state) to stack.isCorrectToolForDrops(state)
+    }.getOrElse {
+        fallbackToolStatsForUnboundComponents(item, state)
+    }
+
+/**
+ * Fallback used only when Minecraft item DataComponents are not yet bound (e.g. headless JUnit
+ * bootstrap before world/datapack load). Live gameplay always uses [Item.getDefaultInstance].
+ */
+@Suppress("MagicNumber")
+private fun fallbackToolStatsForUnboundComponents(item: Item, state: BlockState): Pair<Float, Boolean> {
+    val id = BuiltInRegistries.ITEM.getKey(item).path
+    val tierSpeed = when {
+        id.startsWith("netherite_") -> 9.0f
+        id.startsWith("diamond_") -> 8.0f
+        id.startsWith("golden_") -> 12.0f
+        id.startsWith("iron_") -> 6.0f
+        id.startsWith("stone_") -> 4.0f
+        id.startsWith("wooden_") -> 2.0f
+        else -> 1.0f
+    }
+    val matchesBlock = when {
+        id.endsWith("_pickaxe") -> state.requiresCorrectToolForDrops()
+        else -> false
+    }
+    return if (matchesBlock) tierSpeed to true else 1.0f to false
+}
+
+/**
+ * Coarse 5-bucket quantization keeping all ~28k vanilla states well below 512 archetypes while
+ * preserving realistic cost separation across instant, fast, hard/Eff-V, diamond-obsidian, and bare-hand tiers.
+ */
+@Suppress("MagicNumber")
+internal fun quantizeBreakTicksBucket(rawTicks: Float): Float = when {
+    !rawTicks.isFinite() || rawTicks < 0f -> Float.POSITIVE_INFINITY
+    rawTicks <= 2.0f -> 1.0f
+    rawTicks <= 15.0f -> 10.0f
+    rawTicks <= 60.0f -> 40.0f
+    rawTicks <= 300.0f -> 200.0f
+    else -> 1200.0f
+}
 
 /**
  * Deduplicates all ~28k Mojmap 1.21.11 [BlockState]s into `< 512` compact 64-byte `VoxelPhysicsProps`
@@ -161,9 +329,15 @@ class VoxelArchetypeRegistry {
     private var uploadedCount = 0
     @Volatile
     private var needsUpload = false
+    @Volatile
+    var rebuildGeneration: Long = 0L
+        private set
+    @Volatile
+    var onArchetypesRebuilt: ((Long) -> Unit)? = null
     private var registeredWithBoundTags = false
     private var disallowedBreakIds: Set<String> = emptySet()
     private var disallowedInitialized = false
+    private var miningProfile: MiningToolProfile = MiningToolProfile()
 
     val archetypeCount: Int
         @Synchronized get() = profiles.size
@@ -173,6 +347,8 @@ class VoxelArchetypeRegistry {
     }
 
     companion object {
+        const val UNBREAKABLE_REFUSED_ID = 1
+
         internal fun parseDisallowedBreakIds(setting: String?): Set<String> = setting
             ?.split(',')
             ?.asSequence()
@@ -198,27 +374,85 @@ class VoxelArchetypeRegistry {
                 breakTicks = 0.0f,
             ),
         )
+        // Archetype 1 is reserved for temporarily break-refused (protected/unbreakable) solid blocks
+        registerProfile(
+            VoxelArchetypeProfile(
+                shapeKind = VoxelShapeKind.FULL_CUBE,
+                flags = VoxelFlags.AVOID_BREAKING,
+                slipperiness = 0.6f,
+                velMulXZ = 1.0f,
+                velMulY = 1.0f,
+                breakTicks = Float.POSITIVE_INFINITY,
+            ),
+        )
     }
+
+    fun unbreakableRefusedArchetypeId(): Int = UNBREAKABLE_REFUSED_ID
 
     private fun areBlockTagsBound(): Boolean =
         runCatching { Blocks.STONE.defaultBlockState().`is`(BlockTags.CLIMBABLE); true }.getOrDefault(false)
 
-    @Synchronized
     fun ensureAllRegistered() {
-        val totalStates = Block.BLOCK_STATE_REGISTRY.size()
-        val tagsNowBound = areBlockTagsBound()
-        if (stateIdToArchetype.size >= totalStates && totalStates > 0 && (registeredWithBoundTags || !tagsNowBound)) {
-            return
+        val rebuiltGen: Long? = synchronized(this) {
+            val totalStates = Block.BLOCK_STATE_REGISTRY.size()
+            val tagsNowBound = areBlockTagsBound()
+            if (stateIdToArchetype.size >= totalStates && totalStates > 0 && (registeredWithBoundTags || !tagsNowBound)) {
+                return@synchronized null
+            }
+            if (!disallowedInitialized) {
+                disallowedBreakIds = runCatching {
+                    parseDisallowedBreakIds(BaritoneService.getSetting("blocksToDisallowBreaking"))
+                }.getOrDefault(emptySet())
+                disallowedInitialized = true
+            }
+            val isRenumberRebuild = stateIdToArchetype.isNotEmpty() && tagsNowBound && !registeredWithBoundTags
+            if (isRenumberRebuild) {
+                resetProfilesToAirOnly()
+            }
+            rebuildStateMapLocked(totalStates, tagsNowBound)
+            if (isRenumberRebuild) {
+                ++rebuildGeneration
+            } else {
+                null
+            }
         }
-        if (!disallowedInitialized) {
-            disallowedBreakIds = runCatching {
-                parseDisallowedBreakIds(BaritoneService.getSetting("blocksToDisallowBreaking"))
-            }.getOrDefault(emptySet())
-            disallowedInitialized = true
+        if (rebuiltGen != null) {
+            onArchetypesRebuilt?.invoke(rebuiltGen)
         }
-        if (stateIdToArchetype.isNotEmpty() && tagsNowBound && !registeredWithBoundTags) {
+    }
+
+    /**
+     * Updates the tool/effect profile used to compute `breakTicks` across block archetypes.
+     * Rebuilds and bumps [rebuildGeneration] only when the canonical hotbar tool / Haste / Fatigue
+     * profile actually changes.
+     */
+    internal fun syncMiningProfile(profile: MiningToolProfile): Boolean {
+        val rebuiltGen: Long = synchronized(this) {
+            if (profile == miningProfile) return false
+            miningProfile = profile
+            if (stateIdToArchetype.isEmpty()) return true
+            val totalStates = Block.BLOCK_STATE_REGISTRY.size()
+            val tagsNowBound = registeredWithBoundTags || areBlockTagsBound()
             resetProfilesToAirOnly()
+            rebuildStateMapLocked(totalStates, tagsNowBound)
+            ++rebuildGeneration
         }
+        onArchetypesRebuilt?.invoke(rebuiltGen)
+        return true
+    }
+
+    internal fun rebuildForTest(tagsBound: Boolean = true): Long {
+        val gen = synchronized(this) {
+            val totalStates = Block.BLOCK_STATE_REGISTRY.size()
+            resetProfilesToAirOnly()
+            rebuildStateMapLocked(totalStates, tagsBound)
+            ++rebuildGeneration
+        }
+        onArchetypesRebuilt?.invoke(gen)
+        return gen
+    }
+
+    private fun rebuildStateMapLocked(totalStates: Int, tagsNowBound: Boolean) {
         val map = ShortArray(totalStates)
         for (rawId in 0 until totalStates) {
             val state = Block.BLOCK_STATE_REGISTRY.byId(rawId) ?: continue
@@ -279,34 +513,35 @@ class VoxelArchetypeRegistry {
         return if (raw in table.indices) table[raw].toInt() and 0xFFFF else 0
     }
 
-    @Synchronized
     fun propsOf(state: BlockState): VoxelArchetypeProfile {
         val id = archetypeIdOf(state)
-        return profiles.getOrElse(id) { profiles[0] }
+        return synchronized(this) { profiles.getOrElse(id) { profiles[0] } }
     }
 
     @Synchronized
     fun propsById(id: Int): VoxelArchetypeProfile = profiles.getOrElse(id) { profiles[0] }
 
-    @Synchronized
     fun uploadToNative(ctx: Long) {
         ensureAllRegistered()
-        if (ctx == 0L || profiles.isEmpty()) return
-        TungstenNative.setArchetypes(ctx, nativeTable, profiles.size)
-        uploadedCount = profiles.size
-        needsUpload = false
+        synchronized(this) {
+            if (ctx == 0L || profiles.isEmpty()) return
+            TungstenNative.setArchetypes(ctx, nativeTable, profiles.size)
+            uploadedCount = profiles.size
+            needsUpload = false
+        }
     }
 
     /** The registered `VoxelPhysicsProps` table exactly as [uploadToNative] sends it (prediction traces). */
-    @Synchronized
     fun tableBytes(): ByteArray {
         ensureAllRegistered()
-        return nativeTable.asSlice(0L, profiles.size * TungstenNative.VOXEL_PROPS_BYTES).toArray(ValueLayout.JAVA_BYTE)
+        return synchronized(this) {
+            nativeTable.asSlice(0L, profiles.size * TungstenNative.VOXEL_PROPS_BYTES).toArray(ValueLayout.JAVA_BYTE)
+        }
     }
 
-    @Synchronized
     fun uploadIfDirty(ctx: Long) {
-        if (needsUpload || uploadedCount != profiles.size) {
+        val dirty = synchronized(this) { needsUpload || uploadedCount != profiles.size }
+        if (dirty) {
             uploadToNative(ctx)
         }
     }
@@ -396,7 +631,14 @@ class VoxelArchetypeRegistry {
         if (block is SoulSandBlock) flags = flags or VoxelFlags.SOUL_SAND
         if (block is WebBlock) flags = flags or VoxelFlags.COBWEB
         if (block is PowderSnowBlock) flags = flags or VoxelFlags.POWDER_SNOW
+        if (block is ScaffoldingBlock) flags = flags or VoxelFlags.SCAFFOLDING
+        if (block is LilyPadBlock) flags = flags or VoxelFlags.LILY_PAD
+        if (block is BedBlock) flags = flags or VoxelFlags.BED
         if (block is FallingBlock) flags = flags or VoxelFlags.FALLING_BLOCK
+        if (block is BubbleColumnBlock) {
+            val dragDown = runCatching { state.getValue(BubbleColumnBlock.DRAG_DOWN) }.getOrDefault(false)
+            flags = flags or if (dragDown) VoxelFlags.BUBBLE_DOWN else VoxelFlags.BUBBLE_UP
+        }
 
         // Baritone MovementHelper.java:108-145 & RouteHazards.java:36-74 — contact/fire/portal hazards
         // Note: PowderSnowBlock is intentionally NOT marked HAZARD_LETHAL so trapped agents break out!
@@ -485,14 +727,8 @@ class VoxelArchetypeRegistry {
             return Float.POSITIVE_INFINITY
         }
         if (destroySpeed == 0f) return 1.0f
-        // Quantize mining durations into coarse buckets so 28k decorative variants share archetypes (< 512 total!)
-        val baseTicks = if (state.requiresCorrectToolForDrops()) destroySpeed * 6.0f else destroySpeed * 4.0f
-        return when {
-            baseTicks <= 3.0f -> 2.0f
-            baseTicks <= 10.0f -> 8.0f
-            baseTicks <= 30.0f -> 20.0f
-            else -> 60.0f
-        }
+        val estimated = estimateBestBreakTicksForProfile(state, miningProfile)
+        return quantizeBreakTicksBucket(estimated)
     }
 
     private fun quantizeSlipperiness(raw: Float): Float = when {
@@ -610,9 +846,9 @@ class VoxelArchetypeRegistry {
                 breakTicks = breakTicks,
             )
         }
-        if (block is DoorBlock && (state.getValue(DoorBlock.OPEN) || block.type().canOpenByHand())) {
-            // Open doors are walkable; closed hand-openable doors (wooden/copper) are passable to the
-            // planner and auto-opened by TungstenEngine on approach, while closed iron doors stay solid.
+        if (block is DoorBlock && state.getValue(DoorBlock.OPEN)) {
+            // Open doors are passable; closed doors (wooden/copper/iron) retain their real collision shape
+            // and hand-openable doors are opened on approach by TungstenEngine.
             return VoxelArchetypeProfile(
                 shapeKind = VoxelShapeKind.EMPTY,
                 fluidLevel = fluidLevel,
@@ -620,11 +856,11 @@ class VoxelArchetypeRegistry {
                 slipperiness = slip,
                 velMulXZ = velXZ,
                 velMulY = velY,
-                breakTicks = breakTicks,
+                breakTicks = if (breakTicks.isFinite()) 1.0f else breakTicks,
             )
         }
-        if (block is FenceGateBlock) {
-            // Fence gates are always hand-openable in vanilla; TungstenEngine opens closed gates on approach.
+        if (block is FenceGateBlock && state.getValue(FenceGateBlock.OPEN)) {
+            // Open fence gates are passable; closed gates retain their real collision shape and are opened on approach.
             return VoxelArchetypeProfile(
                 shapeKind = VoxelShapeKind.EMPTY,
                 fluidLevel = fluidLevel,
@@ -632,7 +868,7 @@ class VoxelArchetypeRegistry {
                 slipperiness = slip,
                 velMulXZ = velXZ,
                 velMulY = velY,
-                breakTicks = breakTicks,
+                breakTicks = if (breakTicks.isFinite()) 1.0f else breakTicks,
             )
         }
         if (block is FenceBlock || block is WallBlock) {
@@ -653,6 +889,7 @@ class VoxelArchetypeRegistry {
                 state.getValue(TrapDoorBlock.HALF) == Half.TOP -> VoxelShapeKind.TRAPDOOR_TOP
                 else -> VoxelShapeKind.TRAPDOOR_BOTTOM
             }
+            val trapdoorBreak = if (open && breakTicks.isFinite()) 1.0f else breakTicks
             return VoxelArchetypeProfile(
                 shapeKind = kind,
                 shapeMeta = facingMeta(state.getValue(TrapDoorBlock.FACING)),
@@ -661,7 +898,7 @@ class VoxelArchetypeRegistry {
                 slipperiness = slip,
                 velMulXZ = velXZ,
                 velMulY = velY,
-                breakTicks = breakTicks,
+                breakTicks = trapdoorBreak,
             )
         }
         if (block is LadderBlock) {
@@ -673,7 +910,7 @@ class VoxelArchetypeRegistry {
                 slipperiness = slip,
                 velMulXZ = velXZ,
                 velMulY = velY,
-                breakTicks = breakTicks,
+                breakTicks = if (breakTicks.isFinite()) 1.0f else breakTicks,
             )
         }
         if (block is PowderSnowBlock) {
@@ -693,6 +930,7 @@ class VoxelArchetypeRegistry {
             state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
         }.getOrNull()
         if (shape == null || shape.isEmpty) {
+            val emptyBreak = if (breakTicks.isFinite() && (flags and VoxelFlags.COBWEB) == 0) 1.0f else breakTicks
             return VoxelArchetypeProfile(
                 shapeKind = VoxelShapeKind.EMPTY,
                 fluidLevel = fluidLevel,
@@ -700,7 +938,7 @@ class VoxelArchetypeRegistry {
                 slipperiness = slip,
                 velMulXZ = velXZ,
                 velMulY = velY,
-                breakTicks = breakTicks,
+                breakTicks = emptyBreak,
             )
         }
         if (Block.isShapeFullBlock(shape)) {

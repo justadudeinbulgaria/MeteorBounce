@@ -25,11 +25,14 @@ import net.ccbluex.liquidbounce.event.events.PacketEvent
 import net.ccbluex.liquidbounce.event.events.TransferOrigin
 import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
+import net.ccbluex.liquidbounce.frankenstein.anticheat.TeleportFilterResult
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneProcess
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.client.notification
@@ -71,6 +74,31 @@ class LagbackTracker {
 
     var totalLagbacks: Int = 0
         private set
+
+    /**
+     * Evaluates a teleport after [TeleportContextFilter] classification so legitimate server
+     * teleports (ender pearls, chorus fruit, respawns, bed wakes, dimension switches) are never
+     * misclassified as anti-cheat setbacks.
+     */
+    fun onFilteredTeleport(
+        filterResult: TeleportFilterResult?,
+        setbackDist: Double,
+        activeUnpaused: Boolean,
+        ticksSinceWorldChange: Int,
+        ahead: Triple<Int, Int, Int>,
+        nowMs: Long,
+    ): RecoveryAction {
+        if (filterResult != null && !filterResult.isRealSetback) return RecoveryAction.None
+        return onTeleport(
+            setbackDist = setbackDist,
+            activeUnpaused = activeUnpaused,
+            ticksSinceWorldChange = ticksSinceWorldChange,
+            aheadX = ahead.first,
+            aheadY = ahead.second,
+            aheadZ = ahead.third,
+            nowMs = nowMs,
+        )
+    }
 
     fun onTeleport(
         setbackDist: Double,
@@ -172,7 +200,7 @@ class LagbackTracker {
     }
 
     companion object {
-        private const val MIN_SETBACK_DIST = 0.5
+        internal const val MIN_SETBACK_DIST = 0.5
         private const val MAX_SETBACK_DIST = 32.0
         private const val WORLD_SETTLE_TICKS = 40
         private const val LAGBACK_WINDOW_MS = 15_000L
@@ -217,7 +245,11 @@ internal object SmartRecovery : EventListener {
 
     @Suppress("unused")
     private val packetHandler = handler<PacketEvent> { event ->
-        if (!enabled || !ModuleBaritone.enabled || event.origin != TransferOrigin.INCOMING) return@handler
+        if (!enabled || !ModuleBaritone.running || OpSecHardenedLock.isLocked ||
+            event.origin != TransferOrigin.INCOMING
+        ) {
+            return@handler
+        }
         val packet = event.packet as? ClientboundPlayerPositionPacket ?: return@handler
         val playerNow = mc.player ?: return@handler
         val preX = playerNow.x
@@ -232,20 +264,25 @@ internal object SmartRecovery : EventListener {
         val dy = targetY - preY
         val dz = targetZ - preZ
         val setbackDist = sqrt(dx * dx + dy * dy + dz * dz)
+        if (!setbackDist.isFinite() || setbackDist < LagbackTracker.MIN_SETBACK_DIST) return@handler
+
+        val filterResult = AntiCheatService.classifyPositionPacket(packet)
+        if (filterResult != null && !filterResult.isRealSetback) return@handler
 
         mc.execute {
-            if (mc.player == null || mc.level == null) return@execute
+            if (mc.player == null || mc.level == null || !ModuleBaritone.running || OpSecHardenedLock.isLocked) {
+                return@execute
+            }
             val status = BaritoneService.status
             val activeUnpaused = isGroundWalkActive(status)
             val ahead = aheadBlock()
             val now = System.currentTimeMillis()
-            val action = tracker.onTeleport(
+            val action = tracker.onFilteredTeleport(
+                filterResult = filterResult,
                 setbackDist = setbackDist,
                 activeUnpaused = activeUnpaused,
                 ticksSinceWorldChange = ticksSinceWorldChange,
-                aheadX = ahead.x,
-                aheadY = ahead.y,
-                aheadZ = ahead.z,
+                ahead = Triple(ahead.x, ahead.y, ahead.z),
                 nowMs = now,
             )
             applyAction(action, now)
@@ -254,7 +291,7 @@ internal object SmartRecovery : EventListener {
 
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent> {
-        if (!enabled || !ModuleBaritone.enabled) {
+        if (!enabled || !ModuleBaritone.running || OpSecHardenedLock.isLocked) {
             if (wasSuppressing || AwarenessService.suppressedLinks.isNotEmpty() ||
                 RuleOverrides.layerSettings["recovery"].orEmpty().isNotEmpty()
             ) {

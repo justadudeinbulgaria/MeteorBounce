@@ -121,14 +121,18 @@ class SmartSwitchesTest {
         fun names(group: ValueGroup) = group.containedValues.map { it.name }
         val top = names(ModuleSmartAutomation)
         assertTrue(top.containsAll(listOf("PauseAutomation", "ShowActions", "Features", "Unsafe")), top.toString())
-        val grouped = listOf("ActivityProfiles", "SmartVisuals", "AllowUnsafe", "LavaWalkLink")
+        val grouped = listOf("ActivityProfiles", "SmartVisuals", "SurvivalSupervisor", "AllowUnsafe", "LavaWalkLink")
         assertTrue(top.none { it in grouped }, top.toString())
         val features = ModuleSmartAutomation.containedValues.single { it.name == "Features" } as ValueGroup
         val unsafe = ModuleSmartAutomation.containedValues.single { it.name == "Unsafe" } as ValueGroup
-        assertEquals(listOf("ActivityProfiles", "SmartVisuals"), names(features))
+        assertEquals(listOf("ActivityProfiles", "SmartVisuals", "SurvivalSupervisor"), names(features))
         assertEquals(listOf("AllowUnsafe", "LavaWalkLink"), names(unsafe))
         // The Features group holds no feature that needs AllowUnsafe, the Unsafe group no safe one
-        assertFalse(SmartFeature.ACTIVITY_PROFILES.risk.unsafe || SmartFeature.SMART_VISUALS.risk.unsafe)
+        assertFalse(
+            SmartFeature.ACTIVITY_PROFILES.risk.unsafe ||
+                SmartFeature.SMART_VISUALS.risk.unsafe ||
+                SmartFeature.SURVIVAL_SUPERVISOR.risk.unsafe,
+        )
         assertTrue(SmartFeature.LAVA_WALK_LINK.risk.unsafe)
     }
 
@@ -142,7 +146,7 @@ class SmartSwitchesTest {
         val values = ModuleSmartAutomation.containedValues.filter { it.name in own }.flatMap {
             if (it is ValueGroup) listOf(it) + it.containedValues else listOf(it)
         }
-        assertEquals(8, values.size)
+        assertEquals(9, values.size)
         for (value in values) {
             val key = checkNotNull(value.descriptionKey).replaceFirst("liquidbounce.", "meteorbounce.")
             assertTrue("\"$key\"" in lang, key)

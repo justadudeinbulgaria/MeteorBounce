@@ -5,6 +5,7 @@
     import ExpandArrow from "./common/ExpandArrow.svelte";
     import {setItem} from "../../../integration/persistent_storage";
     import {convertToSpacedString, spaceSeperatedNames} from "../../../theme/theme_config";
+    import {jumpHighlightTarget, shouldExpandGroupForJump} from "../clickgui_store";
 
     export let setting: ModuleSetting;
     export let path: string;
@@ -21,6 +22,10 @@
     }
 
     let expanded = hideExpandControl ? true : localStorage.getItem(thisPath) === "true";
+
+    $: if (!expanded && shouldExpandGroupForJump($jumpHighlightTarget, thisPath)) {
+        expanded = true;
+    }
 
     $: setItem(thisPath, expanded.toString());
 

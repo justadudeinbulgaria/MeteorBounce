@@ -21,7 +21,7 @@ package net.ccbluex.liquidbounce.injection.mixins.minecraft.util;
 
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.sugar.Local;
-import net.ccbluex.liquidbounce.features.spoofer.SpooferFingerprint;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecResourcePackGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.server.packs.DownloadQueue;
 import org.spongepowered.asm.mixin.Final;
@@ -41,15 +41,8 @@ public abstract class MixinDownloadQueue {
 
     @ModifyExpressionValue(method = "lambda$runDownload$0", at = @At(value = "INVOKE", target = "Ljava/nio/file/Path;resolve(Ljava/lang/String;)Ljava/nio/file/Path;"))
     private Path hookResolve(Path original, @Local(argsOnly = true, name = "id") UUID id) {
-        // Check if our fingerprint spoofer is enabled or,
-        // the folder has been altered with by another mod.
-        if (!SpooferFingerprint.INSTANCE.getRunning() || !original.getParent().equals(cacheDir)) {
-            return original;
-        }
-
         var accountId = Minecraft.getInstance().getUser().getProfileId();
-        var accountFolder = cacheDir.resolve(accountId.toString());
-        return accountFolder.resolve(id.toString());
+        return OpSecResourcePackGuard.INSTANCE.isolateDownloadPath(this.cacheDir, original, accountId, id);
     }
 
 }

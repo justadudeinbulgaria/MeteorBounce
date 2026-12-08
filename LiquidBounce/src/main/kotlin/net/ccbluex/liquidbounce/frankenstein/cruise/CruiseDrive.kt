@@ -30,6 +30,7 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.rules.AwarenessService
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.Phase
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.frankenstein.tungsten.CombatArbitrationMode
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 
@@ -50,7 +51,7 @@ internal object CruiseDrive {
 
     /** The Cruise setting, and the Baritone module it belongs to. */
     val enabled: Boolean
-        get() = ModuleBaritone.enabled && CruiseSettings.enabled
+        get() = !OpSecHardenedLock.isLocked && ModuleBaritone.running && CruiseSettings.enabled
 
     /** Tungsten stands still for combat; no pause hold exists for that, so it is read from the engine. */
     private val combatPaused: Boolean
@@ -63,6 +64,7 @@ internal object CruiseDrive {
     /** The feature that owns the camera and so keeps Cruise off (FreeCam, FreeLook), or null. */
     val blocker: String?
         get() = when {
+            OpSecHardenedLock.isLocked -> "OpSec Lock"
             ModuleFreeCam.running -> "FreeCam"
             ModuleFreeLook.running -> "FreeLook"
             else -> null

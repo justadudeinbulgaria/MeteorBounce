@@ -40,12 +40,13 @@ internal data class SmartSnapshot(
 
 private fun liveSnapshot(): SmartSnapshot {
     val master = ModuleSmartAutomation.enabled
+    val ctx = SmartContext.snapshot
     return SmartSnapshot(
         master = master,
         allowUnsafe = ModuleSmartAutomation.allowUnsafe,
         paused = master && ModuleSmartAutomation.pauseActive,
-        activity = SmartContext.activity,
-        danger = SmartContext.danger,
+        activity = ctx.activity,
+        danger = ctx.danger,
         pathing = BaritoneService.status.let { it.isActive && it.pausedBy.isEmpty() },
     )
 }

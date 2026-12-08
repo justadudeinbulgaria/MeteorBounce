@@ -24,6 +24,9 @@ import net.ccbluex.liquidbounce.event.events.GameTickEvent
 import net.ccbluex.liquidbounce.event.events.RotationUpdateEvent
 import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AdaptStrictness
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatPacketHygiene
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneGoal
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritonePauseArbiter
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneProcess
@@ -31,6 +34,10 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
 import net.ccbluex.liquidbounce.frankenstein.cruise.CruiseCounters
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RulesService
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
+import net.ccbluex.liquidbounce.frankenstein.smart.ConflictMonitor
+import net.ccbluex.liquidbounce.frankenstein.smart.LeasePriority
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalSupervisor
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.utils.aiming.RotationManager
 import net.ccbluex.liquidbounce.utils.aiming.RotationTarget
@@ -65,7 +72,6 @@ data class PilotStatus(
 internal object ElytraPilot : EventListener {
 
     const val OWNER = "elytra"
-    private const val CHUNK_PACE_MIN_CUSHION = 12
     /** Ticks of flight without touching ground before take-off attempts count from zero again */
     private const val SETTLED_TICKS = 100
     private const val NEAR_END_REPLAN_TICKS = 20
@@ -77,6 +83,7 @@ internal object ElytraPilot : EventListener {
     private const val ROUTE_END_REPLAN = 48.0
     private const val WALK_RADIUS = 32
     private const val JUMP_INTERVAL = 10
+    private const val FIREWORK_RESTOCK_COOLDOWN_TICKS = 10
 
     private var machine: PilotMachine? = null
     private var feed: ElytraChunkFeed? = null
@@ -102,6 +109,7 @@ internal object ElytraPilot : EventListener {
         Thread(r, "MeteorBounce elytra cleanup").apply { isDaemon = true }
     }
     private var lastFirework = -100
+    private var lastFireworkRestock = -FIREWORK_RESTOCK_COOLDOWN_TICKS
     private var lastSpeed = 0.0
     private var airborneSince = 0
     private var walkTries = 0
@@ -129,19 +137,24 @@ internal object ElytraPilot : EventListener {
 
     /** Starts a flight to (x, z); null when started, otherwise why not */
     fun start(x: Int, z: Int, owner: String, targetY: Int? = null): String? {
+        if (OpSecHardenedLock.isLocked) return "blocked by OpSec Hardened-AC lock"
         val player = mc.player ?: return "not in a world"
         val level = mc.level ?: return "not in a world"
         if (!ElytraNative.available) return "elytra flight is not supported on this system"
         // The pilot steers through rotations the Baritone module provides
-        if (!ModuleBaritone.enabled) return "the Baritone module is off"
+        if (!ModuleBaritone.running) return "the Baritone module is off"
+        if (PilotItems.fireworks(player) == 0 && PilotItems.mainInventoryFireworks(player) > 0) {
+            PilotItems.restockFireworksToHotbar(player)
+        }
         if (PilotItems.fireworks(player) == 0 && PilotItems.allFireworks(player) > 0) return "fireworks must be in the hotbar or off hand"
         val dimKey = level.dimension().identifier().toString()
         val maxY = level.minY + level.height
         val dimProfile = DimensionProfiles.forDimension(dimKey, level.minY, maxY, player.blockY)
-        val (newFeed, feedError) = createFeed(level, dimProfile, player)
+        val (newFeed, feedError) = PilotRuntimeHelpers.createFeed(level, dimProfile, player)
         if (newFeed == null) return feedError ?: "elytra pathfinder failed to initialize"
         // A flight still going is superseded only after the new feed initializes: a refused start keeps the active flight
-        if (active) end("stopped", failed = false)
+        if (active) end("stopped", failed = false, restoreChestplate = false)
+        PilotItems.clearPendingChestplateRestore()
         profile = dimProfile
         explicitTargetY = targetY
         controller = FlightController(FlightParams(minSafeY = dimProfile.minSafeY.toDouble()))
@@ -187,13 +200,26 @@ internal object ElytraPilot : EventListener {
         // count jumps that never happen and use rockets that all fire together when the game goes on
         if (mc.isPaused) return@handler
         ticks++
-        val m = machine ?: return@handler
+        val m = machine
+        if (m == null) {
+            if (!OpSecHardenedLock.isLocked) {
+                PilotRuntimeHelpers.syncInactiveChestplateBackup(mc.player)
+            }
+            return@handler
+        }
         val player = mc.player ?: return@handler end("left the world", failed = true)
         if (player.isDeadOrDying) return@handler end("died", failed = true)
+        if (OpSecHardenedLock.isLocked) {
+            return@handler end("blocked by OpSec Hardened-AC lock", failed = false, restoreChestplate = false)
+        }
         if (!ModuleBaritone.running) return@handler end("the Baritone module was switched off", failed = true)
+        if (PilotRuntimeHelpers.tryMidFlightFireworkRestock(player, ticks, lastFireworkRestock, AntiCheatPacketHygiene.engine.isSettling)) {
+            lastFireworkRestock = ticks
+        }
         val before = m.phase
         val step = m.next(inputs(player))
         afterStep(player, before, step)
+        PilotRuntimeHelpers.syncFlightLeases(step.phase)
         when (step.phase) {
             Phase.PREPARE -> Unit
             Phase.WALK_TO_TAKEOFF -> walkToTakeoff(player)
@@ -203,7 +229,10 @@ internal object ElytraPilot : EventListener {
                 val c = landing.command(player, goal ?: return@handler, !stopRequested && !pauseRequested, state(player))
                 command = c
                 // Landing uses the reserve rockets when the spot is out of glide reach or to escape terrain
-                if (c?.useFirework == true && player.isFallFlying && PilotItems.useFirework(this)) lastFirework = ticks
+                val canBoost = c?.useFirework == true &&
+                    player.isFallFlying &&
+                    canDispatchFirework(wantFirework = true, stopOrPause = false, isSettling = AntiCheatPacketHygiene.engine.isSettling)
+                if (canBoost && PilotItems.useFirework(this)) lastFirework = ticks
             }
             Phase.PAUSED -> command = null
             Phase.DONE -> end(step.reason, failed = false)
@@ -221,19 +250,20 @@ internal object ElytraPilot : EventListener {
             logger.info("[Elytra] ground contact at {} motion {} look {} margin {}", player.blockPosition(),
                 player.deltaMovement, command, margin)
         }
+        val settling = AntiCheatPacketHygiene.engine.isSettling
         if (before == Phase.CRUISE && step.phase == Phase.RECOVER) bumps++
-        if (step.redeploy && player.tryToStartFallFlying()) {
+        if (canDispatchRedeploy(step.redeploy, settling) && player.tryToStartFallFlying()) {
             player.connection.send(ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING))
         }
         // Every landing chooses its own spot (a resumed flight must not return to where it paused)
         if (before != Phase.LAND && step.phase == Phase.LAND) landing.reset(profile.minSafeY.toDouble())
         if (before == Phase.TAKEOFF && step.phase == Phase.CRUISE) {
-            // A take-off is jump, deploy, rocket — unless stopping/pausing or the rocket would carry the player into terrain
+            // A take-off is jump, deploy, rocket — unless stopping/pausing, settling, or terrain blocks the boost
             val look = command
             val level = mc.level
             val clear = look != null && level != null &&
                 controller.boostClear(state(player), look.yaw, look.pitch, PilotWorld.flight(level))
-            if (!stopRequested && !pauseRequested && clear && PilotItems.useFirework(this)) {
+            if (canDispatchFirework(clear, stopRequested || pauseRequested, settling) && PilotItems.useFirework(this)) {
                 lastFirework = ticks
             }
             airborneSince = ticks
@@ -259,12 +289,31 @@ internal object ElytraPilot : EventListener {
     @Suppress("unused")
     private val rotationHandler = handler<RotationUpdateEvent> {
         val c = command ?: return@handler
-        RotationManager.setRotationTarget(pilotTarget(Rotation(c.yaw, c.pitch)), Priority.IMPORTANT_FOR_USAGE_3, ModuleBaritone)
+        val player = mc.player ?: return@handler
+        if (ConflictMonitor.leases.isBlockedFor(ConflictMonitor.Resource.ROTATION, OWNER, LeasePriority.AUTONOMOUS_ACTION)) {
+            return@handler
+        }
+        val (curYaw, curPitch) = effectiveFlightRotation(RotationManager.currentRotation, player.yRot, player.xRot)
+        val (maxYawStep, maxPitchStep) = adaptPilotRotationLimits(AntiCheatService.strictness)
+        val rot = smoothPilotRotation(
+            currentYaw = curYaw,
+            currentPitch = curPitch,
+            targetYaw = c.yaw,
+            targetPitch = c.pitch,
+            adaptEnabled = AntiCheatService.adaptEnabled,
+            maxYawStep = maxYawStep,
+            maxPitchStep = maxPitchStep,
+        )
+        RotationManager.setRotationTarget(PilotRuntimeHelpers.pilotTarget(rot), Priority.IMPORTANT_FOR_USAGE_3, ModuleBaritone)
     }
 
     @Suppress("unused")
     private val worldHandler = handler<WorldChangeEvent> {
-        if (active) end("the world changed", failed = true)
+        if (active) {
+            end("the world changed", failed = true)
+        } else {
+            PilotItems.clearChestplateBackup()
+        }
     }
 
     private fun inputs(player: LocalPlayer): PilotInputs {
@@ -275,8 +324,9 @@ internal object ElytraPilot : EventListener {
         }
         lastSpeed = speed
         val g = goal ?: BlockPos.ZERO
-        // Honor all BaritonePauseArbiter holds (both rule pauses and user `.b pause`) and resume when all clear
-        pauseRequested = BaritonePauseArbiter.isPaused
+        // Keep airborne gliding in control during survival-only pauses, while yielding ground phases to SURVIVAL_CONTROLLER
+        val pausedBy = BaritonePauseArbiter.holds.map { it.owner }
+        pauseRequested = shouldPauseForArbiter(pausedBy, player.isFallFlying)
         return PilotInputs(
             onGround = player.onGround(),
             flying = player.isFallFlying,
@@ -330,13 +380,15 @@ internal object ElytraPilot : EventListener {
             TakeoffClimb.look(controller, state(player), yaw, PilotWorld.flight(level), profile.takeoffPitch)
         }
         command = clear?.copy(useFirework = false) ?: FlightCommand(yaw, profile.takeoffPitch, false)
+        val settling = AntiCheatPacketHygiene.engine.isSettling
         when {
+            player.isInLiquid -> Unit
             player.onGround() && ticks - lastJump >= JUMP_INTERVAL -> {
                 player.jumpFromGround()
                 lastJump = ticks
                 attempts.jumped()
             }
-            !player.onGround() && player.deltaMovement.y < 0 && player.tryToStartFallFlying() ->
+            !player.onGround() && !settling && player.deltaMovement.y < 0 && player.tryToStartFallFlying() ->
                 player.connection.send(ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING))
         }
     }
@@ -363,28 +415,38 @@ internal object ElytraPilot : EventListener {
         val climb = climbOut.command(held = stopRequested || pauseRequested) {
             TakeoffClimb.command(controller, st, goalYaw, flightWorld, profile, ticks - airborneSince)
         }
-        val paced = if (climb == null && pos.y > profile.minSafeY + CHUNK_PACE_MIN_CUSHION) {
-            DimensionProfiles.chunkPaceCommand(st, goalYaw, aheadChunkLoaded(level, st, goalYaw))
+        val aheadLoaded = DimensionProfiles.areAheadChunksLoaded(st, goalYaw) { cx, cz ->
+            level.chunkSource.hasChunk(cx, cz)
+        }
+        val paced = if (climb == null) {
+            PilotRuntimeHelpers.buildChunkPaceOrbit(
+                controller = controller,
+                st = st,
+                goalYaw = goalYaw,
+                aheadLoaded = aheadLoaded,
+                profile = profile,
+                flightWorld = flightWorld,
+            )
         } else {
             null
         }
-        val mppiCmd = if (climb == null && paced == null) {
-            TungstenEngine.stepElytraMppi(st, path, profile.minSafeY.toFloat())
-                ?.takeIf { !it.allUnsafe }
-                ?.let { dec ->
-                    val yNext = st.yaw + dec.action.yawDelta
-                    val pNext = (st.pitch + dec.action.pitchDelta).coerceIn(-89f, 89f)
-                    val boostOk = shouldAllowMppiBoost(dec.action.boost, st, controller.params) &&
-                        controller.boostClear(st, yNext, pNext, flightWorld)
-                    FlightCommand(yNext, pNext, boostOk)
-                }
+        val mppiCmd = if (climb == null && paced == null && aheadLoaded) {
+            PilotRuntimeHelpers.selectMppiCommand(
+                controller = controller,
+                st = st,
+                path = path,
+                profile = profile,
+                flightWorld = flightWorld,
+            )
         } else {
             null
         }
         val cmd = climb ?: paced ?: mppiCmd ?: controller.command(st, path, flightWorld)
         command = cmd
-        // A stop or pause asked for in the air goes to LAND or PAUSED next tick: no rocket on the way there
-        if (cmd.useFirework && !stopRequested && !pauseRequested && PilotItems.useFirework(this)) lastFirework = ticks
+        val settling = AntiCheatPacketHygiene.engine.isSettling
+        if (canDispatchFirework(cmd.useFirework, stopRequested || pauseRequested, settling) && PilotItems.useFirework(this)) {
+            lastFirework = ticks
+        }
     }
 
     private fun replan(player: LocalPlayer) {
@@ -427,7 +489,10 @@ internal object ElytraPilot : EventListener {
         )
     }
 
-    private fun end(reason: String?, failed: Boolean) {
+    private fun end(reason: String?, failed: Boolean, restoreChestplate: Boolean = true) {
+        if (restoreChestplate) {
+            PilotRuntimeHelpers.finalizeChestplateOnEnd(reason, mc.player)
+        }
         // Arrived (no reason), cancelled (stopped), or short of the goal: the status and the task queue need to know
         val failure = when {
             failed -> reason
@@ -457,6 +522,7 @@ internal object ElytraPilot : EventListener {
             }
         }
         if (wasWalking) BaritoneService.stop(OWNER)
+        ConflictMonitor.leases.releaseOwner(OWNER)
         if (failed && reason != null) {
             logger.info("[Elytra] flight failed: {}", reason)
             chat("§c[Elytra]§7 $reason")
@@ -466,21 +532,153 @@ internal object ElytraPilot : EventListener {
     private const val BUMP_SPEED_LOSS = 0.5
 }
 
-private fun createFeed(
-    level: ClientLevel,
-    dimProfile: DimensionFlightProfile,
-    player: LocalPlayer,
-): Pair<ElytraChunkFeed?, String?> = try {
-    val created = ElytraChunkFeed(level, dimProfile.nativeDimension).also {
-        it.start(mc.options.renderDistance().get() + 1, player.blockX shr 4, player.blockZ shr 4)
+internal object PilotRuntimeHelpers {
+
+    private const val FIREWORK_RESTOCK_COOLDOWN = 10
+    private const val LEASE_TTL_TICKS = 3
+    private val FLIGHT_CONTROL_PHASES = setOf(Phase.TAKEOFF, Phase.CRUISE, Phase.RECOVER, Phase.LAND)
+
+    fun syncFlightLeases(phase: Phase) {
+        if (phase in FLIGHT_CONTROL_PHASES) {
+            ConflictMonitor.leases.acquireAll(
+                resources = listOf(ConflictMonitor.Resource.MOVEMENT, ConflictMonitor.Resource.ROTATION),
+                owner = ElytraPilot.OWNER,
+                priority = LeasePriority.AUTONOMOUS_ACTION,
+                reason = "elytra:${phase.name}",
+                ttlTicks = LEASE_TTL_TICKS,
+            )
+        } else {
+            ConflictMonitor.leases.releaseOwner(ElytraPilot.OWNER)
+        }
     }
-    created to null
-} catch (e: LinkageError) {
-    logger.warn("[Elytra] failed to load native chunk feed", e)
-    null to "elytra pathfinder native library failed to load (${e.javaClass.simpleName})"
-} catch (e: Exception) {
-    logger.warn("[Elytra] failed to initialize native chunk feed", e)
-    null to "elytra pathfinder failed to initialize: ${e.message ?: e.javaClass.simpleName}"
+
+    fun syncInactiveChestplateBackup(player: LocalPlayer?) {
+        if (!PilotItems.hasChestplateBackup) return
+        if (player == null || player.isDeadOrDying) {
+            PilotItems.clearChestplateBackup()
+            return
+        }
+        if (PilotItems.hasPendingChestplateRestore) {
+            PilotItems.restoreChestplateIfSafe(player)
+        }
+    }
+
+    fun finalizeChestplateOnEnd(reason: String?, player: LocalPlayer?) {
+        if (reason == "died" || reason == "left the world" || reason == "the world changed") {
+            PilotItems.clearChestplateBackup()
+            return
+        }
+        val restored = player != null && PilotItems.restoreChestplateIfSafe(player)
+        if (!restored && PilotItems.hasChestplateBackup) {
+            PilotItems.markPendingChestplateRestore()
+        }
+    }
+
+    fun createFeed(
+        level: ClientLevel,
+        dimProfile: DimensionFlightProfile,
+        player: LocalPlayer,
+    ): Pair<ElytraChunkFeed?, String?> = try {
+        val created = ElytraChunkFeed(level, dimProfile.nativeDimension).also {
+            it.start(mc.options.renderDistance().get() + 1, player.blockX shr 4, player.blockZ shr 4)
+        }
+        created to null
+    } catch (e: LinkageError) {
+        logger.warn("[Elytra] failed to load native chunk feed", e)
+        null to "elytra pathfinder native library failed to load (${e.javaClass.simpleName})"
+    } catch (e: Exception) {
+        logger.warn("[Elytra] failed to initialize native chunk feed", e)
+        null to "elytra pathfinder failed to initialize: ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    /**
+     * The look as the pilot's Rotations settings ask, except what would take the glide from it: MovementCorrection Off
+     * leaves the glide to the camera, and angle smoothing turns later than its simulations assume (it turns at once)
+     */
+    fun pilotTarget(rotation: Rotation): RotationTarget {
+        val user = ModuleBaritone.ElytraPilotSettings.rotations.toRotationTarget(rotation)
+        val correction = if (user.movementCorrection == MovementCorrection.OFF) MovementCorrection.CHANGE_LOOK else user.movementCorrection
+        return RotationTarget(rotation, ticksUntilReset = user.ticksUntilReset, resetThreshold = user.resetThreshold, movementCorrection = correction)
+    }
+
+    fun tryMidFlightFireworkRestock(
+        player: LocalPlayer,
+        currentTick: Int,
+        lastRestockTick: Int,
+        isSettling: Boolean,
+    ): Boolean {
+        if (isSettling || currentTick - lastRestockTick < FIREWORK_RESTOCK_COOLDOWN) return false
+        if (ConflictMonitor.leases.isBlockedFor(ConflictMonitor.Resource.HOTBAR, ElytraPilot.OWNER, LeasePriority.AUTONOMOUS_ACTION)) {
+            return false
+        }
+        if (!shouldRestockFireworks(PilotItems.fireworks(player), PilotItems.mainInventoryFireworks(player))) return false
+        return PilotItems.restockFireworksToHotbar(player) > 0
+    }
+
+    fun isOrbitCommandClear(
+        controller: FlightController,
+        st: FlightState,
+        cmd: FlightCommand,
+        flightWorld: FlightWorld,
+    ): Boolean = if (cmd.useFirework) {
+        controller.boostClear(st, cmd.yaw, cmd.pitch, flightWorld)
+    } else {
+        controller.glideClear(st, cmd.yaw, cmd.pitch, flightWorld)
+    }
+
+    /**
+     * Builds a terrain-cleared loaded-chunk orbit command when chunks ahead are unloaded.
+     * Verifies flight clearance for both CW and CCW orbit headings at ALL altitudes before
+     * returning a banked command; returns `null` if neither heading is clear so `ElytraPilot.cruise`
+     * falls back cleanly to [FlightController] avoidance/escape.
+     */
+    fun buildChunkPaceOrbit(
+        controller: FlightController,
+        st: FlightState,
+        goalYaw: Float,
+        aheadLoaded: Boolean,
+        profile: DimensionFlightProfile,
+        flightWorld: FlightWorld,
+    ): FlightCommand? {
+        if (aheadLoaded) return null
+        val cw = DimensionProfiles.chunkPaceOrbitCommand(
+            state = st,
+            goalYaw = goalYaw,
+            aheadChunkLoaded = false,
+            profile = profile,
+            orbitClockwise = true,
+        )
+        val ccw = DimensionProfiles.chunkPaceOrbitCommand(
+            state = st,
+            goalYaw = goalYaw,
+            aheadChunkLoaded = false,
+            profile = profile,
+            orbitClockwise = false,
+        )
+        val candidates = listOfNotNull(
+            cw,
+            ccw,
+            cw?.takeIf { it.useFirework }?.copy(useFirework = false),
+            ccw?.takeIf { it.useFirework }?.copy(useFirework = false),
+        )
+        return candidates.firstOrNull { isOrbitCommandClear(controller, st, it, flightWorld) }
+    }
+
+    fun selectMppiCommand(
+        controller: FlightController,
+        st: FlightState,
+        path: List<V3>,
+        profile: DimensionFlightProfile,
+        flightWorld: FlightWorld,
+    ): FlightCommand? = TungstenEngine.stepElytraMppi(st, path, profile.minSafeY.toFloat())
+        ?.takeIf { !it.allUnsafe }
+        ?.let { dec ->
+            val yNext = st.yaw + dec.action.yawDelta
+            val pNext = (st.pitch + dec.action.pitchDelta).coerceIn(-89f, 89f)
+            val boostOk = shouldAllowMppiBoost(dec.action.boost, st, controller.params) &&
+                controller.boostClear(st, yNext, pNext, flightWorld)
+            FlightCommand(yNext, pNext, boostOk)
+        }
 }
 
 internal fun isCruiseReplanDue(ticksSinceReplan: Int, nearEnd: Boolean, bumpPending: Boolean): Boolean =
@@ -498,33 +696,50 @@ internal fun effectiveFlightRotation(
     playerPitch: Float,
 ): Pair<Float, Float> = (currentRotation?.yaw ?: playerYaw) to (currentRotation?.pitch ?: playerPitch)
 
-/**
- * The look as the pilot's Rotations settings ask, except what would take the glide from it: MovementCorrection Off
- * leaves the glide to the camera, and angle smoothing turns later than its simulations assume (it turns at once)
- */
-private fun pilotTarget(rotation: Rotation): RotationTarget {
-    val user = ModuleBaritone.ElytraPilotSettings.rotations.toRotationTarget(rotation)
-    val correction = if (user.movementCorrection == MovementCorrection.OFF) MovementCorrection.CHANGE_LOOK else user.movementCorrection
-    return RotationTarget(rotation, ticksUntilReset = user.ticksUntilReset, resetThreshold = user.resetThreshold, movementCorrection = correction)
-}
-
 internal fun position(player: LocalPlayer) = V3(player.x, player.y, player.z)
 
-/** The chunk [CHUNK_PACE_LOOKAHEAD] blocks ahead (along the motion, or the goal when slow) has streamed in */
-private fun aheadChunkLoaded(level: ClientLevel, st: FlightState, goalYaw: Float): Boolean {
-    val horizSpeed = st.motion.horizontalLength()
-    val rad = Math.toRadians(goalYaw.toDouble())
-    val dirX = if (horizSpeed > 0.15) st.motion.x / horizSpeed else -kotlin.math.sin(rad)
-    val dirZ = if (horizSpeed > 0.15) st.motion.z / horizSpeed else kotlin.math.cos(rad)
-    val aheadX = kotlin.math.floor(st.pos.x + dirX * CHUNK_PACE_LOOKAHEAD).toInt()
-    val aheadZ = kotlin.math.floor(st.pos.z + dirZ * CHUNK_PACE_LOOKAHEAD).toInt()
-    return level.chunkSource.hasChunk(aheadX shr 4, aheadZ shr 4)
+internal fun canDispatchFirework(wantFirework: Boolean, stopOrPause: Boolean, isSettling: Boolean): Boolean =
+    wantFirework && !stopOrPause && !isSettling
+
+internal fun canDispatchRedeploy(wantRedeploy: Boolean, isSettling: Boolean): Boolean =
+    wantRedeploy && !isSettling
+
+internal fun adaptPilotRotationLimits(strictness: AdaptStrictness): Pair<Float, Float> = when (strictness) {
+    AdaptStrictness.CONSERVATIVE -> 24f to 16f
+    AdaptStrictness.BALANCED -> 36f to 24f
+    AdaptStrictness.ANARCHY_LOOSE -> 55f to 36f
 }
 
-private const val CHUNK_PACE_LOOKAHEAD = 24.0
+/**
+ * Clamps per-tick yaw and pitch deltas along the shortest arc when Anti-Cheat Active Adapt is ON,
+ * preventing raw instant-snap rotation flags during autonomous flight.
+ */
+@Suppress("LongParameterList")
+internal fun smoothPilotRotation(
+    currentYaw: Float,
+    currentPitch: Float,
+    targetYaw: Float,
+    targetPitch: Float,
+    adaptEnabled: Boolean,
+    maxYawStep: Float = 36f,
+    maxPitchStep: Float = 24f,
+): Rotation {
+    val safeTargetPitch = targetPitch.coerceIn(-89f, 89f)
+    if (!adaptEnabled) return Rotation(targetYaw, safeTargetPitch)
+    val yawDelta = FlightModel.wrapDegrees(targetYaw - currentYaw).coerceIn(-maxYawStep, maxYawStep)
+    val pitchDelta = (safeTargetPitch - currentPitch).coerceIn(-maxPitchStep, maxPitchStep)
+    val nextYaw = FlightModel.wrapDegrees(currentYaw + yawDelta)
+    val nextPitch = (currentPitch + pitchDelta).coerceIn(-89f, 89f)
+    return Rotation(nextYaw, nextPitch)
+}
 
 internal fun horizontalDistance(player: LocalPlayer, g: BlockPos): Double {
     val dx = g.x + 0.5 - player.x
     val dz = g.z + 0.5 - player.z
     return kotlin.math.sqrt(dx * dx + dz * dz)
+}
+
+internal fun shouldPauseForArbiter(pausedBy: List<String>, isFallFlying: Boolean): Boolean {
+    if (pausedBy.isEmpty()) return false
+    return !(isFallFlying && SurvivalSupervisor.isPauseOwnedOnlyBySurvival(pausedBy))
 }

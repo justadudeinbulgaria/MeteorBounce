@@ -26,6 +26,7 @@ import net.ccbluex.liquidbounce.frankenstein.tungsten.WorldScenePacker
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.player.LocalPlayer
+import net.minecraft.core.BlockPos
 import net.minecraft.world.entity.item.PrimedTnt
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.phys.AABB
@@ -42,6 +43,7 @@ import net.minecraft.world.phys.Vec3
  */
 internal class NativeThreatForecast {
 
+    @Suppress("LongParameterList")
     class Forecast(
         /** Curved fall height (fallen so far + drop to the landing) when the fall's landing was found */
         val landingFallHeight: Int?,
@@ -53,6 +55,8 @@ internal class NativeThreatForecast {
         /** Damaging projectiles predicted to hit */
         val projectileHits: Int,
         val arrowOwnerNames: Set<String>,
+        /** Fall damage multiplier of the predicted landing block (Honey/Hay = 0.2, Bed = 0.5, Slime = 0.0) */
+        val landingFallMultiplier: Double = DeathPredictor.FALL_MULT_DEFAULT,
     )
 
     private var cachedTick = Int.MIN_VALUE
@@ -86,7 +90,8 @@ internal class NativeThreatForecast {
         if (states.size < HORIZON) return null
 
         val landing = if (falling) findLanding(player, level, states) else null
-        val (hits, owners) = projectileHits(ctx, level, states)
+        val bodyHeight = player.bbHeight.toDouble().coerceAtLeast(MIN_BODY_HEIGHT)
+        val (hits, owners) = projectileHits(ctx, level, states, bodyHeight)
         return Forecast(
             landingFallHeight = landing?.fallHeight,
             landingInWater = landing?.inWater == true,
@@ -95,23 +100,55 @@ internal class NativeThreatForecast {
             timedTntDamage = timedTnt(player, level, states),
             projectileHits = hits,
             arrowOwnerNames = owners,
+            landingFallMultiplier = landing?.fallMultiplier ?: DeathPredictor.FALL_MULT_DEFAULT,
         )
     }
 
-    private class Landing(val fallHeight: Int?, val inWater: Boolean, val damage: Double, val label: String?)
+    private class Landing(
+        val fallHeight: Int?,
+        val inWater: Boolean,
+        val damage: Double,
+        val label: String?,
+        val fallMultiplier: Double = DeathPredictor.FALL_MULT_DEFAULT,
+    )
 
     private fun findLanding(player: Player, level: ClientLevel, states: List<PlayerPhysicsSnapshot>): Landing? =
         states.firstNotNullOfOrNull { s ->
             when {
-                s.y < level.minY -> Landing(null, false, VOID_DAMAGE, DeathPredictor.LANDING_VOID)
-                s.touchedLava -> Landing(null, false, LAVA_DAMAGE, "lava landing")
-                s.hitLethalHazard -> Landing(null, false, HAZARD_DAMAGE, "hazard landing")
+                s.y < level.minY -> Landing(
+                    fallHeight = null,
+                    inWater = false,
+                    damage = VOID_DAMAGE,
+                    label = DeathPredictor.LANDING_VOID,
+                )
+                s.touchedLava -> Landing(
+                    fallHeight = null,
+                    inWater = false,
+                    damage = LAVA_DAMAGE,
+                    label = "lava landing",
+                )
+                s.hitLethalHazard -> Landing(
+                    fallHeight = null,
+                    inWater = false,
+                    damage = HAZARD_DAMAGE,
+                    label = "hazard landing",
+                )
                 s.onGround || s.touchingWater -> Landing(
-                    (player.fallDistance + (player.y - s.y)).toInt().coerceAtLeast(0), s.touchingWater, 0.0, null,
+                    fallHeight = (player.fallDistance + (player.y - s.y)).toInt().coerceAtLeast(0),
+                    inWater = s.touchingWater,
+                    damage = 0.0,
+                    label = null,
+                    fallMultiplier = landingMultiplierAt(level, s.x.toDouble(), s.y.toDouble(), s.z.toDouble()),
                 )
                 else -> null
             }
         }
+
+    private fun landingMultiplierAt(level: ClientLevel, x: Double, y: Double, z: Double): Double {
+        val atFeet = blockFallMultiplier(level.getBlockState(BlockPos.containing(x, y, z)).block)
+        if (atFeet < DeathPredictor.FALL_MULT_DEFAULT) return atFeet
+        return blockFallMultiplier(level.getBlockState(BlockPos.containing(x, y - LANDING_PROBE_DEPTH, z)).block)
+    }
 
     private fun timedTnt(player: Player, level: ClientLevel, states: List<PlayerPhysicsSnapshot>): List<Double> {
         val result = ArrayList<Double>(2)
@@ -127,12 +164,23 @@ internal class NativeThreatForecast {
         return result
     }
 
-    private fun projectileHits(ctx: Long, level: ClientLevel, states: List<PlayerPhysicsSnapshot>): Pair<Int, Set<String>> {
+    private fun projectileHits(
+        ctx: Long,
+        level: ClientLevel,
+        states: List<PlayerPhysicsSnapshot>,
+        bodyHeight: Double,
+    ): Pair<Int, Set<String>> {
         var hits = 0
         val owners = HashSet<String>()
         for (proj in TungstenNative.queryProjectiles(ctx, maxProjectiles = 32, maxTicksPerProj = HORIZON)) {
             if (proj.kind !in DAMAGING_KINDS) continue
-            if (!reachesBody(proj.stopTick, proj.radius, states) { t -> proj.x(t) to (proj.y(t) to proj.z(t)) }) continue
+            val reached = reachesBody(
+                stopTick = proj.stopTick,
+                radius = proj.radius,
+                bodyHeight = bodyHeight,
+                states = states,
+            ) { t -> proj.x(t) to (proj.y(t) to proj.z(t)) }
+            if (!reached) continue
             hits++
             (level.getEntity(proj.ownerId) as? Player)?.let { owners += it.gameProfile.name }
         }
@@ -142,6 +190,7 @@ internal class NativeThreatForecast {
     private inline fun reachesBody(
         stopTick: Int,
         radius: Float,
+        bodyHeight: Double,
         states: List<PlayerPhysicsSnapshot>,
         pos: (Int) -> Pair<Float, Pair<Float, Float>>,
     ): Boolean {
@@ -150,7 +199,7 @@ internal class NativeThreatForecast {
             val s = states[t - 1]
             val body = AABB(
                 s.x - HALF_WIDTH, s.y.toDouble(), s.z - HALF_WIDTH,
-                s.x + HALF_WIDTH, s.y + BODY_HEIGHT, s.z + HALF_WIDTH,
+                s.x + HALF_WIDTH, s.y + bodyHeight, s.z + HALF_WIDTH,
             ).inflate(radius.toDouble())
             val (ax, a) = pos(t - 1)
             val (bx, b) = pos(t)
@@ -166,7 +215,8 @@ internal class NativeThreatForecast {
         const val FALL_FORECAST_START = 4.0
         const val TNT_RANGE = 16.0
         const val HALF_WIDTH = 0.3
-        const val BODY_HEIGHT = 1.8
+        const val MIN_BODY_HEIGHT = 0.4
+        const val LANDING_PROBE_DEPTH = 0.2
         const val VOID_DAMAGE = 1000.0
         const val LAVA_DAMAGE = 16.0
         const val HAZARD_DAMAGE = 4.0

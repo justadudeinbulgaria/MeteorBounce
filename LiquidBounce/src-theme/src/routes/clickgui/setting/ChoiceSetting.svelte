@@ -6,6 +6,7 @@
     import {setItem} from "../../../integration/persistent_storage";
     import {convertToSpacedString, spaceSeperatedNames} from "../../../theme/theme_config";
     import Dropdown from "./common/Dropdown.svelte";
+    import {jumpHighlightTarget, shouldExpandGroupForJump} from "../clickgui_store";
 
     export let setting: ModuleSetting;
     export let path: string;
@@ -19,6 +20,10 @@
 
     let nestedSettings = (cSetting.choices?.[cSetting.active]?.value as ModuleSetting[]) ?? [];
     $: nestedSettings = (cSetting.choices?.[cSetting.active]?.value as ModuleSetting[]) ?? [];
+
+    $: if (!expanded && nestedSettings.length > 0 && shouldExpandGroupForJump($jumpHighlightTarget, thisPath)) {
+        expanded = true;
+    }
 
     $: setItem(thisPath, expanded.toString());
 

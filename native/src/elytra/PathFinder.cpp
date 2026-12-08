@@ -371,7 +371,19 @@ private:
         const double ddx = centre(next.x, next.log) - centre(cur.x, cur.log);
         const double ddy = centre(next.y, next.log) - centre(cur.y, cur.log);
         const double ddz = centre(next.z, next.log) - centre(cur.z, cur.log);
-        double cost = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+        const double dist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+        const double horiz = std::hypot(ddx, ddz);
+        double cost = dist;
+        // Asymmetric climb-vs-glide slope cost: climbing costs firework/airspeed energy (extra penalty on steep climbs),
+        // while gentle downward glides incur zero surcharge and only near-vertical dives add a small safety margin.
+        if (ddy > 0.0) {
+            cost += ddy * 0.65;
+            if (ddy > 0.75 * horiz) {
+                cost += (ddy - 0.75 * horiz) * 0.55;
+            }
+        } else if (ddy < 0.0 && -ddy > 1.5 * horiz) {
+            cost += (-ddy - 1.5 * horiz) * 0.15;
+        }
         if (r_.zoneCount > 0 || r_.lowFactor != 1.0) {
             cost *= factorAt(static_cast<int>(std::floor(centre(next.x, next.log))),
                              static_cast<int>(std::floor(centre(next.y, next.log))),
@@ -380,6 +392,21 @@ private:
         if (!loaded(static_cast<int>(std::floor(centre(next.x, next.log))),
                     static_cast<int>(std::floor(centre(next.z, next.log))))) {
             cost *= r_.fakeChunkCost;
+        }
+        // Turn-radius penalty applied AFTER zone/fake-chunk multipliers so sharp turns are never
+        // inflated 1000x/8x; modestly scaled by step distance and capped <= 1.5 to preserve optimality.
+        if (cur.parent >= 0 && dist > 1e-6) {
+            const Node& prev = nodes_[cur.parent];
+            const double pdx = centre(cur.x, cur.log) - centre(prev.x, prev.log);
+            const double pdy = centre(cur.y, cur.log) - centre(prev.y, prev.log);
+            const double pdz = centre(cur.z, cur.log) - centre(prev.z, prev.log);
+            const double pLen = std::sqrt(pdx * pdx + pdy * pdy + pdz * pdz);
+            if (pLen > 1e-6) {
+                const double cosTheta = std::clamp((pdx * ddx + pdy * ddy + pdz * ddz) / (pLen * dist), -1.0, 1.0);
+                if (cosTheta < 0.98) {
+                    cost += std::min(1.5, 0.25 * dist * (1.0 - cosTheta));
+                }
+            }
         }
         const double g = cur.g + cost;
         const uint64_t key = cubeKey(next.x, next.y, next.z, next.log);
@@ -392,9 +419,10 @@ private:
             index_.emplace(key, id);
             open.emplace(g + heuristic(next), id);
         } else if (!nodes_[it->second].closed && g < nodes_[it->second].g) {
-            nodes_[it->second].g = g;
-            nodes_[it->second].parent = current;
-            open.emplace(g + heuristic(nodes_[it->second]), it->second);
+            Node& existing = nodes_[it->second];
+            existing.g = g;
+            existing.parent = current;
+            open.emplace(g + heuristic(existing), it->second);
         }
     }
 

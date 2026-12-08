@@ -35,8 +35,10 @@ import net.ccbluex.liquidbounce.features.module.modules.world.scaffold.ModuleSca
 import net.ccbluex.liquidbounce.frankenstein.tungsten.NativeDodgeDecision
 import net.ccbluex.liquidbounce.frankenstein.tungsten.NativePlayerTickSimulator
 import net.ccbluex.liquidbounce.frankenstein.tungsten.NativeSimulationGate
+import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenExecutor
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenNative
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenWorldSync
+import net.ccbluex.liquidbounce.utils.aiming.RotationManager
 import net.ccbluex.liquidbounce.utils.client.Timer
 import net.ccbluex.liquidbounce.utils.entity.CachedPlayerSimulation
 import net.ccbluex.liquidbounce.utils.entity.PlayerSimulation
@@ -45,14 +47,17 @@ import net.ccbluex.liquidbounce.utils.entity.SimulatedArrow
 import net.ccbluex.liquidbounce.utils.inventory.InventoryManager
 import net.ccbluex.liquidbounce.utils.kotlin.Priority
 import net.ccbluex.liquidbounce.utils.movement.DirectionalInput
+import net.ccbluex.liquidbounce.utils.movement.getDirectionalInputForDegrees
 import net.minecraft.client.gui.screens.inventory.ContainerScreen
 import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.util.Mth
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.projectile.arrow.Arrow
 import net.minecraft.world.entity.projectile.arrow.SpectralArrow
 import net.minecraft.world.entity.projectile.arrow.ThrownTrident
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
+import kotlin.math.atan2
 
 object ModuleAutoDodge : ClientModule("AutoDodge", ModuleCategories.COMBAT) {
     private const val MIN_PACKET_DISTANCE = 0.9
@@ -99,10 +104,17 @@ object ModuleAutoDodge : ClientModule("AutoDodge", ModuleCategories.COMBAT) {
             planEvasion(DodgePlannerConfig(allowRotations = AllowRotationChange.enabled), inflictedHit)
                 ?: return@handler
 
-        event.directionalInput = dodgePlan.directionalInput
-
-        dodgePlan.yawChange?.let { yawChange ->
-            player.yRot = yawChange
+        val yawChange = dodgePlan.yawChange
+        if (yawChange != null) {
+            val currentMovementYaw = RotationManager.currentRotation?.yaw ?: player.yRot
+            event.directionalInput = projectDodgeInputForCurrentYaw(
+                plannedInput = dodgePlan.directionalInput,
+                targetYaw = yawChange,
+                currentMovementYaw = currentMovementYaw,
+            )
+            applyDodgeYaw(yawChange)
+        } else {
+            event.directionalInput = dodgePlan.directionalInput
         }
 
         if (dodgePlan.shouldJump && AllowRotationChange.allowJump && player.onGround()) {
@@ -157,14 +169,22 @@ object ModuleAutoDodge : ClientModule("AutoDodge", ModuleCategories.COMBAT) {
     }
 
     private fun applyNativeDodge(event: MovementInputEvent, decision: NativeDodgeDecision) {
-        event.directionalInput = DirectionalInput(
+        val plannedInput = DirectionalInput(
             decision.forward > 0,
             decision.forward < 0,
             decision.strafe < 0,
             decision.strafe > 0,
         )
         if (decision.useYawOverride) {
-            player.yRot = decision.targetYaw
+            val currentMovementYaw = RotationManager.currentRotation?.yaw ?: player.yRot
+            event.directionalInput = projectDodgeInputForCurrentYaw(
+                plannedInput = plannedInput,
+                targetYaw = decision.targetYaw,
+                currentMovementYaw = currentMovementYaw,
+            )
+            applyDodgeYaw(decision.targetYaw)
+        } else {
+            event.directionalInput = plannedInput
         }
         if (decision.jump && player.onGround()) {
             event.jump = true
@@ -172,6 +192,59 @@ object ModuleAutoDodge : ClientModule("AutoDodge", ModuleCategories.COMBAT) {
         if (AllowTimer.enabled && decision.needTimer) {
             Timer.requestTimerSpeed(AllowTimer.timerSpeed, Priority.IMPORTANT_FOR_PLAYER_LIFE, this@ModuleAutoDodge)
         }
+    }
+
+    /**
+     * Projects a dodge's world-space escape heading ([plannedInput] intended at [targetYaw]) onto the
+     * player's actual [currentMovementYaw] on tick `T`, preventing 1-tick wrong-direction movement while
+     * [RotationManager] smoothly applies the GCD-quantized rotation on tick `T+1`+.
+     */
+    internal fun projectDodgeInputForCurrentYaw(
+        plannedInput: DirectionalInput,
+        targetYaw: Float,
+        currentMovementYaw: Float,
+    ): DirectionalInput {
+        if (!targetYaw.isFinite() || !currentMovementYaw.isFinite()) return plannedInput
+        val fwd = (if (plannedInput.forwards) 1.0 else 0.0) - (if (plannedInput.backwards) 1.0 else 0.0)
+        val right = (if (plannedInput.right) 1.0 else 0.0) - (if (plannedInput.left) 1.0 else 0.0)
+        if (fwd == 0.0 && right == 0.0) return DirectionalInput.NONE
+        val localOffsetDeg = Math.toDegrees(atan2(right, fwd)).toFloat()
+        val relativeDeg = Mth.wrapDegrees((targetYaw + localOffsetDeg) - currentMovementYaw)
+        return getDirectionalInputForDegrees(DirectionalInput.NONE, relativeDeg, deadAngle = 22.5f)
+    }
+
+    /**
+     * Quantizes a dodge yaw delta to the vanilla mouse sensitivity GCD grid so GrimAC `AimProcessor`
+     * never observes raw non-GCD snaps.
+     */
+    internal fun quantizeDodgeYaw(
+        currentYaw: Float,
+        targetYaw: Float,
+        gcdStepDeg: Float,
+    ): Float {
+        val delta = Mth.wrapDegrees(targetYaw - currentYaw)
+        return currentYaw + TungstenExecutor.quantizeAngleDelta(delta, gcdStepDeg)
+    }
+
+    private fun applyDodgeYaw(targetYaw: Float) {
+        if (!targetYaw.isFinite()) return
+        val baseYaw = RotationManager.currentRotation?.yaw ?: player.yRot
+        val basePitch = RotationManager.currentRotation?.pitch ?: player.xRot
+        val quantizedYaw = quantizeDodgeYaw(
+            currentYaw = baseYaw,
+            targetYaw = targetYaw,
+            gcdStepDeg = TungstenExecutor.currentGcdStepDeg(),
+        )
+        RotationManager.setRotationTarget(
+            TungstenExecutor.buildRotationTarget(
+                yaw = quantizedYaw,
+                pitch = basePitch,
+                smoothRotations = true,
+                strictness = TungstenExecutor.currentAntiCheatStrictness(),
+            ),
+            Priority.IMPORTANT_FOR_PLAYER_LIFE,
+            this@ModuleAutoDodge,
+        )
     }
 
     private fun ClientLevel.findFlyingArrows() = entitiesForRendering().filter { entity ->

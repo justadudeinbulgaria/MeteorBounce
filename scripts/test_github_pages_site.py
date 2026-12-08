@@ -57,31 +57,31 @@ def start_docs_server() -> tuple[ThreadingServer, int]:
 
 
 MOCK_RELEASE = {
-    "tag_name": "v0.42.0",
-    "name": "MeteorBounce v0.42.0 (Minecraft 26.2)",
-    "html_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/tag/v0.42.0",
+    "tag_name": "v0.43.0",
+    "name": "MeteorBounce v0.43.0 (Minecraft 26.2)",
+    "html_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/tag/v0.43.0",
     "published_at": "2026-12-06T18:27:00Z",
     "assets": [
         {
-            "name": "meteorbounce-0.42.0.jar",
+            "name": "meteorbounce-0.43.0.jar",
             "size": 82837504,
             "download_count": 42,
-            "browser_download_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.42.0/meteorbounce-0.42.0.jar",
+            "browser_download_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.0/meteorbounce-0.43.0.jar",
         },
         {
-            "name": "meteorbounce-0.42.0-sources.zip",
+            "name": "meteorbounce-0.43.0-sources.zip",
             "size": 59768832,
-            "browser_download_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.42.0/meteorbounce-0.42.0-sources.zip",
+            "browser_download_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.0/meteorbounce-0.43.0-sources.zip",
         },
         {
             "name": "release-manifest.json",
             "size": 486,
-            "browser_download_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.42.0/release-manifest.json",
+            "browser_download_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.0/release-manifest.json",
         },
         {
             "name": "release-manifest.json.sig",
             "size": 89,
-            "browser_download_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.42.0/release-manifest.json.sig",
+            "browser_download_url": "https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.0/release-manifest.json.sig",
         },
     ],
 }
@@ -162,7 +162,7 @@ def main() -> int:
             pill_text = page.locator("#version-pill-text").inner_text().strip()
             dl_href = page.locator("#btn-download").get_attribute("href") or ""
             check(
-                "v0.42.0" in pill_text and dl_href.endswith("meteorbounce-0.42.0.jar"),
+                "v0.43.0" in pill_text and dl_href.endswith("meteorbounce-0.43.0.jar"),
                 "Live release metadata populates version pill and direct JAR download URL",
                 f"pill={pill_text!r}, href={dl_href}",
             )
@@ -304,8 +304,8 @@ def main() -> int:
             feat_modal.wait_for(state="visible", timeout=3000)
             feat_text = feat_modal.inner_text()
             check(
-                "Anti-Cheat" in feat_text and "Tungsten" in feat_text and "39" in feat_text,
-                "Engines & Features modal highlights Anti-Cheat, Tungsten, and 39-tool MCP",
+                "Anti-Cheat" in feat_text and "Tungsten" in feat_text and "51" in feat_text,
+                "Engines & Features modal highlights Anti-Cheat, Tungsten, and 51-tool MCP",
             )
             page.keyboard.press("Escape")
             feat_modal.wait_for(state="hidden", timeout=3000)
@@ -367,8 +367,8 @@ def main() -> int:
                 f"pointerEvents={overlay_pe}",
             )
             check(
-                "0.42.0" in dl_fallback and "v0.42.0" in pill_fallback and len(err_403) == 0,
-                "GitHub API 403 falls back cleanly to v0.42.0 with zero page errors",
+                "0.43.0" in dl_fallback and "v0.43.0" in pill_fallback and len(err_403) == 0,
+                "GitHub API 403 falls back cleanly to v0.43.0 with zero page errors",
                 f"href={dl_fallback}, pill={pill_fallback!r}, errs={err_403}",
             )
             ctx_403.close()

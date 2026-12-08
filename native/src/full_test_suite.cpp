@@ -1226,8 +1226,9 @@ void testGroup12b_ElytraChunkWrites(TestStats& stats) {
     chunkSet(other.data(), 9, 9, 9, true);
     elytra_insert_chunk(ctx, 2, 2, other.data(), static_cast<int64_t>(CHUNK_BYTES));
     auto* again = reinterpret_cast<const uint8_t*>(elytra_get_chunk(ctx, 2, 2));
-    stats.assert_true(again == chunk && chunkGet(again, 9, 9, 9) && !chunkGet(again, 3, 70, 4),
-                      "Inserting again overwrites the chunk in place");
+    stats.assert_true(again != nullptr && again != chunk && chunkGet(again, 9, 9, 9) && !chunkGet(again, 3, 70, 4) &&
+                          chunkGet(chunk, 3, 70, 4) && !chunkGet(chunk, 9, 9, 9),
+                      "Inserting again publishes a fresh snapshot and leaves retired buffer immutable");
     stats.assert_true(elytra_insert_chunk(ctx, 5, 5, buf.data(), 100) == 0 && elytra_insert_chunk(ctx, 5, 5, nullptr,
                           static_cast<int64_t>(CHUNK_BYTES)) == 0 && elytra_insert_chunk(0, 5, 5, buf.data(),
                           static_cast<int64_t>(CHUNK_BYTES)) == 0 && elytra_get_chunk(ctx, 5, 5) == 0,
@@ -4305,15 +4306,17 @@ static void testGroup23_VanillaFidelityFixes(TestStats& stats) {
     stats.assert_true(dryAbove && wetBelow,
                       "Source block surface is at y + 8/9: feet at +0.95 are dry, feet at +0.80 touch water");
 
-    // Eyes: in a 1-deep pool (air above) eyes at block y + 0.95 are not submerged; with water above they are.
+    // Eyes (MC 1.21.11 / 26.2 EntityFluidInteraction: eye probe = y + eyeHeight - 0.11111111):
+    // when the eye probe sits at block y + 0.95, a top source block (8/9 high under air) is NOT submerged,
+    // while a water block with water above (1.0 high) IS submerged.
     for (int y = 64; y <= 66; ++y) tungsten_set_block(ctx, 30, y, 30, 2);
     PlayerSimState e = s0;
     e.x = 30.5f; e.z = 30.5f; e.vy = 0.0f; e.flags = 0;
-    e.y = 66.0f + 0.95f - 1.62f; // eyes at y 66.95, the top water block (air above, 8/9 high)
+    e.y = 66.0f + 0.95f + 0.11111111f - 1.62f; // eye probe at 66.95, top water block (air above, 8/9 high)
     tungsten_simulate_player_ticks(ctx, &e, &idle, 1, 1, 0, &out);
-    const float eyeTop = out.y + 1.62f;
-    const bool eyesDry = (out.flags & PSF_SUBMERGED_WATER) == 0u || eyeTop <= 66.0f + 8.0f / 9.0f;
-    e.y = 65.0f + 0.95f - 1.62f; // eyes at y 65.95, a water block with water above (1.0 high)
+    const float eyeProbeTop = out.y + 1.62f - 0.11111111f;
+    const bool eyesDry = (out.flags & PSF_SUBMERGED_WATER) == 0u || eyeProbeTop <= 66.0f + 8.0f / 9.0f;
+    e.y = 65.0f + 0.95f + 0.11111111f - 1.62f; // eye probe at 65.95, water block with water above (1.0 high)
     tungsten_simulate_player_ticks(ctx, &e, &idle, 1, 1, 0, &out);
     const bool eyesWet = (out.flags & PSF_SUBMERGED_WATER) != 0u;
     stats.assert_true(eyesDry && eyesWet,
@@ -5267,6 +5270,2341 @@ static void testGroup25_Wave1NativePhysicsFixes(TestStats& stats) {
     }
 }
 
+static void testGroup26_Track1NativeHardening(TestStats& stats) {
+    using namespace frankenstein::tungsten;
+    std::cout << "\n=== [TEST GROUP 26] Track 1 Native Tungsten & Elytra Hardening ===\n";
+
+    // Palette for Track 1 tests:
+    // 0 = AIR, 1 = STONE, 2 = WATER, 3 = LAVA, 4 = SLIME, 5 = ICE (0.98), 6 = BLUE_ICE (0.989),
+    // 7 = COBWEB (velMulXZ=1.0 like vanilla WebBlock!), 8 = BERRY_BUSH (VF_BERRY_BUSH),
+    // 9 = POWDER_SNOW, 10 = HONEY (custom 1..15, VF_HONEY), 11 = MAGMA (VF_MAGMA),
+    // 12 = LADDER (VF_CLIMBABLE), 13 = BEDROCK (AVOID_BREAKING), 14 = SOUL_SAND
+    VoxelPhysicsProps table[16]{};
+    table[0].shapeType = static_cast<uint8_t>(VoxelShapeType::EMPTY);
+    table[0].flags = VF_REPLACEABLE;
+    table[0].slipperiness = 0.6f; table[0].velMulXZ = 1.0f; table[0].velMulY = 1.0f;
+
+    table[1] = table[0];
+    table[1].shapeType = static_cast<uint8_t>(VoxelShapeType::FULL_CUBE);
+    table[1].flags = VF_CAN_PLACE_AGAINST;
+    table[1].breakTicks = 15.0f;
+
+    table[2] = table[0];
+    table[2].flags = VF_WATER | VF_REPLACEABLE;
+    table[2].fluidLevel = 8;
+
+    table[3] = table[0];
+    table[3].flags = VF_LAVA | VF_HAZARD_LETHAL | VF_REPLACEABLE;
+    table[3].fluidLevel = 8;
+
+    table[4] = table[1];
+    table[4].flags |= VF_SLIME;
+    table[4].slipperiness = 0.8f;
+
+    table[5] = table[1];
+    table[5].slipperiness = 0.98f;
+
+    table[6] = table[1];
+    table[6].slipperiness = 0.989f;
+
+    table[7] = table[0];
+    table[7].flags = VF_COBWEB;
+    table[7].velMulXZ = 1.0f; // matches vanilla WebBlock.speedFactor = 1.0 (VoxelArchetypeRegistry.kt:424)
+    table[7].velMulY = 0.05f;
+    table[7].breakTicks = 20.0f;
+
+    table[8] = table[0];
+    table[8].flags = VF_BERRY_BUSH | VF_HAZARD_LETHAL;
+    table[8].velMulXZ = 1.0f; // vanilla SweetBerryBushBlock.speedFactor = 1.0
+    table[8].velMulY = 1.0f;
+
+    table[9] = table[0];
+    table[9].flags = VF_POWDER_SNOW;
+    table[9].velMulXZ = 0.9f;
+    table[9].velMulY = 1.5f;
+    table[9].breakTicks = 4.0f;
+
+    table[10] = table[0];
+    table[10].shapeType = static_cast<uint8_t>(VoxelShapeType::CUSTOM_AABB);
+    table[10].customBounds16[0] = 1;  table[10].customBounds16[1] = 0;  table[10].customBounds16[2] = 1;
+    table[10].customBounds16[3] = 15; table[10].customBounds16[4] = 15; table[10].customBounds16[5] = 15;
+    table[10].flags = VF_HONEY | VF_CAN_PLACE_AGAINST;
+    table[10].velMulXZ = 0.4f;
+    table[10].velMulY = 0.5f;
+
+    table[11] = table[1];
+    table[11].flags |= VF_MAGMA | VF_HAZARD_LETHAL;
+
+    table[12] = table[0];
+    table[12].shapeType = static_cast<uint8_t>(VoxelShapeType::LADDER);
+    table[12].shapeMeta = 2; // West-facing ladder
+    table[12].flags = VF_CLIMBABLE;
+
+    table[13] = table[1];
+    table[13].flags = VF_CAN_PLACE_AGAINST | VF_AVOID_BREAKING;
+    table[13].breakTicks = INFINITY;
+
+    table[14] = table[0];
+    table[14].shapeType = static_cast<uint8_t>(VoxelShapeType::CUSTOM_AABB);
+    table[14].customBounds16[0] = 0;  table[14].customBounds16[1] = 0;  table[14].customBounds16[2] = 0;
+    table[14].customBounds16[3] = 16; table[14].customBounds16[4] = 14; table[14].customBounds16[5] = 16;
+    table[14].flags = VF_SOUL_SAND | VF_CAN_PLACE_AGAINST;
+    table[14].velMulXZ = 0.4f;
+
+    DangerSnapshot noDanger;
+    TungstenComputeRouter router(4);
+    auto verifyMetalDispatched = [&](uint64_t before) noexcept -> bool {
+        return (router.telemetry().metalAvailable == 0u) ||
+               (router.telemetry().metalDispatches > before);
+    };
+
+    // 26.1 (Item 1): Metal GPU Elytra self-collision fix — pass uni.ignoreEntityId (not literal 0)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 15);
+        wm.setBlock(0, 63, 0, 1);
+
+        // Two dynamic colliders: self (entityId=42) overlapping flight path at z=1..3, and other (entityId=99) at z=1..3, x=8
+        std::vector<uint8_t> blob(sizeof(WorldSceneHeader) + 2 * sizeof(SceneColliderBox), 0);
+        auto* hdr = reinterpret_cast<WorldSceneHeader*>(blob.data());
+        hdr->borderMinX = -1000.0; hdr->borderMaxX = 1000.0; hdr->borderMinZ = -1000.0; hdr->borderMaxZ = 1000.0;
+        hdr->colliderCount = 2;
+        hdr->selfEntityId = 42;
+        auto* cols = reinterpret_cast<SceneColliderBox*>(blob.data() + sizeof(WorldSceneHeader));
+        cols[0] = {-0.5f, 99.5f, 1.0f, 1.5f, 102.0f, 3.0f, 42, SCF_BOAT};
+        cols[1] = {7.5f,  99.5f, 1.0f, 9.5f, 102.0f, 3.0f, 99, SCF_BOAT};
+
+        SceneSnapshot scene;
+        scene.rebuild(blob.data(), blob.size(), wm);
+
+        constexpr uint32_t K = 256, H = 8; // 2048 ticks -> Metal GPU
+        std::vector<ElytraSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            ElytraSimState es{};
+            // Even rollouts fly through self collider (id=42), odd rollouts fly through other collider (id=99)
+            es.x = (k % 2 == 0) ? 0.5f : 8.5f;
+            es.y = 100.5f; es.z = 0.0f;
+            es.vz = 1.0f; es.yaw = 0.0f; es.pitch = 0.0f;
+            inits[k] = es;
+        }
+        TrajectoryRef ref{};
+        ref.originX = 4; ref.originY = 100; ref.originZ = 2;
+        ref.goalX = 0.5f; ref.goalY = 100.5f; ref.goalZ = 15.0f; ref.minSafeY = 10.0f;
+
+        std::vector<float> cGpu(K), cSimd(K);
+        std::vector<ElytraSimState> tGpu(K), tSimd(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::ELYTRA; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cGpu.data(); reqG.outTerminalStates = tGpu.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cSimd.data(); reqS.outTerminalStates = tSimd.data();
+
+        const uint64_t m1a = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG, &scene, 0);
+        const bool m1aOk = verifyMetalDispatched(m1a);
+        router.evaluateBatch(wm, noDanger, ref, reqS, &scene, 0);
+
+        const bool selfIgnoredGpu = (tGpu[0].collided == 0u && cGpu[0] < 1e8f);
+        const bool selfIgnoredCpu = (tSimd[0].collided == 0u && cSimd[0] < 1e8f);
+        const bool otherHitGpu    = (tGpu[1].collided == 1u && cGpu[1] >= 1e8f);
+        const bool otherHitCpu    = (tSimd[1].collided == 1u && cSimd[1] >= 1e8f);
+
+        // Explicit ignoreEntityId=99: both GPU and CPU must ignore collider 99 and hit collider 42!
+        const uint64_t m1b = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG, &scene, 99);
+        const bool m1bOk = verifyMetalDispatched(m1b);
+        router.evaluateBatch(wm, noDanger, ref, reqS, &scene, 99);
+        const bool explicitIgnoreGpu = (tGpu[1].collided == 0u && tGpu[0].collided == 1u);
+        const bool explicitIgnoreCpu = (tSimd[1].collided == 0u && tSimd[0].collided == 1u);
+
+        stats.assert_true(m1aOk && m1bOk && selfIgnoredGpu && selfIgnoredCpu && otherHitGpu && otherHitCpu &&
+                          explicitIgnoreGpu && explicitIgnoreCpu,
+                          "Track1-1: Metal GPU & CPU Elytra pass ignoreEntityId (no self-collision, exact collider parity)");
+    }
+
+    // 26.2 (Item 2): RolloutMode::PLAYER PSF_GLIDING propagates lava/water/lethal/supported/hazardBits parity (CPU & Metal)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 15);
+        for (int x = -2; x <= 6; ++x)
+            for (int z = -10; z <= 12; ++z)
+                wm.setBlock(x, 63, z, 1); // stone floor at y=63
+        // Lava curtain at x=2, y=99..102, z=-1..1
+        for (int y = 99; y <= 102; ++y)
+            for (int z = -1; z <= 1; ++z)
+                wm.setBlock(2, y, z, 3);
+        // Water pool at x=2..12, y=97..102, z=7..9 (deep/wide enough to remain in water over H=8 ticks)
+        for (int x = 2; x <= 12; ++x)
+            for (int y = 97; y <= 102; ++y)
+                for (int z = 7; z <= 9; ++z)
+                    wm.setBlock(x, y, z, 2);
+
+        // Solid mid-air wall at x=2, y=100..102, z=-9..-7 (air below!) to test wall graze without false landing
+        for (int y = 100; y <= 102; ++y)
+            for (int z = -9; z <= -7; ++z)
+                wm.setBlock(2, y, z, 1);
+
+        constexpr uint32_t K = 256, H = 8; // 2048 ticks -> Metal GPU
+        std::vector<PlayerSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            PlayerSimState ps{};
+            ps.yaw = -90.0f; ps.pitch = 0.0f;
+            ps.flags = PSF_GLIDING;
+            ps.speedAmp = -1; ps.jumpBoostAmp = -1; ps.levitationAmp = -1;
+            const uint32_t lane = k % 5u;
+            if (lane == 0u) {
+                // Direct glide into lava
+                ps.x = 1.5f; ps.y = 100.5f; ps.z = 0.5f; ps.vx = 0.6f;
+            } else if (lane == 1u) {
+                // Boosted fast (> 2.0 b/t!) sub-stepped glide through 1-block lava curtain
+                ps.x = 0.8f; ps.y = 100.5f; ps.z = 0.5f; ps.vx = 2.6f;
+            } else if (lane == 2u) {
+                // Glide into water -> sets PSF_TOUCHING_WATER, exits PSF_GLIDING, NOT lethal
+                ps.x = 1.5f; ps.y = 100.5f; ps.z = 8.5f; ps.vx = 0.6f;
+            } else if (lane == 3u) {
+                // Touchdown onto stone floor -> sets PSF_ON_GROUND & PSF_SUPPORTED, exits PSF_GLIDING
+                ps.x = 0.5f; ps.y = 64.15f; ps.z = -5.5f; ps.vx = 0.3f; ps.vy = -0.3f;
+            } else {
+                // Mid-air horizontal wall graze (air below!) -> sets PSF_HORIZ_COLLISION, keeps PSF_GLIDING, NOT PSF_ON_GROUND
+                ps.x = 1.45f; ps.y = 101.0f; ps.z = -8.5f; ps.vx = 0.8f; ps.vy = 0.0f;
+            }
+            inits[k] = ps;
+        }
+        TrajectoryRef ref{};
+        ref.originX = 2; ref.originY = 100; ref.originZ = 2;
+        ref.goalX = 12.0f; ref.goalY = 100.5f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+
+        std::vector<float> cGpu(K), cSimd(K);
+        std::vector<PlayerSimState> tGpu(K), tSimd(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cGpu.data(); reqG.outTerminalStates = tGpu.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cSimd.data(); reqS.outTerminalStates = tSimd.data();
+
+        const uint64_t m2 = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool m2Ok = verifyMetalDispatched(m2);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        const bool lavaDirectOk =
+            cSimd[0] >= 1e8f && cGpu[0] >= 1e8f &&
+            (tSimd[0].flags & (PSF_TOUCHED_LAVA | PSF_HIT_LETHAL_HAZARD)) == (PSF_TOUCHED_LAVA | PSF_HIT_LETHAL_HAZARD) &&
+            (tGpu[0].flags  & (PSF_TOUCHED_LAVA | PSF_HIT_LETHAL_HAZARD)) == (PSF_TOUCHED_LAVA | PSF_HIT_LETHAL_HAZARD) &&
+            (tSimd[0].hazardBits & HZ_LAVA) != 0u && (tGpu[0].hazardBits & HZ_LAVA) != 0u;
+        const bool lavaFastOk =
+            cSimd[1] >= 1e8f && cGpu[1] >= 1e8f &&
+            (tSimd[1].flags & PSF_TOUCHED_LAVA) != 0u && (tGpu[1].flags & PSF_TOUCHED_LAVA) != 0u;
+        const bool waterOk =
+            cSimd[2] < 1e8f && cGpu[2] < 1e8f &&
+            (tSimd[2].flags & PSF_TOUCHING_WATER) != 0u && (tGpu[2].flags & PSF_TOUCHING_WATER) != 0u &&
+            (tSimd[2].flags & PSF_GLIDING) == 0u && (tGpu[2].flags & PSF_GLIDING) == 0u &&
+            (tSimd[2].flags & (PSF_TOUCHED_LAVA | PSF_HIT_LETHAL_HAZARD)) == 0u &&
+            (tGpu[2].flags  & (PSF_TOUCHED_LAVA | PSF_HIT_LETHAL_HAZARD)) == 0u;
+        const bool landOk =
+            (tSimd[3].flags & PSF_ON_GROUND) != 0u && (tGpu[3].flags & PSF_ON_GROUND) != 0u &&
+            (tSimd[3].flags & PSF_SUPPORTED) != 0u && (tGpu[3].flags & PSF_SUPPORTED) != 0u &&
+            (tSimd[3].flags & PSF_GLIDING) == 0u && (tGpu[3].flags & PSF_GLIDING) == 0u;
+        const bool wallGrazeOk =
+            (tSimd[4].flags & PSF_GLIDING) != 0u && (tGpu[4].flags & PSF_GLIDING) != 0u &&
+            (tSimd[4].flags & PSF_ON_GROUND) == 0u && (tGpu[4].flags & PSF_ON_GROUND) == 0u;
+
+        stats.assert_true(m2Ok && lavaDirectOk && lavaFastOk && waterOk && landOk && wallGrazeOk,
+                          "Track1-2: Gliding PLAYER mode propagates lava lethal (>2b/t sub-probe), water flags, wall-graze guard & PSF_SUPPORTED (CPU & Metal)");
+    }
+
+    // 26.3 (Item 3): sweepAABB never drops walls past 62 solid obstacles & aligns world-border centreInside (CPU & Metal)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 15);
+        // Dense blue-ice floor (> 75 solid blocks at y=63 alone!) + solid stone wall at x=12, y=64..66
+        for (int x = -2; x <= 18; ++x) {
+            for (int z = -3; z <= 3; ++z) {
+                wm.setBlock(x, 63, z, 6); // BLUE_ICE floor
+                wm.setBlock(x, 62, z, 1); // sub-floor stone (another > 100 blocks inside minBY = 62!)
+            }
+        }
+        for (int y = 64; y <= 66; ++y)
+            for (int z = -3; z <= 3; ++z)
+                wm.setBlock(12, y, z, 1); // solid wall at x=12!
+
+        std::vector<uint32_t> handles;
+        std::vector<const uint16_t*> slabs;
+        const WorldViewPod pod = wm.buildWindowPod(8, 64, 0, 2, handles, slabs);
+
+        // CPU sweepAABB: fast boat hull (1.375m wide) sweeping dx = +12.0 across > 120 solid floor blocks toward wall x=12
+        const SimBox boatHull{1.5f - 0.6875f, 64.0f, 0.5f - 0.6875f, 1.5f + 0.6875f, 64.5625f, 0.5f + 0.6875f};
+        float outDX = 0.0f, outDY = 0.0f, outDZ = 0.0f;
+        detail::sweepAABB(pod, boatHull, 12.0f, -0.04f, 0.0f, false, outDX, outDY, outDZ);
+        const bool cpuStoppedAtWall = (boatHull.maxX + outDX) <= 12.001f && outDX < 10.5f;
+
+        // Metal GPU vs CPU parity: fast Elytra sweeping across > 120 floor blocks into the wall at x=12
+        constexpr uint32_t K = 256, H = 8;
+        ElytraSimState fastEly{};
+        fastEly.x = 1.5f; fastEly.y = 64.2f; fastEly.z = 0.5f;
+        fastEly.vx = 12.5f; fastEly.vy = -0.05f; fastEly.yaw = -90.0f; fastEly.pitch = 0.0f;
+        std::vector<ControlInput> ctrls(K * H);
+        TrajectoryRef ref{};
+        ref.originX = 8; ref.originY = 64; ref.originZ = 0;
+        ref.goalX = 20.0f; ref.goalY = 64.2f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<ElytraSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::ELYTRA; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = true; reqG.allowGpuDispatch = true;
+        reqG.initialStates = &fastEly; reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+        const uint64_t m3a = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool m3aOk = verifyMetalDispatched(m3a);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+        const bool gpuAndCpuElyHitWall = (tG[0].collided == 1u && tS[0].collided == 1u &&
+                                          tG[0].x <= 11.71f && tS[0].x <= 11.71f);
+
+        // World border centreInside alignment (CPU sweepAABB & Metal GPU)
+        std::vector<uint8_t> bBlob(sizeof(WorldSceneHeader), 0);
+        auto* bHdr = reinterpret_cast<WorldSceneHeader*>(bBlob.data());
+        bHdr->borderMinX = -10.0; bHdr->borderMaxX = 10.0;
+        bHdr->borderMinZ = -10.0; bHdr->borderMaxZ = 10.0;
+        SceneSnapshot bScene;
+        bScene.rebuild(bBlob.data(), bBlob.size(), wm);
+        SceneScratchBuffers bScratch;
+        SceneViewPod bPod = bScene.buildPod(bScratch);
+
+        // Case A: centre inside border (cx=9.9 <= 10.0), box straddling maxX=10.2 > 10.0 -> must block +X escape!
+        const SimBox straddleBox{9.6f, 64.0f, 0.2f, 10.2f, 65.8f, 0.8f};
+        float sdx = 0.0f, sdy = 0.0f, sdz = 0.0f;
+        detail::sweepAABB(pod, straddleBox, 0.5f, 0.0f, 0.0f, false, sdx, sdy, sdz, &bPod);
+        const bool straddleBlocked = (sdx <= 1e-5f);
+
+        // Case B: centre outside border in Z (cz=15.0 > 10.0) -> border must NOT clamp X movement!
+        WorldMirror flatWm(-64, 384);
+        flatWm.setArchetypeTable(table, 15);
+        for (int x = -12; x <= 16; ++x)
+            for (int z = -12; z <= 18; ++z)
+                flatWm.setBlock(x, 63, z, 1);
+        std::vector<uint32_t> fh; std::vector<const uint16_t*> fs;
+        const WorldViewPod fPod = flatWm.buildWindowPod(8, 64, 12, 2, fh, fs);
+        const SimBox outsideBox{9.2f, 64.0f, 14.7f, 9.8f, 65.8f, 15.3f};
+        float odx = 0.0f, ody = 0.0f, odz = 0.0f;
+        detail::sweepAABB(fPod, outsideBox, 1.0f, 0.0f, 0.0f, false, odx, ody, odz, &bPod);
+        const bool outsideUnclamped = std::abs(odx - 1.0f) < 1e-4f && detail::isSpaceEmpty(fPod, outsideBox.offset(odx, 0, 0), false, &bPod);
+
+        // Metal GPU parity on Case A & Case B
+        std::vector<PlayerSimState> pInits(K);
+        std::vector<ControlInput> pCtrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            PlayerSimState ps{};
+            ps.y = 64.0f; ps.vy = -0.0784f; ps.yaw = -90.0f; ps.flags = PSF_ON_GROUND;
+            ps.speedAmp = -1; ps.jumpBoostAmp = -1; ps.levitationAmp = -1;
+            if (k % 2 == 0) { ps.x = 9.9f; ps.z = 0.5f; }   // straddling inside
+            else            { ps.x = 9.5f; ps.z = 15.0f; }  // outside in Z
+            pInits[k] = ps;
+            for (uint32_t t = 0; t < H; ++t) pCtrls[k * H + t].forward = 1;
+        }
+        TrajectoryRef bRef{};
+        bRef.originX = 8; bRef.originY = 64; bRef.originZ = 8;
+        bRef.goalX = 14.0f; bRef.goalY = 64.0f; bRef.goalZ = 8.0f; bRef.minSafeY = 10.0f;
+        std::vector<float> pcG(K), pcS(K);
+        std::vector<PlayerSimState> ptG(K), ptS(K);
+        BatchRolloutRequest pReqG{};
+        pReqG.mode = RolloutMode::PLAYER; pReqG.numRollouts = K; pReqG.horizonTicks = H;
+        pReqG.singleInitialState = false; pReqG.allowGpuDispatch = true;
+        pReqG.initialStates = pInits.data(); pReqG.controlSequences = pCtrls.data();
+        pReqG.outCosts = pcG.data(); pReqG.outTerminalStates = ptG.data();
+        BatchRolloutRequest pReqS = pReqG;
+        pReqS.allowGpuDispatch = false; pReqS.outCosts = pcS.data(); pReqS.outTerminalStates = ptS.data();
+        const uint64_t m3b = router.telemetry().metalDispatches;
+        router.evaluateBatch(flatWm, noDanger, bRef, pReqG, &bScene);
+        const bool m3bOk = verifyMetalDispatched(m3b);
+        router.evaluateBatch(flatWm, noDanger, bRef, pReqS, &bScene);
+        const bool gpuBorderParity =
+            ptG[0].x <= 9.901f && ptS[0].x <= 9.901f &&
+            ptG[1].x > 10.2f && ptS[1].x > 10.2f &&
+            std::abs(ptG[0].x - ptS[0].x) < 1e-3f && std::abs(ptG[1].x - ptS[1].x) < 1e-3f;
+
+        stats.assert_true(m3aOk && m3bOk && cpuStoppedAtWall && gpuAndCpuElyHitWall && straddleBlocked && outsideUnclamped && gpuBorderParity,
+                          "Track1-3: sweepAABB streams past 62 obstacles without wall-clipping & aligns centreInside world border (CPU & Metal)");
+    }
+
+    // 26.4 (Item 4): Cobweb (0.25/0.05), Berry bush (0.8/0.75), AABB footprint floor support, Honey fall/slide & Bubble columns (CPU & Metal)
+    {
+        // Build extended table with non-lethal berry test archetype + bubble columns
+        VoxelPhysicsProps t4[18]{};
+        for (int i = 0; i < 15; ++i) t4[i] = table[i];
+        t4[15] = table[0];
+        t4[15].flags = VF_BERRY_BUSH; // non-lethal berry test archetype for multi-tick rollout parity
+        t4[15].velMulXZ = 1.0f; t4[15].velMulY = 1.0f;
+        t4[16] = table[2];
+        t4[16].flags = VF_WATER | VF_BUBBLE_UP | VF_REPLACEABLE;
+        t4[17] = table[2];
+        t4[17].flags = VF_WATER | VF_BUBBLE_DOWN | VF_REPLACEABLE;
+
+        // 4a: Cobweb slowdown (0.25 XZ / 0.05 Y despite velMulXZ=1.0) & Berry bush (0.8 XZ / 0.75 Y) + AABB corner overlap
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(t4, 18);
+            for (int x = -4; x <= 14; ++x)
+                for (int z = -4; z <= 4; ++z)
+                    wm.setBlock(x, 63, z, 1);
+            // Cobweb at x=2, y=64, z=0 (player at x=1.85 overlaps cobweb with AABB maxX=2.15 even though center x=1.85 is in x=1!)
+            wm.setBlock(2, 64, 0, 7);
+            // Berry bush at x=6..8, y=64, z=0
+            for (int x = 6; x <= 8; ++x) wm.setBlock(x, 64, 0, 15);
+
+            std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+            const WorldViewPod pod = wm.buildWindowPod(4, 64, 0, 2, h, s);
+
+            PlayerSimState clearP{};
+            clearP.x = -2.5f; clearP.y = 64.0f; clearP.z = 0.5f; clearP.yaw = -90.0f;
+            clearP.flags = PSF_ON_GROUND; clearP.speedAmp = -1; clearP.jumpBoostAmp = -1; clearP.levitationAmp = -1;
+            PlayerSimState webP = clearP;
+            webP.x = 1.85f; // center in air x=1, right edge in cobweb x=2!
+            PlayerSimState berryP = clearP;
+            berryP.x = 6.5f; // inside berry bush!
+
+            ControlInput walk{1, 0, 0, 0, 0.0f, 0.0f};
+            stepPlayerTick(clearP, walk, pod);
+            stepPlayerTick(webP, walk, pod);
+            stepPlayerTick(berryP, walk, pod);
+
+            const float clearDX = clearP.x - (-2.5f);
+            const float webDX   = webP.x - 1.85f;
+            const float berryDX = berryP.x - 6.5f;
+            const bool webRatioOk   = clearDX > 0.05f && std::abs(webDX / clearDX - 0.25f) < 0.02f;
+            const bool berryRatioOk = clearDX > 0.05f && std::abs(berryDX / clearDX - 0.80f) < 0.02f;
+
+            // Metal GPU parity on cobweb & berry bush
+            constexpr uint32_t K = 256, H = 8;
+            std::vector<PlayerSimState> inits(K);
+            std::vector<ControlInput> ctrls(K * H, walk);
+            for (uint32_t k = 0; k < K; ++k) {
+                PlayerSimState p{};
+                p.x = (k % 2 == 0) ? 1.85f : 6.5f;
+                p.y = 64.0f; p.z = 0.5f; p.yaw = -90.0f; p.flags = PSF_ON_GROUND;
+                p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+                inits[k] = p;
+            }
+            TrajectoryRef ref{};
+            ref.originX = 4; ref.originY = 64; ref.originZ = 0;
+            ref.goalX = 12.0f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+            std::vector<float> cG(K), cS(K);
+            std::vector<PlayerSimState> tG(K), tS(K);
+            BatchRolloutRequest reqG{};
+            reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+            reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+            reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+            reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+            BatchRolloutRequest reqS = reqG;
+            reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+            const uint64_t m4a = router.telemetry().metalDispatches;
+            router.evaluateBatch(wm, noDanger, ref, reqG);
+            const bool m4aOk = verifyMetalDispatched(m4a);
+            router.evaluateBatch(wm, noDanger, ref, reqS);
+            const bool parityOk = std::abs(tG[0].x - tS[0].x) < 1e-3f && std::abs(tG[1].x - tS[1].x) < 1e-3f;
+
+            stats.assert_true(m4aOk && webRatioOk && berryRatioOk && parityOk,
+                              "Track1-4a: Cobweb (0.25 XZ, AABB corner) & VF_BERRY_BUSH (0.8 XZ) slowdown match CPU & Metal");
+        }
+
+        // 4b: Full AABB footprint floor-support (slime bounce, ice slipperiness, honey jump, magma) when center overhangs air
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(t4, 18);
+            // Narrow 1-block strips at x=0 (x=1 is AIR!) for slime (z=0), ice (z=4..8), honey (z=12), magma (z=16)
+            wm.setBlock(0, 63, 0, 4);  // SLIME
+            for (int z = 4; z <= 10; ++z) wm.setBlock(0, 63, z, 5); // ICE (0.98)
+            wm.setBlock(0, 63, 12, 10); // HONEY (1..15)
+            wm.setBlock(0, 63, 16, 11); // MAGMA
+
+            std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+            const WorldViewPod pod = wm.buildWindowPod(0, 64, 8, 2, h, s);
+
+            // Slime bounce while center x=1.15 overhangs air (AABB [0.85..1.45] catches slime at x=0)
+            PlayerSimState sl{};
+            sl.x = 1.15f; sl.y = 70.0f; sl.z = 0.5f;
+            sl.speedAmp = -1; sl.jumpBoostAmp = -1; sl.levitationAmp = -1;
+            bool slimeBounced = false, slimeDamaged = false;
+            ControlInput idle{};
+            for (int t = 0; t < 35; ++t) {
+                stepPlayerTick(sl, idle, pod);
+                if (sl.flags & PSF_SLIME_BOUNCE) slimeBounced = true;
+                if (sl.flags & PSF_FALL_DAMAGED) slimeDamaged = true;
+            }
+
+            // Ice slipperiness while overhanging edge at x=1.15, moving +Z
+            PlayerSimState ic{};
+            ic.x = 1.15f; ic.y = 64.0f; ic.z = 4.5f; ic.vz = 0.25f; ic.flags = PSF_ON_GROUND;
+            ic.speedAmp = -1; ic.jumpBoostAmp = -1; ic.levitationAmp = -1;
+            stepPlayerTick(ic, idle, pod);
+            const bool iceRetainedSpeed = ic.vz > 0.21f; // ice: 0.25 * 0.98 * 0.91 = 0.223 vs stone: 0.136
+
+            // Honey jump reduction while overhanging edge at x=1.15 (AABB minX=0.85 < honey maxX=0.9375)
+            PlayerSimState hn{};
+            hn.x = 1.15f; hn.y = 63.9375f; hn.z = 12.5f; hn.flags = PSF_ON_GROUND;
+            hn.speedAmp = -1; hn.jumpBoostAmp = -1; hn.levitationAmp = -1;
+            ControlInput jumpU{0, 0, CI_JUMP, 0, 0.0f, 0.0f};
+            stepPlayerTick(hn, jumpU, pod);
+            const bool honeyReducedJump = hn.y < 64.25f; // honey jump vy = 0.21 vs normal 0.42
+
+            // Magma hazardBit while overhanging edge at x=1.15
+            PlayerSimState mg{};
+            mg.x = 1.15f; mg.y = 64.0f; mg.z = 16.5f; mg.vy = -0.0784f; mg.flags = PSF_ON_GROUND;
+            mg.speedAmp = -1; mg.jumpBoostAmp = -1; mg.levitationAmp = -1;
+            stepPlayerTick(mg, idle, pod);
+            const bool magmaDetected = (mg.hazardBits & HZ_MAGMA) != 0u;
+
+            // Metal GPU parity on overhanging ice & honey
+            constexpr uint32_t K = 256, H = 8;
+            std::vector<PlayerSimState> inits(K);
+            std::vector<ControlInput> ctrls(K * H);
+            for (uint32_t k = 0; k < K; ++k) {
+                PlayerSimState p{};
+                p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+                if (k % 2 == 0) {
+                    p.x = 1.15f; p.y = 64.0f; p.z = 4.5f; p.vz = 0.25f; p.flags = PSF_ON_GROUND;
+                } else {
+                    p.x = 1.15f; p.y = 63.9375f; p.z = 12.5f; p.flags = PSF_ON_GROUND;
+                    ctrls[k * H + 0].flags = CI_JUMP;
+                }
+                inits[k] = p;
+            }
+            TrajectoryRef ref{};
+            ref.originX = 0; ref.originY = 64; ref.originZ = 8;
+            ref.goalX = 1.15f; ref.goalY = 64.0f; ref.goalZ = 10.0f; ref.minSafeY = 10.0f;
+            std::vector<float> cG(K), cS(K);
+            std::vector<PlayerSimState> tG(K), tS(K);
+            BatchRolloutRequest reqG{};
+            reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+            reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+            reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+            reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+            BatchRolloutRequest reqS = reqG;
+            reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+            const uint64_t m4b = router.telemetry().metalDispatches;
+            router.evaluateBatch(wm, noDanger, ref, reqG);
+            const bool m4bOk = verifyMetalDispatched(m4b);
+            router.evaluateBatch(wm, noDanger, ref, reqS);
+            const bool gpuFootprintParity = std::abs(tG[0].z - tS[0].z) < 1e-3f && std::abs(tG[1].y - tS[1].y) < 1e-3f;
+
+            stats.assert_true(m4bOk && slimeBounced && !slimeDamaged && iceRetainedSpeed && honeyReducedJump && magmaDetected && gpuFootprintParity,
+                              "Track1-4b: Full AABB footprint floor-support detects slime/ice/honey/magma on overhang (CPU & Metal)");
+        }
+
+        // 4c: Honey 80% fall-damage reduction (0.2x) & honey wall-slide clamp (-0.05 / -0.13) (CPU & Metal)
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(t4, 18);
+            wm.setBlock(0, 63, 0, 10); // honey landing pad
+            wm.setBlock(4, 63, 0, 1);  // stone landing pad
+            // Vertical honey wall at x=9, y=64..74, z=0 with stone floor at x=8, y=63, z=0
+            wm.setBlock(8, 63, 0, 1);
+            for (int y = 64; y <= 74; ++y) wm.setBlock(9, y, 0, 10);
+
+            std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+            const WorldViewPod pod = wm.buildWindowPod(4, 68, 0, 2, h, s);
+            ControlInput idle{};
+
+            // 6-block drop: stone damages, honey (0.2x -> floor(3.06*0.2)=0) does NOT!
+            PlayerSimState fHoney6{}, fStone6{}, fHoney9{};
+            fHoney6.x = 0.5f; fHoney6.y = 70.0f; fHoney6.z = 0.5f;
+            fHoney6.speedAmp = -1; fHoney6.jumpBoostAmp = -1; fHoney6.levitationAmp = -1;
+            fStone6 = fHoney6; fStone6.x = 4.5f;
+            fHoney9 = fHoney6; fHoney9.y = 73.0f; // 9-block drop onto honey: floor(6.06*0.2)=1 -> damages!
+            for (int t = 0; t < 30; ++t) {
+                stepPlayerTick(fHoney6, idle, pod);
+                stepPlayerTick(fStone6, idle, pod);
+                stepPlayerTick(fHoney9, idle, pod);
+            }
+            const bool fallReductionOk = ((fHoney6.flags & PSF_FALL_DAMAGED) == 0u) &&
+                                         ((fStone6.flags & PSF_FALL_DAMAGED) != 0u) &&
+                                         ((fHoney9.flags & PSF_FALL_DAMAGED) != 0u);
+
+            // Honey wall slide: falling along west face x=9.0625 -> player center x=8.7625
+            PlayerSimState slide{};
+            slide.x = 8.7625f; slide.y = 73.0f; slide.z = 0.5f; slide.vy = -0.35f;
+            slide.yaw = -90.0f;
+            slide.speedAmp = -1; slide.jumpBoostAmp = -1; slide.levitationAmp = -1;
+            bool clampedVy = false;
+            for (int t = 0; t < 80; ++t) {
+                ControlInput press{1, 0, 0, 0, 0.0f, 0.0f};
+                stepPlayerTick(slide, press, pod);
+                if (t == 2 && slide.vy > -0.14f && slide.vy < -0.10f) clampedVy = true;
+            }
+            const bool wallSlideSafe = clampedVy && ((slide.flags & PSF_ON_GROUND) != 0u) &&
+                                       ((slide.flags & PSF_FALL_DAMAGED) == 0u);
+
+            // Metal GPU parity on 6-block honey fall & honey wall slide
+            constexpr uint32_t K = 256, H = 20;
+            std::vector<PlayerSimState> inits(K);
+            std::vector<ControlInput> ctrls(K * H);
+            for (uint32_t k = 0; k < K; ++k) {
+                PlayerSimState p{};
+                p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+                if (k % 2 == 0) {
+                    p.x = 0.5f; p.y = 70.0f; p.z = 0.5f;
+                } else {
+                    p.x = 8.7625f; p.y = 73.0f; p.z = 0.5f; p.vy = -0.35f; p.yaw = -90.0f;
+                    for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t].forward = 1;
+                }
+                inits[k] = p;
+            }
+            TrajectoryRef ref{};
+            ref.originX = 4; ref.originY = 68; ref.originZ = 0;
+            ref.goalX = 4.5f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+            std::vector<float> cG(K), cS(K);
+            std::vector<PlayerSimState> tG(K), tS(K);
+            BatchRolloutRequest reqG{};
+            reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+            reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+            reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+            reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+            BatchRolloutRequest reqS = reqG;
+            reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+            const uint64_t m4c = router.telemetry().metalDispatches;
+            router.evaluateBatch(wm, noDanger, ref, reqG);
+            const bool m4cOk = verifyMetalDispatched(m4c);
+            router.evaluateBatch(wm, noDanger, ref, reqS);
+            const bool gpuHoneyParity =
+                (cG[0] < 1e8f && cS[0] < 1e8f) &&
+                std::abs(tG[1].y - tS[1].y) < 1e-2f &&
+                tG[1].y > 69.0f; // slowed by honey slide instead of free-falling to y=64!
+
+            stats.assert_true(m4cOk && fallReductionOk && wallSlideSafe && gpuHoneyParity,
+                              "Track1-4c: Honey 80% fall-damage reduction (0.2x) & honey wall-slide clamp match CPU & Metal");
+        }
+
+        // 4d: Bubble column upward/downward vertical velocity impulses (CPU & Metal parity)
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(t4, 18);
+            for (int y = 60; y <= 70; ++y) {
+                wm.setBlock(0, y, 0, 16); // VF_WATER | VF_BUBBLE_UP
+                wm.setBlock(4, y, 0, 17); // VF_WATER | VF_BUBBLE_DOWN
+            }
+            wm.setBlock(0, 59, 0, 1);
+            wm.setBlock(4, 59, 0, 1);
+
+            constexpr uint32_t K = 256, H = 12;
+            std::vector<PlayerSimState> inits(K);
+            std::vector<ControlInput> ctrls(K * H);
+            for (uint32_t k = 0; k < K; ++k) {
+                PlayerSimState p{};
+                p.x = (k % 2 == 0) ? 0.5f : 4.5f;
+                p.y = 64.0f; p.z = 0.5f;
+                p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+                inits[k] = p;
+            }
+            TrajectoryRef ref{};
+            ref.originX = 2; ref.originY = 64; ref.originZ = 0;
+            ref.goalX = 2.0f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+            std::vector<float> cG(K), cS(K);
+            std::vector<PlayerSimState> tG(K), tS(K);
+            BatchRolloutRequest reqG{};
+            reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+            reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+            reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+            reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+            BatchRolloutRequest reqS = reqG;
+            reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+            const uint64_t m4d = router.telemetry().metalDispatches;
+            router.evaluateBatch(wm, noDanger, ref, reqG);
+            const bool m4dOk = verifyMetalDispatched(m4d);
+            router.evaluateBatch(wm, noDanger, ref, reqS);
+            const bool bubbleUpOk   = tS[0].y > 65.5f && std::abs(tG[0].y - tS[0].y) < 1e-2f;
+            const bool bubbleDownOk = tS[1].y < 63.0f && std::abs(tG[1].y - tS[1].y) < 1e-2f;
+            stats.assert_true(m4dOk && bubbleUpOk && bubbleDownOk,
+                              "Track1-4d: Bubble columns apply upward & downward vertical impulses (CPU & Metal parity)");
+        }
+    }
+
+    // 26.5 (Item 5): MPPI water pitch steering on PSF_TOUCHING_WATER, swim-dive & ladder primitives, chunkRadius scaling & out-of-window safety
+    {
+        // 5a: MPPI enables pitchDelta steering when PSF_TOUCHING_WATER (before PSF_SWIMMING) & dives cleanly underwater
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(table, 15);
+            for (int x = -2; x <= 14; ++x) {
+                for (int z = -2; z <= 2; ++z) {
+                    wm.setBlock(x, 54, z, 1);
+                    for (int y = 55; y <= 66; ++y) wm.setBlock(x, y, z, 2); // deep water pool!
+                }
+            }
+            std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+            const WorldViewPod pod = wm.buildWindowPod(4, 62, 0, 2, h, s);
+
+            TungstenMppiController mppi;
+            MppiConfig cfg{};
+            cfg.mode = RolloutMode::PLAYER;
+            cfg.numSamples = 256;
+            cfg.horizonTicks = 20;
+            cfg.lambda = 5.0f;
+            cfg.yawNoiseDeg = 8.0f;
+            cfg.pitchNoiseDeg = 6.0f;
+            cfg.gcdStepDeg = 0.15f;
+            cfg.minSafeY = 50.0f;
+            cfg.allowGpu = false;
+            cfg.allowJump = true;
+            cfg.allowSprint = true;
+
+            const float diveCorridor[6] = {
+                0.5f, 65.2f, 0.5f,
+                8.5f, 58.0f, 0.5f
+            };
+            PlayerSimState p{};
+            p.x = 0.5f; p.y = 65.2f; p.z = 0.5f;
+            p.yaw = -90.0f; p.pitch = 0.0f;
+            p.flags = PSF_TOUCHING_WATER; // NOT yet PSF_SWIMMING or PSF_SUBMERGED_WATER!
+            p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+
+            bool emittedDownPitchWhileNotSwimming = false;
+            for (int tick = 0; tick < 55; ++tick) {
+                const bool wasSwimming = (p.flags & PSF_SWIMMING) != 0u;
+                MppiStepOutput out{};
+                mppi.step(router, wm, noDanger, &p, diveCorridor, 2, cfg, out, nullptr, 0);
+                if (!wasSwimming && (p.flags & PSF_TOUCHING_WATER) != 0u && out.optimalAction.pitchDelta > 0.25f) {
+                    emittedDownPitchWhileNotSwimming = true;
+                }
+                stepPlayerTick(p, out.optimalAction, pod);
+            }
+            stats.assert_true(emittedDownPitchWhileNotSwimming && p.y < 61.5f && p.x > 4.0f,
+                              "Track1-5a: MPPI steers pitchDelta downward on PSF_TOUCHING_WATER (pre-swim) and dives cleanly");
+        }
+
+        // 5b: MPPI ladder climb & TrajectoryPlanner ladder climb + swim-dive primitives
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(table, 15);
+            // Ladder shaft: floor at y=63, stone backing wall at x=1 y=64..73, ladders at x=0 y=64..73
+            for (int x = -1; x <= 3; ++x)
+                for (int z = -1; z <= 1; ++z)
+                    wm.setBlock(x, 63, z, 1);
+            for (int y = 64; y <= 73; ++y) {
+                wm.setBlock(1, y, 0, 1);
+                wm.setBlock(0, y, 0, 12); // LADDER
+            }
+            std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+            const WorldViewPod pod = wm.buildWindowPod(0, 68, 0, 2, h, s);
+
+            TungstenMppiController mppi;
+            MppiConfig cfg{};
+            cfg.mode = RolloutMode::PLAYER;
+            cfg.numSamples = 192;
+            cfg.horizonTicks = 18;
+            cfg.lambda = 5.0f;
+            cfg.yawNoiseDeg = 6.0f;
+            cfg.pitchNoiseDeg = 0.0f;
+            cfg.gcdStepDeg = 0.15f;
+            cfg.minSafeY = 50.0f;
+            cfg.allowGpu = false;
+            cfg.allowJump = true;
+            cfg.allowSprint = true;
+
+            const float ladderCorridor[6] = {
+                0.5f, 64.0f, 0.5f,
+                0.5f, 72.0f, 0.5f
+            };
+            PlayerSimState cl{};
+            cl.x = 0.5f; cl.y = 64.0f; cl.z = 0.5f; cl.yaw = -90.0f;
+            cl.flags = PSF_ON_GROUND | PSF_CLIMBING;
+            cl.speedAmp = -1; cl.jumpBoostAmp = -1; cl.levitationAmp = -1;
+            for (int t = 0; t < 75; ++t) {
+                MppiStepOutput out{};
+                mppi.step(router, wm, noDanger, &cl, ladderCorridor, 2, cfg, out, nullptr, 0);
+                stepPlayerTick(cl, out.optimalAction, pod);
+                if (cl.y >= 71.0f) break;
+            }
+            const bool mppiClimbed = cl.y >= 70.5f;
+
+            // MPPI controlled ladder descend from y=72 down to y=66 without fall damage
+            TungstenMppiController descMppi;
+            const float descCorridor[6] = {
+                0.5f, 72.0f, 0.5f,
+                0.5f, 66.0f, 0.5f
+            };
+            PlayerSimState dl{};
+            dl.x = 0.5f; dl.y = 72.0f; dl.z = 0.5f; dl.yaw = -90.0f;
+            dl.flags = PSF_CLIMBING;
+            dl.speedAmp = -1; dl.jumpBoostAmp = -1; dl.levitationAmp = -1;
+            for (int t = 0; t < 65; ++t) {
+                MppiStepOutput out{};
+                descMppi.step(router, wm, noDanger, &dl, descCorridor, 2, cfg, out, nullptr, 0);
+                stepPlayerTick(dl, out.optimalAction, pod);
+            }
+            const bool mppiDescended = std::abs(dl.y - 66.0f) < 1.2f && (dl.flags & PSF_FALL_DAMAGED) == 0u;
+
+            // TrajectoryPlanner ladder climb from y=64 to y=70
+            PlayerSimState tpStart{};
+            tpStart.x = 0.5f; tpStart.y = 64.0f; tpStart.z = 0.5f; tpStart.yaw = -90.0f;
+            tpStart.flags = PSF_ON_GROUND | PSF_CLIMBING;
+            tpStart.speedAmp = -1; tpStart.jumpBoostAmp = -1; tpStart.levitationAmp = -1;
+            MacroWaypoint guide[2]{};
+            guide[0].x = 0; guide[0].y = 67; guide[0].z = 0;
+            guide[1].x = 0; guide[1].y = 70; guide[1].z = 0;
+            TrajectoryPlanResult ladPlan = planPhysicsTrajectory(
+                router, wm, noDanger, tpStart, guide, 2, 0.5f, 70.0f, 0.5f, 120.0f, false);
+            PlayerSimState replay = tpStart;
+            for (const auto& u : ladPlan.controls) stepPlayerTick(replay, u, pod);
+            const bool trajClimbed = ladPlan.solved && replay.y >= 68.7f;
+
+            // TrajectoryPlanner swim-dive from surface y=65 down to y=60 at x=6.5
+            WorldMirror poolWm(-64, 384);
+            poolWm.setArchetypeTable(table, 15);
+            for (int x = -1; x <= 10; ++x)
+                for (int z = -2; z <= 2; ++z) {
+                    poolWm.setBlock(x, 56, z, 1);
+                    for (int y = 57; y <= 66; ++y) poolWm.setBlock(x, y, z, 2);
+                }
+            std::vector<uint32_t> ph; std::vector<const uint16_t*> ps;
+            const WorldViewPod pPod = poolWm.buildWindowPod(4, 62, 0, 2, ph, ps);
+            PlayerSimState swStart{};
+            swStart.x = 0.5f; swStart.y = 65.0f; swStart.z = 0.5f; swStart.yaw = -90.0f;
+            swStart.flags = PSF_TOUCHING_WATER;
+            swStart.speedAmp = -1; swStart.jumpBoostAmp = -1; swStart.levitationAmp = -1;
+            MacroWaypoint swGuide[2]{};
+            swGuide[0].x = 3; swGuide[0].y = 62; swGuide[0].z = 0;
+            swGuide[1].x = 6; swGuide[1].y = 60; swGuide[1].z = 0;
+            TrajectoryPlanResult divePlan = planPhysicsTrajectory(
+                router, poolWm, noDanger, swStart, swGuide, 2, 6.5f, 60.0f, 0.5f, 150.0f, false);
+            PlayerSimState swReplay = swStart;
+            for (const auto& u : divePlan.controls) stepPlayerTick(swReplay, u, pPod);
+            const bool trajDived = divePlan.solved && swReplay.y <= 61.3f && std::hypot(swReplay.x - 6.5f, swReplay.z - 0.5f) < 1.0f;
+
+            stats.assert_true(mppiClimbed && mppiDescended && trajClimbed && trajDived,
+                              "Track1-5b: MPPI & TrajectoryPlanner climb/descend ladders and dive underwater with vertical primitives");
+        }
+
+        // 5c: High-speed 64-tick Elytra scales buildTrajectoryRef chunkRadius & out-of-window cells are safely lethal (CPU & Metal)
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(table, 15);
+            // Solid mountain pillar at x=92..94 (5.75 chunks away — OUTSIDE hardcoded chunkRadius=4 = 64 blocks!),
+            // wide enough (z=-10..10, y=90..130) to block straight flight while leaving clear air flanks to steer around!
+            for (int x = 92; x <= 94; ++x)
+                for (int y = 90; y <= 130; ++y)
+                    for (int z = -10; z <= 10; ++z)
+                        wm.setBlock(x, y, z, 1);
+
+            // 1) Direct evaluateBatch with small chunkRadius=2: leaving window MUST be lethal on BOTH CPU and Metal!
+            constexpr uint32_t K = 256, H = 40;
+            ElytraSimState fastE{};
+            fastE.x = 0.5f; fastE.y = 110.0f; fastE.z = 0.5f;
+            fastE.vx = 1.6f; fastE.yaw = -90.0f; fastE.pitch = 0.0f;
+            std::vector<ControlInput> ctrls(K * H);
+            TrajectoryRef smallRef{};
+            smallRef.originX = 0; smallRef.originY = 110; smallRef.originZ = 0;
+            smallRef.chunkRadius = 2; // 32 blocks radius -> 40 ticks at vx=1.6 leaves window!
+            smallRef.goalX = 80.0f; smallRef.goalY = 110.0f; smallRef.goalZ = 0.5f; smallRef.minSafeY = 10.0f;
+            std::vector<float> cG(K), cS(K);
+            BatchRolloutRequest reqG{};
+            reqG.mode = RolloutMode::ELYTRA; reqG.numRollouts = K; reqG.horizonTicks = H;
+            reqG.singleInitialState = true; reqG.allowGpuDispatch = true;
+            reqG.initialStates = &fastE; reqG.controlSequences = ctrls.data(); reqG.outCosts = cG.data();
+            BatchRolloutRequest reqS = reqG;
+            reqS.allowGpuDispatch = false; reqS.outCosts = cS.data();
+            const uint64_t m5a = router.telemetry().metalDispatches;
+            router.evaluateBatch(wm, noDanger, smallRef, reqG);
+            const bool m5aOk = verifyMetalDispatched(m5a);
+            router.evaluateBatch(wm, noDanger, smallRef, reqS);
+            const bool outOfWindowLethal = (cG[0] >= 1e8f && cS[0] >= 1e8f);
+
+            // 2) 64-tick Elytra MPPI heading straight toward the pillar at x=92:
+            //    chunkRadius MUST scale >= 7 chunks so MPPI sees the wall, finds safe flanking paths (!allUnsafe),
+            //    and emits active steering away from straight-ahead collision!
+            TungstenMppiController eMppi;
+            MppiConfig eCfg{};
+            eCfg.mode = RolloutMode::ELYTRA;
+            eCfg.numSamples = 256;
+            eCfg.horizonTicks = 64;
+            eCfg.lambda = 5.0f;
+            eCfg.yawNoiseDeg = 12.0f;
+            eCfg.pitchNoiseDeg = 6.0f;
+            eCfg.gcdStepDeg = 0.15f;
+            eCfg.minSafeY = 20.0f;
+            eCfg.allowGpu = true;
+
+            const float wallCorr[6] = {0.5f, 110.0f, 0.5f, 100.5f, 110.0f, 0.5f};
+            MppiStepOutput eOut{};
+            const uint64_t m5b = router.telemetry().metalDispatches;
+            eMppi.step(router, wm, noDanger, &fastE, wallCorr, 2, eCfg, eOut, nullptr, 0);
+            const bool m5bOk = verifyMetalDispatched(m5b);
+            const bool sawDistantWallAndSteered = !eOut.allUnsafe &&
+                (std::abs(eOut.optimalAction.yawDelta) > 0.5f ||
+                 std::abs(eOut.optimalAction.pitchDelta) > 0.5f);
+
+            stats.assert_true(m5aOk && m5bOk && outOfWindowLethal && sawDistantWallAndSteered,
+                              "Track1-5c: 64-tick Elytra scales chunkRadius to steer around distant walls (!allUnsafe) & out-of-window is lethal (CPU & Metal)");
+        }
+    }
+
+    // 26.6 (Item 6): MacroPlanner MLG water-bucket drop, 1-block crawl/swim, break-on-descend, world-border in relax(), branch-broken tracking
+    {
+        PlaceRefusalTable noRefusals;
+
+        // 6a: cfg.hasWaterBucket MLG water-bucket drop when allowPlace=true (refused on slabs/non-replaceable landing blocks)
+        {
+            VoxelPhysicsProps tMlg[16]{};
+            for (int i = 0; i < 15; ++i) tMlg[i] = table[i];
+            tMlg[15] = table[0];
+            tMlg[15].shapeType = static_cast<uint8_t>(VoxelShapeType::BOTTOM_SLAB);
+            tMlg[15].flags = VF_CAN_PLACE_AGAINST; // waterloggable bottom slab!
+
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(tMlg, 16);
+            for (int z = -2; z <= 2; ++z) {
+                for (int x = -1; x <= 1; ++x) wm.setBlock(x, 73, z, 1); // high ledge (feet y=74)
+                for (int x = 2; x <= 5; ++x)  wm.setBlock(x, 63, z, 1); // dry stone 10 blocks below (feet y=64)
+            }
+            MacroPlanSettings mlgCfg{};
+            mlgCfg.allowBreak = false;
+            mlgCfg.allowPlace = true;
+            mlgCfg.allowParkour = false;
+            mlgCfg.hasThrowaway = false;
+            mlgCfg.hasWaterBucket = true;
+            mlgCfg.maxFallNoWater = 3;
+            mlgCfg.primaryTimeoutMs = 100.0f;
+            mlgCfg.failureTimeoutMs = 150.0f;
+
+            MacroPlanResult withBucket = planMacroRoute(wm, noDanger, noRefusals, 0, 74, 0, MacroGoal::exact(4, 64, 0), mlgCfg);
+            bool usedDescendPhysics = false;
+            for (const auto& wp : withBucket.waypoints) {
+                if (wp.kind == MacroMoveKind::DESCEND_FALL && wp.needsPhysics != 0u) usedDescendPhysics = true;
+            }
+            mlgCfg.hasWaterBucket = false;
+            MacroPlanResult noBucket = planMacroRoute(wm, noDanger, noRefusals, 0, 74, 0, MacroGoal::exact(4, 64, 0), mlgCfg);
+            mlgCfg.hasWaterBucket = true;
+            mlgCfg.allowPlace = false;
+            MacroPlanResult noPlace = planMacroRoute(wm, noDanger, noRefusals, 0, 74, 0, MacroGoal::exact(4, 64, 0), mlgCfg);
+
+            // Waterlog guard: replacing landing deck (x=2, y=63) with BOTTOM_SLAB MUST refuse MLG!
+            mlgCfg.allowPlace = true;
+            for (int z = -2; z <= 2; ++z) wm.setBlock(2, 63, z, 15);
+            MacroPlanResult slabWaterlog = planMacroRoute(wm, noDanger, noRefusals, 0, 74, 0, MacroGoal::exact(4, 64, 0), mlgCfg);
+
+            // Non-replaceable EMPTY block (VF_COBWEB) at landing feet (x=2, y=64) over stone MUST refuse MLG!
+            for (int z = -2; z <= 2; ++z) {
+                wm.setBlock(2, 63, z, 1);
+                wm.setBlock(2, 64, z, 7); // cobweb (EMPTY, flags=VF_COBWEB, not VF_REPLACEABLE)
+            }
+            MacroPlanResult cobwebLanding = planMacroRoute(wm, noDanger, noRefusals, 0, 74, 0, MacroGoal::exact(4, 64, 0), mlgCfg);
+
+            stats.assert_true(withBucket.reachedGoal && usedDescendPhysics && !noBucket.reachedGoal &&
+                              !noPlace.reachedGoal && !slabWaterlog.reachedGoal && !cobwebLanding.reachedGoal,
+                              "Track1-6a: MacroPlanner wires cfg.hasWaterBucket MLG drop with slab waterlog & replaceable-cell guards");
+        }
+
+        // 6b: 1-block underwater swim tunnel, 1-block crawl tunnel, and break-on-descend (with holdsLavaBack safety)
+        {
+            // 1-block underwater swim tunnel (bedrock ceiling at y=65, water at y=64, bedrock walls z=+-1)
+            WorldMirror swimWm(-64, 384);
+            swimWm.setArchetypeTable(table, 15);
+            for (int x = 0; x <= 6; ++x) {
+                swimWm.setBlock(x, 63, 0, 13);
+                swimWm.setBlock(x, 64, 0, 2);  // water
+                swimWm.setBlock(x, 64, -1, 13);
+                swimWm.setBlock(x, 64, 1, 13);
+                if (x >= 1 && x <= 5) swimWm.setBlock(x, 65, 0, 13); // 1-block bedrock ceiling!
+            }
+            MacroPlanSettings crawlCfg{};
+            crawlCfg.allowBreak = false; crawlCfg.allowPlace = false; crawlCfg.allowParkour = false;
+            crawlCfg.primaryTimeoutMs = 100.0f; crawlCfg.failureTimeoutMs = 150.0f;
+            MacroPlanResult swim1 = planMacroRoute(swimWm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(6, 64, 0), crawlCfg);
+
+            // 1-block dry crawl tunnel when starting already under 1-block ceiling
+            WorldMirror crawlWm(-64, 384);
+            crawlWm.setArchetypeTable(table, 15);
+            for (int x = 0; x <= 5; ++x) {
+                crawlWm.setBlock(x, 63, 0, 13);
+                crawlWm.setBlock(x, 64, -1, 13);
+                crawlWm.setBlock(x, 64, 1, 13);
+                crawlWm.setBlock(x, 65, 0, 13); // 1-block ceiling from start to goal!
+            }
+            MacroPlanResult crawl1 = planMacroRoute(crawlWm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(5, 64, 0), crawlCfg);
+
+            // Break-on-descend: start (0,65,0) on bedrock (0,64,0); stone wall at (1,65,0); air at (1,64,0); stone floor (1,63,0)
+            WorldMirror descWm(-64, 384);
+            descWm.setArchetypeTable(table, 15);
+            descWm.setBlock(0, 64, 0, 13); // bedrock under start (cannot dig straight down)
+            descWm.setBlock(1, 65, 0, 1);  // breakable stone blocking descend step!
+            descWm.setBlock(1, 63, 0, 13); // solid landing floor at y=63 (feet at y=64)
+            MacroPlanSettings descCfg{};
+            descCfg.allowBreak = true; descCfg.allowPlace = false; descCfg.allowParkour = false;
+            descCfg.primaryTimeoutMs = 100.0f; descCfg.failureTimeoutMs = 150.0f;
+            MacroPlanResult breakDesc = planMacroRoute(descWm, noDanger, noRefusals, 0, 65, 0, MacroGoal::exact(1, 64, 0), descCfg);
+            bool brokeOnDescend = false;
+            for (const auto& wp : breakDesc.waypoints) {
+                if (wp.kind == MacroMoveKind::DESCEND_FALL && wp.toBreakCount > 0) brokeOnDescend = true;
+            }
+            // Place lava behind (1,65,0) at (2,65,0) -> holdsLavaBack MUST refuse break-on-descend!
+            descWm.setBlock(2, 65, 0, 3);
+            MacroPlanResult lavaBlockedDesc = planMacroRoute(descWm, noDanger, noRefusals, 0, 65, 0, MacroGoal::exact(1, 64, 0), descCfg);
+
+            stats.assert_true(swim1.reachedGoal && crawl1.reachedGoal && breakDesc.reachedGoal &&
+                              brokeOnDescend && !lavaBlockedDesc.reachedGoal,
+                              "Track1-6b: MacroPlanner supports 1-block swim/crawl tunnels and safe break-on-descend");
+        }
+
+        // 6c: World-border bounds check inside relax()
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(table, 15);
+            for (int x = -4; x <= 12; ++x)
+                for (int z = -4; z <= 4; ++z)
+                    wm.setBlock(x, 63, z, 1);
+
+            MacroPlanSettings bCfg{};
+            bCfg.worldBorderMinX = -2; bCfg.worldBorderMaxX = 4;
+            bCfg.worldBorderMinZ = -4; bCfg.worldBorderMaxZ = 4;
+            bCfg.primaryTimeoutMs = 100.0f; bCfg.failureTimeoutMs = 150.0f;
+
+            MacroPlanResult insideBorder = planMacroRoute(wm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(4, 64, 0), bCfg);
+            MacroPlanResult pastBorder   = planMacroRoute(wm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(9, 64, 0), bCfg);
+            bool anyPastBorder = false;
+            for (const auto& wp : pastBorder.waypoints) {
+                if (wp.x > 4 || wp.x < -2 || wp.z > 4 || wp.z < -4) anyPastBorder = true;
+            }
+            stats.assert_true(insideBorder.reachedGoal && !pastBorder.reachedGoal && !anyPastBorder,
+                              "Track1-6c: MacroPlanner relax() enforces worldBorderMin/MaxX/Z on all moves");
+        }
+
+        // 6d: Branch-broken block tracking prevents canPlaceAt from placing against a block broken earlier in the same branch
+        {
+            // Custom archetype table adding TOP_SLAB without VF_CAN_PLACE_AGAINST (id 15) so ONLY (1,64,0) could support (2,64,0)
+            VoxelPhysicsProps t6[16]{};
+            for (int i = 0; i < 15; ++i) t6[i] = table[i];
+            t6[15] = table[0];
+            t6[15].shapeType = static_cast<uint8_t>(VoxelShapeType::TOP_SLAB);
+            t6[15].flags = VF_NONE; // standable floor, NOT VF_CAN_PLACE_AGAINST
+            t6[15].breakTicks = INFINITY;
+
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(t6, 16);
+            // Sky-floating path:
+            // Start (0,64,0) on TOP_SLAB (0,63,0) -> MUST break STONE (1,64,0) to walk to (1,64,0) on TOP_SLAB (1,63,0)
+            // -> ascend onto TOP_SLAB (1,64,1) [feet (1,65,1)] -> walk onto TOP_SLAB (2,64,1) [feet (2,65,1)]
+            // -> to reach goal (2,65,0) requires placing bridge at (2,64,0) whose ONLY solid neighbor in WorldMirror is (1,64,0)!
+            wm.setBlock(0, 63, 0, 15);
+            wm.setBlock(0, 66, 0, 15); // cap overhead at start so planner cannot ascend onto (1,64,0) without breaking it!
+            wm.setBlock(1, 63, 0, 15);
+            wm.setBlock(1, 64, 0, 1);  // STONE broken in Step 1!
+            wm.setBlock(1, 64, 1, 15);
+            wm.setBlock(2, 64, 1, 15);
+
+            MacroPlanSettings cfg{};
+            cfg.allowBreak = true; cfg.allowPlace = true; cfg.allowParkour = false; cfg.hasThrowaway = true;
+            cfg.primaryTimeoutMs = 100.0f; cfg.failureTimeoutMs = 150.0f;
+
+            // Starting at (0,64,0): must break (1,64,0) -> cannot later place at (2,64,0) against already-broken (1,64,0)!
+            MacroPlanResult afterBreak = planMacroRoute(wm, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(2, 65, 0), cfg);
+            // Starting directly at (2,65,1): (1,64,0) was NEVER broken -> placing at (2,64,0) against (1,64,0) MUST succeed!
+            MacroPlanResult intactSupport = planMacroRoute(wm, noDanger, noRefusals, 2, 65, 1, MacroGoal::exact(2, 65, 0), cfg);
+
+            // Long (>16 steps!) loop-back test: break (1,64,0), walk 22 steps on TOP_SLAB loop to (2,65,1) ->
+            // still remembers (1,64,0) was broken >16 steps ago and refuses to place at (2,64,0)!
+            WorldMirror longLoop(-64, 384);
+            longLoop.setArchetypeTable(t6, 16);
+            longLoop.setBlock(0, 63, 0, 15);
+            longLoop.setBlock(0, 66, 0, 15); // cap prevents ascending onto (1,64,0)
+            longLoop.setBlock(1, 63, 0, 15);
+            longLoop.setBlock(1, 64, 0, 1);  // STONE broken in step 1!
+            longLoop.setBlock(1, 63, 1, 15);
+            longLoop.setBlock(1, 66, 1, 15); // cap prevents ascending directly from (1,64,1) onto (2,64,1)
+            for (int z = 2; z <= 10; ++z) longLoop.setBlock(1, 63, z, 15);
+            longLoop.setBlock(2, 63, 10, 15);
+            longLoop.setBlock(3, 64, 10, 15); // ascend +1Y at z=10
+            for (int z = 1; z <= 9; ++z) longLoop.setBlock(3, 64, z, 15);
+            longLoop.setBlock(2, 64, 1, 15);  // arrive at (2,65,1) after 22 steps!
+            MacroPlanResult longAfterBreak = planMacroRoute(longLoop, noDanger, noRefusals, 0, 64, 0, MacroGoal::exact(2, 65, 0), cfg);
+            MacroPlanResult longIntact     = planMacroRoute(longLoop, noDanger, noRefusals, 2, 65, 1, MacroGoal::exact(2, 65, 0), cfg);
+
+            stats.assert_true(!afterBreak.reachedGoal && intactSupport.reachedGoal &&
+                              !longAfterBreak.reachedGoal && longIntact.reachedGoal,
+                              "Track1-6d: MacroPlanner tracks branch-broken blocks (>16 steps) so canPlaceAt never places against a broken support");
+        }
+    }
+
+    // 26.7 (Item 7): BoatPhysics air drag / buoyancy / 4-corner hull, Elytra ChunkStore UAF fix & PathFinder climb/turn costs
+    {
+        // 7a: BoatPhysics air drag (0.90), water buoyancy & underwater sinking, 4-corner 1.375m hull hazard/surface (CPU & Metal)
+        {
+            WorldMirror wm(-64, 384);
+            wm.setArchetypeTable(table, 15);
+            // Water pool for buoyancy (x=0..4, y=63 water, y=62 stone) & deep water for sinking (x=10..14, y=60..66 water)
+            for (int x = -1; x <= 5; ++x)
+                for (int z = -2; z <= 2; ++z) {
+                    wm.setBlock(x, 62, z, 1);
+                    wm.setBlock(x, 63, z, 2); // water surface at 63.889
+                }
+            for (int x = 9; x <= 15; ++x)
+                for (int z = -2; z <= 2; ++z) {
+                    wm.setBlock(x, 58, z, 1);
+                    for (int y = 59; y <= 66; ++y) wm.setBlock(x, y, z, 2); // deep water
+                }
+            // Hull corner hazard test: stone at x=20 y=63, LAVA at x=21 y=64 (boat centered at x=20.5 hits lava with right hull edge 21.1875!)
+            for (int z = -2; z <= 2; ++z) {
+                wm.setBlock(20, 63, z, 1);
+                wm.setBlock(21, 63, z, 1);
+            }
+            wm.setBlock(21, 64, 0, 3); // lava grazing right corner of 1.375m hull
+            // Hull overhang surface test: BLUE_ICE strip at x=28 y=63 (x=29 is AIR), boat centered at x=29.15 (minX=28.46 on blue ice!)
+            for (int z = -2; z <= 2; ++z) wm.setBlock(28, 63, z, 6);
+
+            std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+            const WorldViewPod pod = wm.buildWindowPod(14, 64, 0, 3, h, s);
+            ControlInput idle{};
+
+            // 1) Air drag = 0.90 (not 0.60!)
+            BoatSimState airBoat{};
+            airBoat.x = 0.5f; airBoat.y = 80.0f; airBoat.z = 0.5f;
+            airBoat.vx = 1.0f; airBoat.surface = static_cast<uint8_t>(BoatSimSurface::LAND);
+            stepBoatTick(airBoat, idle, pod);
+            const bool airDragOk = std::abs(airBoat.vx - 0.90f) < 1e-3f && airBoat.vy < -0.03f;
+
+            // 2) Water buoyancy: partially submerged boat (gunwale above water surface 63.889) rises toward floating equilibrium (~63.52)
+            BoatSimState floatBoat{};
+            floatBoat.x = 2.5f; floatBoat.y = 63.35f; floatBoat.z = 0.5f;
+            floatBoat.surface = static_cast<uint8_t>(BoatSimSurface::WATER);
+            for (int t = 0; t < 15; ++t) stepBoatTick(floatBoat, idle, pod);
+            const bool buoyancyOk = floatBoat.y > 63.48f;
+
+            // 3) Submerged boat sinks and experiences heavy underwater drag (0.45)
+            BoatSimState sinkBoat{};
+            sinkBoat.x = 12.5f; sinkBoat.y = 61.5f; sinkBoat.z = 0.5f;
+            sinkBoat.vx = 1.0f; sinkBoat.surface = static_cast<uint8_t>(BoatSimSurface::WATER);
+            stepBoatTick(sinkBoat, idle, pod);
+            const bool sinkDragOk = std::abs(sinkBoat.vx - 0.45f) < 1e-2f;
+            for (int t = 0; t < 10; ++t) stepBoatTick(sinkBoat, idle, pod);
+            const bool sinkingOk = sinkDragOk && sinkBoat.y < 61.0f;
+
+            // 4) 4-corner hull lava hazard detection & overhang blue-ice detection
+            BoatSimState cornerLava{};
+            cornerLava.x = 20.5f; cornerLava.y = 64.0f; cornerLava.z = 0.5f;
+            cornerLava.surface = static_cast<uint8_t>(BoatSimSurface::LAND);
+            stepBoatTick(cornerLava, idle, pod);
+
+            BoatSimState overhangIce{};
+            overhangIce.x = 29.15f; overhangIce.y = 64.0f; overhangIce.z = 0.5f;
+            overhangIce.vz = 0.5f; overhangIce.surface = static_cast<uint8_t>(BoatSimSurface::LAND);
+            stepBoatTick(overhangIce, idle, pod);
+            const bool hullCornersOk = (cornerLava.hitHazard == 1u) &&
+                                       (overhangIce.surface == static_cast<uint8_t>(BoatSimSurface::BLUE_ICE)) &&
+                                       (overhangIce.vz > 0.48f);
+
+            // Metal GPU vs CPU SIMD parity on all 4 boat regimes
+            constexpr uint32_t K = 256, H = 8;
+            std::vector<BoatSimState> inits(K);
+            std::vector<ControlInput> ctrls(K * H);
+            for (uint32_t k = 0; k < K; ++k) {
+                BoatSimState b{};
+                const uint32_t lane = k % 4u;
+                if (lane == 0u)      { b.x = 0.5f;  b.y = 80.0f;  b.z = 0.5f; b.vx = 1.0f; b.surface = 3u; }
+                else if (lane == 1u) { b.x = 2.5f;  b.y = 63.35f; b.z = 0.5f; b.surface = 0u; }
+                else if (lane == 2u) { b.x = 12.5f; b.y = 61.5f;  b.z = 0.5f; b.vx = 1.0f; b.surface = 0u; }
+                else                 { b.x = 20.5f; b.y = 64.0f;  b.z = 0.5f; b.surface = 3u; }
+                inits[k] = b;
+            }
+            TrajectoryRef ref{};
+            ref.originX = 14; ref.originY = 64; ref.originZ = 0; ref.chunkRadius = 4;
+            ref.goalX = 30.0f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+            std::vector<float> cG(K), cS(K);
+            std::vector<BoatSimState> tG(K), tS(K);
+            BatchRolloutRequest reqG{};
+            reqG.mode = RolloutMode::BOAT; reqG.numRollouts = K; reqG.horizonTicks = H;
+            reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+            reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+            reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+            BatchRolloutRequest reqS = reqG;
+            reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+            const uint64_t m7a = router.telemetry().metalDispatches;
+            router.evaluateBatch(wm, noDanger, ref, reqG);
+            const bool m7aOk = verifyMetalDispatched(m7a);
+            router.evaluateBatch(wm, noDanger, ref, reqS);
+            bool gpuParity = (tG[3].hitHazard == 1u && tS[3].hitHazard == 1u);
+            for (int lane = 0; lane < 3; ++lane) {
+                if (std::abs(tG[lane].x - tS[lane].x) > 1e-2f || std::abs(tG[lane].y - tS[lane].y) > 1e-2f) {
+                    gpuParity = false;
+                }
+            }
+
+            // 5) Fence support at byFloor - 1 (FENCE_WALL_1_5) & non-intersecting bottom hazard box does not false-trigger hitHazard
+            VoxelPhysicsProps tBoat[17]{};
+            for (int i = 0; i < 15; ++i) tBoat[i] = table[i];
+            tBoat[15] = table[0];
+            tBoat[15].shapeType = static_cast<uint8_t>(VoxelShapeType::FENCE_WALL_1_5);
+            tBoat[15].slipperiness = 0.60f;
+            tBoat[16] = table[0];
+            tBoat[16].shapeType = static_cast<uint8_t>(VoxelShapeType::BOTTOM_SLAB);
+            tBoat[16].flags = VF_HAZARD_LETHAL; // half-height [63..63.5] hazard; boat at y=64.0 does NOT intersect it!
+            WorldMirror bExtra(-64, 384);
+            bExtra.setArchetypeTable(tBoat, 17);
+            bExtra.setBlock(0, 62, 0, 15); // 1.5-tall fence -> top at 63.5!
+            bExtra.setBlock(6, 63, 0, 16); // non-intersecting half-height hazard below boat at y=64.0
+            std::vector<uint32_t> eh; std::vector<const uint16_t*> es;
+            const WorldViewPod ePod = bExtra.buildWindowPod(3, 64, 0, 2, eh, es);
+            BoatSimState fenceBoat{};
+            fenceBoat.x = 0.5f; fenceBoat.y = 63.5f; fenceBoat.z = 0.5f;
+            fenceBoat.vx = 1.0f; fenceBoat.surface = static_cast<uint8_t>(BoatSimSurface::LAND);
+            stepBoatTick(fenceBoat, idle, ePod);
+            // Supported by fence at byFloor - 1 -> uses land friction (0.60), NOT air drag (0.90)!
+            const bool fenceSupportOk = std::abs(fenceBoat.vx - 0.60f) < 1e-2f;
+            BoatSimState aboveHalfHaz{};
+            aboveHalfHaz.x = 6.5f; aboveHalfHaz.y = 64.0f; aboveHalfHaz.z = 0.5f;
+            stepBoatTick(aboveHalfHaz, idle, ePod);
+            const bool noFalseHazard = (aboveHalfHaz.hitHazard == 0u);
+
+            stats.assert_true(m7aOk && airDragOk && buoyancyOk && sinkingOk && hullCornersOk && gpuParity &&
+                              fenceSupportOk && noFalseHazard,
+                              "Track1-7a: BoatPhysics air drag (0.90), buoyancy/sinking, 4-corner hull & fence/hazard bounds (CPU & Metal)");
+        }
+
+        // 7b: native/src/elytra/ChunkStore.cpp immutable snapshot publishing, zero ABA aliasing & bounded retired FIFO
+        {
+            using namespace frankenstein::elytra;
+            int64_t eCtx = elytra_new_context(1, 128);
+            auto* ctxObj = reinterpret_cast<Context*>(eCtx);
+            auto* p1 = reinterpret_cast<uint8_t*>(elytra_allocate_chunk(eCtx, 0, 0));
+            chunkSet(p1, 2, 40, 3, true);
+            auto* p2 = reinterpret_cast<uint8_t*>(elytra_allocate_chunk(eCtx, 0, 0));
+            // Re-allocating publishes a fresh zeroed buffer and NEVER mutates or zeroes the retired p1 snapshot!
+            const bool freshImmutable = (p2 != nullptr && p2 != p1) &&
+                                        !chunkGet(p2, 2, 40, 3) &&
+                                        chunkGet(p1, 2, 40, 3);
+
+            // Hold snapshot pointer for (20, 0) with distinct pattern, cull it, and allocate/fill 50 unrelated chunks
+            // -> retired snapshot MUST stay completely unmodified (zero ABA cross-chunk bleed, zero data race)!
+            auto* farPtr = reinterpret_cast<uint8_t*>(elytra_allocate_chunk(eCtx, 20, 0));
+            chunkSet(farPtr, 1, 50, 1, true);
+            elytra_cull_far_chunks(eCtx, 0, 0, 100);
+            const bool removedFromMap = (elytra_get_chunk(eCtx, 20, 0) == 0);
+
+            std::atomic<bool> stop{false};
+            std::atomic<bool> corrupted{false};
+            std::thread reader([&]() {
+                while (!stop.load(std::memory_order_relaxed)) {
+                    if (!chunkGet(p1, 2, 40, 3) || chunkGet(p1, 7, 70, 7) ||
+                        !chunkGet(farPtr, 1, 50, 1) || chunkGet(farPtr, 7, 70, 7)) {
+                        corrupted.store(true, std::memory_order_relaxed);
+                    }
+                }
+            });
+            std::vector<uint8_t> otherBytes(CHUNK_BYTES, 0);
+            chunkSet(otherBytes.data(), 7, 70, 7, true);
+            for (int i = 0; i < 60; ++i) {
+                elytra_insert_chunk(eCtx, 0, 0, otherBytes.data(), static_cast<int64_t>(CHUNK_BYTES));
+                elytra_insert_chunk(eCtx, 25 + (i % 10), 0, otherBytes.data(), static_cast<int64_t>(CHUNK_BYTES));
+                elytra_cull_far_chunks(eCtx, 0, 0, 100);
+            }
+            stop.store(true, std::memory_order_relaxed);
+            reader.join();
+            const bool zeroAbaOrRace = !corrupted.load();
+
+            // Bounded retired FIFO retention across > 300 cull cycles (must never exceed MAX_RETIRED_BUFFERS = 256)
+            for (int i = 0; i < 340; ++i) {
+                elytra_allocate_chunk(eCtx, 30 + i, 0);
+                elytra_cull_far_chunks(eCtx, 0, 0, 100);
+            }
+            const bool boundedMemory = ctxObj->retiredCount() <= Context::MAX_RETIRED_BUFFERS &&
+                                       ctxObj->retiredCount() == Context::MAX_RETIRED_BUFFERS;
+            elytra_free_context(eCtx);
+
+            stats.assert_true(freshImmutable && removedFromMap && zeroAbaOrRace && boundedMemory,
+                              "Track1-7b: Elytra ChunkStore immutable snapshots prevent UAF/ABA/races & bound retired FIFO <= 256");
+        }
+
+        // 7c: native/src/elytra/PathFinder.cpp asymmetric climb-vs-glide slope cost & turn-radius penalty
+        {
+            using namespace elytratest;
+            // 1) Asymmetric climb cost: wall at x=48..55 with two 4-aligned 4x4 tunnels across adjacent 16-cube bands:
+            //    - Climb tunnel at y=84..87, z=8..11 (+16 Y climb, strictly shorter Euclidean ~101.5)
+            //    - Level tunnel at y=68..71, z=28..31 (0 Y climb, +20 Z detour, longer Euclidean ~105.6)
+            //    Pure Euclidean picks the shorter climb tunnel; asymmetric climb penalty picks the level tunnel!
+            {
+                int64_t eCtx = corridor(128, -1, 8, -2, 3);
+                for (int x = 48; x <= 55; ++x)
+                    for (int y = 0; y <= 127; ++y)
+                        for (int z = -32; z <= 47; ++z)
+                            setSolid(eCtx, x, y, z);
+                for (int x = 48; x <= 55; ++x)
+                    for (int y = 84; y <= 87; ++y)
+                        for (int z = 8; z <= 11; ++z)
+                            clearBlock(eCtx, x, y, z);
+                for (int x = 48; x <= 55; ++x)
+                    for (int y = 68; y <= 71; ++y)
+                        for (int z = 28; z <= 31; ++z)
+                            clearBlock(eCtx, x, y, z);
+
+                Result r = find(eCtx, {4, 69, 9}, {100, 69, 9}, true, 2000, false, 8.0);
+                int maxY = 0;
+                int maxZ = 0;
+                for (const auto& p : r.path) {
+                    maxY = std::max(maxY, p.y);
+                    maxZ = std::max(maxZ, p.z);
+                }
+                const bool avoidedClimb = r.finished == 1 && maxZ >= 27 && maxY < 80;
+                elytra_free_context(eCtx);
+
+                // 2) Turn-radius penalty: shorter 6-baffle chicane near z=-8..-1 (~84m) vs longer smooth straight lane at z=16..19 (~90.4m)
+                int64_t tCtx = corridor(128, -1, 7, -2, 3);
+                for (int x = 16; x <= 68; ++x)
+                    for (int y = 0; y <= 127; ++y)
+                        for (int z = -32; z <= 47; ++z)
+                            setSolid(tCtx, x, y, z);
+                // Smooth straight corridor at z=16..19, y=68..71
+                for (int x = 16; x <= 68; ++x)
+                    for (int y = 68; y <= 71; ++y)
+                        for (int z = 16; z <= 19; ++z)
+                            clearBlock(tCtx, x, y, z);
+                // Shorter chicane corridor at z=-8..-1, y=68..71 with 6 alternating baffles forcing sharp S-turns
+                for (int x = 16; x <= 68; ++x)
+                    for (int y = 68; y <= 71; ++y)
+                        for (int z = -8; z <= -1; ++z)
+                            clearBlock(tCtx, x, y, z);
+                for (int bx : {24, 40, 56}) {
+                    for (int y = 68; y <= 71; ++y)
+                        for (int z = -1; z >= -4; --z)
+                            setSolid(tCtx, bx, y, z);
+                }
+                for (int bx : {32, 48, 64}) {
+                    for (int y = 68; y <= 71; ++y)
+                        for (int z = -8; z <= -5; ++z)
+                            setSolid(tCtx, bx, y, z);
+                }
+                Result tr = find(tCtx, {4, 69, 2}, {84, 69, 2}, true, 2000, false, 8.0);
+                int smoothVotes = 0, chicaneVotes = 0;
+                for (const auto& p : tr.path) {
+                    if (p.x >= 20 && p.x <= 64) {
+                        if (p.z >= 14) ++smoothVotes;
+                        else if (p.z < 0) ++chicaneVotes;
+                    }
+                }
+                const bool choseSmooth = tr.finished == 1 && smoothVotes > chicaneVotes;
+                elytra_free_context(tCtx);
+
+                stats.assert_true(avoidedClimb && choseSmooth,
+                                  "Track1-7c: Elytra PathFinder applies asymmetric climb-vs-glide slope cost & turn-radius penalty");
+            }
+        }
+    }
+}
+
+static void testGroup27_Track2GrimAcPhysicsParity(TestStats& stats) {
+    using namespace frankenstein::tungsten;
+    std::cout << "\n=== [TEST GROUP 27] Track 2 GrimAC & Oxidized-MC Exact Physics Parity ===\n";
+
+    // Palette:
+    //  0 = AIR
+    //  1 = STONE (FULL_CUBE)
+    //  2 = WATER (source, fluidLevel=8)
+    //  3 = LAVA (source, fluidLevel=8, VF_LAVA | VF_HAZARD_LETHAL)
+    //  4 = LAVA_NONLETHAL (for multi-tick rollout parity inspection without early lethal abort)
+    //  5 = LAVA_SHALLOW (fluidLevel=2 -> 2/9 = 0.222 <= 0.4, non-lethal for rollout parity)
+    //  6 = SOUL_SAND (14/16, VF_SOUL_SAND, velMulXZ=0.4)
+    //  7 = COBWEB (VF_COBWEB)
+    //  8 = POWDER_SNOW (VF_POWDER_SNOW)
+    //  9 = LADDER (VF_CLIMBABLE, LADDER shape)
+    // 10 = SCAFFOLDING (VF_CLIMBABLE | VF_SCAFFOLDING, EMPTY shape)
+    // 11 = BOTTOM_SLAB (0.5m)
+    // 12 = LOW_CEILING_SLAB (CUSTOM_AABB [0, 5.6/16..16/16] -> y+0.35..y+1.0, ceiling at y+0.35!)
+    // 13 = BED (CUSTOM_AABB [0..16, 0..9, 0..16], VF_BED)
+    // 14 = SLIME (FULL_CUBE, VF_SLIME, slipperiness=0.8)
+    // 15 = SNOW_3LAYERS (SNOW_LAYER, shapeMeta=3 -> 0.25m)
+    // 16 = BUBBLE_UP (VF_WATER | VF_BUBBLE_UP)
+    // 17 = BUBBLE_DOWN (VF_WATER | VF_BUBBLE_DOWN)
+    // 18 = WATER_FLOWING (VF_WATER, fluidLevel=7, flowX=50)
+    // 19 = FENCE_WALL_1_5 (1.5m tall, slipperiness=0.6)
+    // 20 = LILY_PAD (CUSTOM_AABB [1..15, 0..1.5/16 -> 0..2], VF_LILY_PAD, slipperiness=0.98)
+    // 21 = WATER_SHALLOW (VF_WATER, fluidLevel=2 -> 2/9 = 0.222 <= 0.4)
+    // 22 = HONEY (CUSTOM_AABB [1..15, 0..15, 1..15], VF_HONEY, velMulXZ=0.4)
+    VoxelPhysicsProps table[23]{};
+    table[0].shapeType = static_cast<uint8_t>(VoxelShapeType::EMPTY);
+    table[0].flags = VF_REPLACEABLE;
+    table[0].slipperiness = 0.6f; table[0].velMulXZ = 1.0f; table[0].velMulY = 1.0f;
+
+    table[1] = table[0];
+    table[1].shapeType = static_cast<uint8_t>(VoxelShapeType::FULL_CUBE);
+    table[1].flags = VF_CAN_PLACE_AGAINST;
+
+    table[2] = table[0];
+    table[2].flags = VF_WATER | VF_REPLACEABLE;
+    table[2].fluidLevel = 8;
+
+    table[3] = table[0];
+    table[3].flags = VF_LAVA | VF_HAZARD_LETHAL | VF_REPLACEABLE;
+    table[3].fluidLevel = 8;
+
+    table[4] = table[0];
+    table[4].flags = VF_LAVA | VF_REPLACEABLE;
+    table[4].fluidLevel = 8;
+
+    table[5] = table[0];
+    table[5].flags = VF_LAVA | VF_REPLACEABLE;
+    table[5].fluidLevel = 2; // 2/9 = 0.222 <= 0.4
+
+    table[6] = table[0];
+    table[6].shapeType = static_cast<uint8_t>(VoxelShapeType::CUSTOM_AABB);
+    table[6].customBounds16[0] = 0; table[6].customBounds16[1] = 0; table[6].customBounds16[2] = 0;
+    table[6].customBounds16[3] = 16; table[6].customBounds16[4] = 14; table[6].customBounds16[5] = 16;
+    table[6].flags = VF_SOUL_SAND | VF_CAN_PLACE_AGAINST;
+    table[6].velMulXZ = 0.4f;
+
+    table[7] = table[0];
+    table[7].flags = VF_COBWEB;
+
+    table[8] = table[0];
+    table[8].flags = VF_POWDER_SNOW;
+
+    table[9] = table[0];
+    table[9].shapeType = static_cast<uint8_t>(VoxelShapeType::LADDER);
+    table[9].shapeMeta = 2;
+    table[9].flags = VF_CLIMBABLE;
+
+    table[10] = table[0];
+    table[10].flags = VF_CLIMBABLE | VF_SCAFFOLDING;
+
+    table[11] = table[0];
+    table[11].shapeType = static_cast<uint8_t>(VoxelShapeType::BOTTOM_SLAB);
+
+    table[12] = table[0];
+    table[12].shapeType = static_cast<uint8_t>(VoxelShapeType::CUSTOM_AABB);
+    // bottom at 6/16 = 0.375 -> when placed at y=66, ceiling bottom is 66.375 (fits 64.5+1.8=66.3, blocks 64.6+1.8=66.4!)
+    table[12].customBounds16[0] = 0; table[12].customBounds16[1] = 6; table[12].customBounds16[2] = 0;
+    table[12].customBounds16[3] = 16; table[12].customBounds16[4] = 16; table[12].customBounds16[5] = 16;
+
+    table[13] = table[0];
+    table[13].shapeType = static_cast<uint8_t>(VoxelShapeType::CUSTOM_AABB);
+    table[13].customBounds16[0] = 0; table[13].customBounds16[1] = 0; table[13].customBounds16[2] = 0;
+    table[13].customBounds16[3] = 16; table[13].customBounds16[4] = 9; table[13].customBounds16[5] = 16;
+    table[13].flags = VF_BED;
+
+    table[14] = table[1];
+    table[14].flags = VF_SLIME | VF_CAN_PLACE_AGAINST;
+    table[14].slipperiness = 0.8f;
+
+    table[15] = table[0];
+    table[15].shapeType = static_cast<uint8_t>(VoxelShapeType::SNOW_LAYER);
+    table[15].shapeMeta = 3; // 0.25m tall
+
+    table[16] = table[2];
+    table[16].flags = VF_WATER | VF_BUBBLE_UP | VF_REPLACEABLE;
+
+    table[17] = table[2];
+    table[17].flags = VF_WATER | VF_BUBBLE_DOWN | VF_REPLACEABLE;
+
+    table[18] = table[2];
+    table[18].fluidLevel = 7;
+    table[18].flowX = 50;
+
+    table[19] = table[0];
+    table[19].shapeType = static_cast<uint8_t>(VoxelShapeType::FENCE_WALL_1_5);
+    table[19].slipperiness = 0.6f;
+
+    table[20] = table[0];
+    table[20].shapeType = static_cast<uint8_t>(VoxelShapeType::CUSTOM_AABB);
+    table[20].customBounds16[0] = 1; table[20].customBounds16[1] = 0; table[20].customBounds16[2] = 1;
+    table[20].customBounds16[3] = 15; table[20].customBounds16[4] = 2; table[20].customBounds16[5] = 15;
+    table[20].flags = VF_LILY_PAD;
+    table[20].slipperiness = 0.98f; // distinct slipperiness so any failure to ignore lily pad is unmistakable!
+
+    table[21] = table[0];
+    table[21].flags = VF_WATER | VF_REPLACEABLE;
+    table[21].fluidLevel = 2; // 2/9 = 0.222 <= 0.4
+
+    table[22] = table[0];
+    table[22].shapeType = static_cast<uint8_t>(VoxelShapeType::CUSTOM_AABB);
+    table[22].customBounds16[0] = 1; table[22].customBounds16[1] = 0; table[22].customBounds16[2] = 1;
+    table[22].customBounds16[3] = 15; table[22].customBounds16[4] = 15; table[22].customBounds16[5] = 15;
+    table[22].flags = VF_HONEY | VF_CAN_PLACE_AGAINST;
+    table[22].velMulXZ = 0.4f;
+    table[22].velMulY = 0.5f;
+
+    DangerSnapshot noDanger;
+    TungstenComputeRouter router(4);
+    auto verifyMetalDispatched = [&](uint64_t before) noexcept -> bool {
+        return (router.telemetry().metalAvailable == 0u) ||
+               (router.telemetry().metalDispatches > before);
+    };
+
+    // 27.1: Zero-init-safe POD struct sizes & exact byte offsets
+    {
+        PlayerSimState p{};
+        p.slownessLevel = 2;
+        p.swiftSneakLevel = 3;
+        p.effectFlags = static_cast<uint8_t>(PEF_DOLPHINS_GRACE | PEF_USING_ITEM | PEF_STUCK_WEB);
+        p.soulSpeedLevel = 3;
+        uint8_t pRaw[64]{};
+        std::memcpy(pRaw, &p, 64);
+
+        BoatSimState b{};
+        b.boatStatus = static_cast<uint8_t>(BoatSimStatus::UNDER_FLOWING_WATER);
+        b.oldBoatStatus = static_cast<uint8_t>(BoatSimStatus::IN_AIR);
+        uint8_t bRaw[64]{};
+        std::memcpy(bRaw, &b, 64);
+
+        const bool abiOk =
+            sizeof(PlayerSimState) == 64 && sizeof(BoatSimState) == 64 && sizeof(ElytraSimState) == 64 &&
+            pRaw[56] == 2 && pRaw[57] == 3 && pRaw[58] == (PEF_DOLPHINS_GRACE | PEF_USING_ITEM | PEF_STUCK_WEB) && pRaw[59] == 3 &&
+            bRaw[35] == 3 && bRaw[36] == 5 &&
+            VF_SCAFFOLDING == (1u << 21) && VF_LILY_PAD == (1u << 22) && VF_BED == (1u << 23);
+        stats.assert_true(abiOk, "Track2-1: Zero-init-safe 64B POD extensions (PlayerSimState@56..59, BoatSimState@35..36, VoxelFlags@21..23)");
+    }
+
+    // 27.2: Vanilla 65536 Sin/Cos LUT + PEF_USING_ITEM, Swift Sneak, Slowness+Speed, Dolphin's Grace, Soul Speed & getBlockSpeedFactor (CPU & Metal)
+    {
+        // LUT accuracy check against ModernVanillaMath formula
+        const float deg37 = 37.0f * detail::DEG_TO_RAD_F;
+        const int64_t idx37 = static_cast<int64_t>(static_cast<double>(deg37) * 10430.378350470453);
+        const float expectSin37 = static_cast<float>(std::sin(static_cast<double>(static_cast<uint32_t>(idx37) & 65535u) / 10430.378350470453));
+        const bool lutOk =
+            detail::vanillaSin(0.0f) == 0.0f &&
+            std::abs(detail::vanillaCos(0.0f) - 1.0f) < 1e-6f &&
+            std::abs(detail::vanillaSin(-90.0f * detail::DEG_TO_RAD_F) - (-1.0f)) < 1e-6f &&
+            std::abs(detail::vanillaSin(deg37) - expectSin37) < 1e-7f;
+
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 22);
+        // Lanes along Z (each lane runs along +X from x=-2..20):
+        // z=0: STONE floor (baseline walk, usingItem, swiftSneak, slowness)
+        // z=4: WATER pool y=63..65 over stone y=62 (Dolphin's Grace vs normal swim)
+        // z=8: SOUL_SAND floor at y=63 (Soul Speed 0 vs 3)
+        // z=12: WATER at y=64 over SOUL_SAND at y=63 (inBlock WATER => 1.0f immediately!)
+        // z=16: SNOW_3LAYERS (0.25m) at y=64 over SOUL_SAND at y=63 (y - 0.500001 probes y=63!)
+        for (int x = -2; x <= 20; ++x) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                wm.setBlock(x, 63, 0 + dz, 1);
+                wm.setBlock(x, 62, 4 + dz, 1);
+                wm.setBlock(x, 63, 4 + dz, 2);
+                wm.setBlock(x, 64, 4 + dz, 2);
+                wm.setBlock(x, 65, 4 + dz, 2);
+                wm.setBlock(x, 63, 8 + dz, 6);
+                wm.setBlock(x, 63, 12 + dz, 6);
+                wm.setBlock(x, 64, 12 + dz, 2);
+                wm.setBlock(x, 65, 12 + dz, 2);
+                wm.setBlock(x, 63, 16 + dz, 6);
+                wm.setBlock(x, 64, 16 + dz, 15);
+            }
+        }
+
+        constexpr uint32_t K = 256, H = 10;
+        std::vector<PlayerSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        auto mkP = [](float x, float y, float z, float yaw = -90.0f) {
+            PlayerSimState p{};
+            p.x = x; p.y = y; p.z = z; p.yaw = yaw;
+            p.flags = PSF_ON_GROUND; p.vy = -0.0784f;
+            p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+            return p;
+        };
+        for (uint32_t k = 0; k < K; ++k) {
+            const uint32_t lane = k % 12u;
+            PlayerSimState p = mkP(0.5f, 64.0f, 0.5f);
+            ControlInput u{1, 0, 0, 0, 0.0f, 0.0f};
+            if (lane == 0u) { // baseline walk
+            } else if (lane == 1u) { // PEF_USING_ITEM (0.2x, blocks sprint)
+                p.effectFlags = PEF_USING_ITEM;
+                u.flags = CI_SPRINT;
+            } else if (lane == 2u) { // sneak level 0 (0.3x)
+                u.flags = CI_SNEAK;
+            } else if (lane == 3u) { // Swift Sneak III (0.75x)
+                p.swiftSneakLevel = 3;
+                u.flags = CI_SNEAK;
+            } else if (lane == 4u) { // Slowness II (0.70x)
+                p.slownessLevel = 2;
+            } else if (lane == 5u) { // Slowness VII (clamped 0.0x -> zero displacement)
+                p.slownessLevel = 7;
+            } else if (lane == 6u) { // normal water swim (z=4, y=64.35 -> inBlock WATER)
+                p = mkP(0.5f, 64.35f, 4.5f); p.flags = PSF_TOUCHING_WATER; p.vy = 0.0f;
+            } else if (lane == 7u) { // Dolphin's Grace swim (0.96f drag!)
+                p = mkP(0.5f, 64.35f, 4.5f); p.flags = PSF_TOUCHING_WATER; p.vy = 0.0f;
+                p.effectFlags = PEF_DOLPHINS_GRACE;
+            } else if (lane == 8u) { // Soul Sand, Soul Speed 0
+                p = mkP(0.5f, 63.875f, 8.5f);
+            } else if (lane == 9u) { // Soul Sand, Soul Speed III (lerp -> 1.0!)
+                p = mkP(0.5f, 63.875f, 8.5f); p.soulSpeedLevel = 3;
+            } else if (lane == 10u) { // 0.25m Snow over Soul Sand (y-0.500001 probes y=63 SOUL_SAND => 0.4f!)
+                p = mkP(0.5f, 64.25f, 16.5f);
+            } else { // Water at y=64 over Soul Sand at y=63 (y=64.35: inBlock WATER => 1.0f immediately, ignores y-0.500001 SOUL_SAND!)
+                p = mkP(0.5f, 64.35f, 12.5f); p.flags = PSF_TOUCHING_WATER; p.vy = 0.0f;
+            }
+            inits[k] = p;
+            for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t] = u;
+        }
+
+        TrajectoryRef ref{};
+        ref.originX = 4; ref.originY = 64; ref.originZ = 8;
+        ref.goalX = 18.0f; ref.goalY = 64.0f; ref.goalZ = 8.0f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        bool parityOk = true;
+        for (uint32_t i = 0; i < 12u; ++i) {
+            if (std::abs(tG[i].x - tS[i].x) > 2e-3f || std::abs(tG[i].y - tS[i].y) > 2e-3f) {
+                parityOk = false;
+            }
+        }
+        const float dxBase = tS[0].x - 0.5f;
+        const float dxUse  = tS[1].x - 0.5f;
+        const float dxSn0  = tS[2].x - 0.5f;
+        const float dxSn3  = tS[3].x - 0.5f;
+        const float dxSl2  = tS[4].x - 0.5f;
+        const float dxSl7  = tS[5].x - 0.5f;
+        const float dxSw0  = tS[6].x - 0.5f;
+        const float dxDolp = tS[7].x - 0.5f;
+        const float dxSoul0 = tS[8].x - 0.5f;
+        const float dxSoul3 = tS[9].x - 0.5f;
+        const float dxSnowSoul = tS[10].x - 0.5f;
+        const float dxWaterOverSoul = tS[11].x - 0.5f;
+
+        const bool effectsOk =
+            std::abs(dxUse / dxBase - 0.2f) < 0.02f &&
+            (tS[1].flags & PSF_SPRINTING) == 0u &&
+            std::abs(dxSn3 / dxSn0 - 2.5f) < 0.03f &&
+            std::abs(dxSl2 / dxBase - 0.70f) < 0.02f &&
+            dxSl7 < 1e-4f &&
+            dxDolp > dxSw0 * 1.45f &&
+            dxSoul3 > dxSoul0 * 1.45f &&
+            std::abs(dxSoul3 - dxBase) < 0.08f &&
+            dxSnowSoul < dxBase * 0.70f && std::abs(dxSnowSoul - dxSoul0) < 0.05f &&
+            std::abs(dxWaterOverSoul - dxSw0) < 1e-3f;
+
+        stats.assert_true(lutOk && mOk && parityOk && effectsOk,
+                          "Track2-2: 65536 Sin/Cos LUT + UsingItem/SwiftSneak/Slowness/DolphinsGrace/SoulSpeed/getBlockSpeedFactor (CPU & Metal)");
+    }
+
+    // 27.3: 1.20.5+ Thin Under-Feet Sneak Backoff (Collisions.canFallAtLeast) — chest-high wall beside drop never defeats ledge clip (CPU & Metal)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 22);
+        wm.setBlock(0, 63, 0, 1); // ledge block
+        // Drop at x=1..2, y=63 (AIR), with a chest-high solid wall at x=2, y=64..65!
+        wm.setBlock(2, 64, 0, 1);
+        wm.setBlock(2, 65, 0, 1);
+
+        constexpr uint32_t K = 256, H = 8;
+        PlayerSimState initP{};
+        initP.x = 1.25f; initP.y = 64.0f; initP.z = 0.5f;
+        initP.vx = 0.50f; initP.vy = -0.0784f; initP.yaw = -90.0f;
+        initP.flags = PSF_ON_GROUND | PSF_SNEAKING;
+        initP.speedAmp = -1; initP.jumpBoostAmp = -1; initP.levitationAmp = -1;
+
+        std::vector<ControlInput> ctrls(K * H);
+        for (auto& u : ctrls) { u.forward = 1; u.flags = CI_SNEAK; }
+
+        TrajectoryRef ref{};
+        ref.originX = 1; ref.originY = 64; ref.originZ = 0;
+        ref.goalX = 3.0f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = true; reqG.allowGpuDispatch = true;
+        reqG.initialStates = &initP; reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        const bool stayedOnLedge =
+            std::abs(tS[0].y - 64.0f) < 1e-3f && std::abs(tG[0].y - 64.0f) < 1e-3f &&
+            tS[0].x <= 1.31f && tG[0].x <= 1.31f &&
+            (tS[0].flags & PSF_ON_GROUND) != 0u && (tG[0].flags & PSF_ON_GROUND) != 0u;
+        stats.assert_true(mOk && stayedOnLedge,
+                          "Track2-3: 1.20.5+ thin under-feet sneak backoff ignores chest-high wall beside drop (CPU & Metal)");
+    }
+
+    // 27.4: Removed hurtTicks<=8 jump lockout, shallow-fluid mid-air jump guard, & 1.21.2+ max(jumpVel, vy) (CPU & Metal)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 22);
+        for (int x = -1; x <= 10; ++x)
+            for (int z = -1; z <= 1; ++z)
+                wm.setBlock(x, 63, z, 1);
+        wm.setBlock(4, 64, 0, 21); // shallow water (2/9 = 0.222 <= 0.4)
+
+        constexpr uint32_t K = 256, H = 8;
+        std::vector<PlayerSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            PlayerSimState p{};
+            p.y = 64.0f; p.z = 0.5f; p.yaw = -90.0f;
+            p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+            const uint32_t lane = k % 3u;
+            if (lane == 0u) { // hurtTicks = 10 on ground -> MUST jump!
+                p.x = 0.5f; p.flags = PSF_ON_GROUND; p.hurtTicks = 10;
+                ctrls[k * H + 0].flags = CI_JUMP;
+            } else if (lane == 1u) { // airborne in shallow water (depth ~0.12 <= 0.4) -> NO 0.42f jump!
+                p.x = 4.5f; p.y = 64.10f; p.flags = 0u; p.vy = 0.0f;
+                ctrls[k * H + 0].flags = CI_JUMP;
+            } else { // onGround with high upward vy=0.85 -> 1.21.2+ max(0.42, 0.85) preserves 0.85!
+                p.x = 8.5f; p.flags = PSF_ON_GROUND; p.vy = 0.85f;
+                ctrls[k * H + 0].flags = CI_JUMP;
+            }
+            inits[k] = p;
+        }
+        TrajectoryRef ref{};
+        ref.originX = 4; ref.originY = 64; ref.originZ = 0;
+        ref.goalX = 4.5f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        // Also inspect 1-tick jump heights directly
+        std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+        const WorldViewPod pod = wm.buildWindowPod(4, 64, 0, 2, h, s);
+        PlayerSimState pHurt = inits[0], pShallowAir = inits[1], pHighVy = inits[2];
+        ControlInput jumpU{0, 0, CI_JUMP, 0, 0.0f, 0.0f};
+        stepPlayerTick(pHurt, jumpU, pod);
+        stepPlayerTick(pShallowAir, jumpU, pod);
+        stepPlayerTick(pHighVy, jumpU, pod);
+
+        const bool logicOk =
+            pHurt.y > 64.40f &&
+            pShallowAir.y < 64.20f && // only +0.04 swim rise, NOT 0.42 ground jump
+            pHighVy.y > 64.80f &&     // preserved vy=0.85 via std::max(0.42, 0.85)
+            std::abs(tG[0].y - tS[0].y) < 1e-3f &&
+            std::abs(tG[1].y - tS[1].y) < 1e-3f &&
+            std::abs(tG[2].y - tS[2].y) < 1e-3f &&
+            tG[2].y > tG[0].y + 1.0f;
+        stats.assert_true(mOk && logicOk,
+                          "Track2-4: Removed hurtTicks<=8 jump lockout, shallow-fluid air guard & 1.21.2+ max(jumpVel, vy) (CPU & Metal)");
+    }
+
+    // 27.5: Water & Lava fluid parity: -0.11111111 eye offset, water/lava +0.3f pre-move !containsAnyLiquid ledge hop, lava<=0.4 drag (CPU & Metal)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 22);
+        // Zone A (z=0): 1-block water pool x=0..1 y=64 with 1-block dry shore at x=2 y=64 (air at 65)
+        for (int x = -1; x <= 4; ++x) wm.setBlock(x, 63, 0, 1);
+        wm.setBlock(0, 64, 0, 2); wm.setBlock(1, 64, 0, 2);
+        wm.setBlock(2, 64, 0, 1);
+        // Zone B (z=4): 1-block water pool x=0..1 y=64 with 2-block solid wall at x=2 y=64..65
+        for (int x = -1; x <= 4; ++x) wm.setBlock(x, 63, 4, 1);
+        wm.setBlock(0, 64, 4, 2); wm.setBlock(1, 64, 4, 2);
+        wm.setBlock(2, 64, 4, 1); wm.setBlock(2, 65, 4, 1);
+        // Zone C (z=8): Deep submerged water x=0..2 y=61..66 with 1-block underwater wall at x=2 y=61 (water at x=2 y=62..66)
+        for (int x = -1; x <= 4; ++x) wm.setBlock(x, 60, 8, 1);
+        for (int y = 61; y <= 66; ++y) { wm.setBlock(0, y, 8, 2); wm.setBlock(1, y, 8, 2); wm.setBlock(2, y, 8, 2); }
+        wm.setBlock(2, 61, 8, 1);
+        // Zone D (z=12): Lava pool (non-lethal archetype 4 for rollout check) x=0..1 y=64 with 1-block dry shore at x=2 y=64
+        for (int x = -1; x <= 4; ++x) wm.setBlock(x, 63, 12, 1);
+        wm.setBlock(0, 64, 12, 4); wm.setBlock(1, 64, 12, 4);
+        wm.setBlock(2, 64, 12, 1);
+        // Zone E (z=16): Shallow lava (depth 2/9 <= 0.4, archetype 5) vs deep lava (archetype 4 at z=20)
+        for (int x = -1; x <= 4; ++x) {
+            wm.setBlock(x, 63, 16, 1); wm.setBlock(x, 64, 16, 5);
+            wm.setBlock(x, 63, 20, 1); wm.setBlock(x, 64, 20, 4); wm.setBlock(x, 65, 20, 4);
+        }
+
+        std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+        const WorldViewPod pod = wm.buildWindowPod(1, 64, 10, 2, h, s);
+        ControlInput pushX{1, 0, 0, 0, 0.0f, 0.0f};
+        ControlInput idle{};
+
+        // Eye submersion -0.11111111 check at Zone C top water block (y=66, surface=66.8889)
+        PlayerSimState eyeSub{}, eyeDry{};
+        eyeSub.x = 0.5f; eyeSub.z = 8.5f; eyeSub.y = 66.95f - 1.62f; // probe 66.839 <= 66.889 -> submerged!
+        eyeSub.speedAmp = -1; eyeSub.jumpBoostAmp = -1; eyeSub.levitationAmp = -1;
+        eyeDry = eyeSub; eyeDry.y = 67.05f - 1.62f;                  // probe 66.939 >  66.889 -> NOT submerged!
+        stepPlayerTick(eyeSub, idle, pod);
+        stepPlayerTick(eyeDry, idle, pod);
+        const bool eyeOffsetOk = ((eyeSub.flags & PSF_SUBMERGED_WATER) != 0u) && ((eyeDry.flags & PSF_SUBMERGED_WATER) == 0u);
+
+        // Single-tick hop checks
+        auto mkFluid = [](float x, float y, float z, float vy = 0.0f) {
+            PlayerSimState p{};
+            p.x = x; p.y = y; p.z = z; p.vy = vy; p.yaw = -90.0f;
+            p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+            return p;
+        };
+        PlayerSimState wShore = mkFluid(1.7f, 64.55f, 0.5f);
+        PlayerSimState wWall2 = mkFluid(1.7f, 64.55f, 4.5f);
+        PlayerSimState wSub   = mkFluid(1.7f, 61.55f, 8.5f);
+        PlayerSimState lShore = mkFluid(1.7f, 64.55f, 12.5f);
+        PlayerSimState lShal  = mkFluid(0.5f, 64.0f, 16.5f, 0.42f);
+        PlayerSimState lDeep  = mkFluid(0.5f, 64.0f, 20.5f, 0.42f);
+        stepPlayerTick(wShore, pushX, pod);
+        stepPlayerTick(wWall2, pushX, pod);
+        stepPlayerTick(wSub,   pushX, pod);
+        stepPlayerTick(lShore, pushX, pod);
+        stepPlayerTick(lShal,  idle,  pod);
+        stepPlayerTick(lDeep,  idle,  pod);
+
+        const bool fluidLogicOk =
+            std::abs(wShore.vy - 0.3f) < 1e-3f &&
+            wWall2.vy < 0.05f &&
+            wSub.vy < 0.05f &&
+            std::abs(lShore.vy - 0.3f) < 1e-3f &&
+            lShal.vy > lDeep.vy + 0.08f; // 0.8x vs 0.5x vertical drag
+
+        // Metal GPU parity over the 3 water cases (non-lethal)
+        constexpr uint32_t K = 256, H = 8;
+        std::vector<PlayerSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H, pushX);
+        for (uint32_t k = 0; k < K; ++k) {
+            const uint32_t lane = k % 3u;
+            if (lane == 0u)      inits[k] = mkFluid(1.7f, 64.55f, 0.5f);
+            else if (lane == 1u) inits[k] = mkFluid(1.7f, 64.55f, 4.5f);
+            else                 inits[k] = mkFluid(1.7f, 61.55f, 8.5f);
+        }
+        TrajectoryRef ref{};
+        ref.originX = 1; ref.originY = 64; ref.originZ = 4;
+        ref.goalX = 4.0f; ref.goalY = 65.0f; ref.goalZ = 4.5f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        // Also check Metal lava shore hop + shallow lava drag on 1-tick H=8? Note PSF_TOUCHED_LAVA breaks rollout at t=0,
+        // still writing terminal state after tick 0! So K=256 H=8 on lava ALSO gives exact GPU vs CPU terminal vy!
+        std::vector<PlayerSimState> lInits(K);
+        std::vector<ControlInput> lCtrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            const uint32_t lane = k % 3u;
+            if (lane == 0u)      { lInits[k] = mkFluid(1.7f, 64.55f, 12.5f); lCtrls[k * H + 0] = pushX; }
+            else if (lane == 1u) { lInits[k] = mkFluid(0.5f, 64.0f, 16.5f, 0.42f); }
+            else                 { lInits[k] = mkFluid(0.5f, 64.0f, 20.5f, 0.42f); }
+        }
+        TrajectoryRef lRef = ref; lRef.originZ = 16;
+        BatchRolloutRequest lReqG = reqG; lReqG.initialStates = lInits.data(); lReqG.controlSequences = lCtrls.data();
+        std::vector<PlayerSimState> ltG(K), ltS(K);
+        lReqG.outTerminalStates = ltG.data();
+        BatchRolloutRequest lReqS = lReqG; lReqS.allowGpuDispatch = false; lReqS.outTerminalStates = ltS.data();
+        const uint64_t mBeforeL = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, lRef, lReqG);
+        const bool mOkL = verifyMetalDispatched(mBeforeL);
+        router.evaluateBatch(wm, noDanger, lRef, lReqS);
+
+        const bool gpuParityOk =
+            tG[0].y > 64.95f && std::abs(tG[0].y - tS[0].y) < 1e-3f &&
+            tG[1].y < 64.75f && std::abs(tG[1].y - tS[1].y) < 1e-3f &&
+            tG[2].y < 61.75f && std::abs(tG[2].y - tS[2].y) < 1e-3f &&
+            std::abs(ltG[0].vy - 0.3f) < 1e-3f && std::abs(ltG[0].vy - ltS[0].vy) < 1e-3f &&
+            ltG[1].vy > ltG[2].vy + 0.08f && std::abs(ltG[1].vy - ltS[1].vy) < 1e-3f;
+
+        stats.assert_true(mOk && mOkL && eyeOffsetOk && fluidLogicOk && gpuParityOk,
+                          "Track2-5: Fluid parity (-0.11111111 eyes, water/lava !containsAnyLiquid pre-move hop, lava<=0.4 drag, CPU & Metal)");
+    }
+
+    // 27.6: Swept cobweb, Powder Snow feet-only + leather-boot climb, Scaffolding sneak, Underwater ladder || keyJump, 1.21+ step-up overhang, VF_BED 0.66 bounce (CPU & Metal)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 22);
+        for (int x = -1; x <= 10; ++x)
+            for (int z = -2; z <= 28; ++z)
+                wm.setBlock(x, 63, z, 1);
+
+        // z=0: 1-block cobweb at x=2, y=64 for fast swept pass-through
+        wm.setBlock(2, 64, 0, 7);
+        // z=4: Powder snow at x=2, y=65 (head/side ONLY; feet at x=2, y=64 is air) + full powder snow at x=6, y=64..66
+        wm.setBlock(2, 65, 4, 8);
+        wm.setBlock(6, 64, 4, 8); wm.setBlock(6, 65, 4, 8); wm.setBlock(6, 66, 4, 8);
+        // z=8: Scaffolding column at x=1, y=64..68 vs Ladder column at x=5, y=64..68
+        for (int y = 64; y <= 68; ++y) {
+            wm.setBlock(1, y, 8, 10); // VF_SCAFFOLDING
+            wm.setBlock(5, y, 8, 9);  // LADDER
+        }
+        // z=12: Submerged ladder at x=1, y=64..68 inside water column (no adjacent wall!)
+        for (int y = 64; y <= 68; ++y) {
+            wm.setBlock(0, y, 12, 2);
+            wm.setBlock(1, y, 12, 2);
+            wm.setBlock(2, y, 12, 2);
+        }
+        // Put water+climbable custom block? Better: archetype 9 is LADDER; put water around and check underwater climb on archetype with VF_WATER|VF_CLIMBABLE!
+        // Use a small custom table for the underwater-climbable + all other blocks, OR test ladder at (1, 64..68, 12) with water at (0, 64..68, 12) overlapping AABB!
+        // Player at x=1.05 has minX=0.75 (in water at x=0!) AND center x=1.05 (in ladder at x=1!) -> touchingWater AND checkClimbing() BOTH true!
+        for (int y = 64; y <= 68; ++y) wm.setBlock(1, y, 12, 9);
+        // z=16: 0.5m bottom slab at x=2, y=64 beneath LOW_CEILING_SLAB at x=2, y=66 (bottom at 66.375: 0.5m step fits 66.30 < 66.375, full 0.6m raise hits 66.40!)
+        wm.setBlock(2, 64, 16, 11);
+        wm.setBlock(2, 66, 16, 12);
+        // z=20: BED at x=1, y=63 (top 63.5625) vs SLIME at x=5, y=63 (top 64.0)
+        wm.setBlock(1, 63, 20, 13);
+        wm.setBlock(5, 63, 20, 14);
+
+        constexpr uint32_t K = 256, H = 8;
+        std::vector<PlayerSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            PlayerSimState p{};
+            p.yaw = -90.0f; p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+            const uint32_t lane = k % 9u;
+            if (lane == 0u) { // Swept cobweb pass-through: x=1.4 (maxX=1.7<2.0), vx=2.1 -> lands at x~3.6 (minX~3.3>3.0) with PEF_STUCK_WEB set, slowed 0.25x on t=1!
+                p.x = 1.4f; p.y = 64.0f; p.z = 0.5f; p.vx = 2.1f; p.flags = PSF_ON_GROUND;
+                for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t].forward = 1;
+            } else if (lane == 1u) { // Powder snow at head ONLY (y=65) -> NOT slowed!
+                p.x = 2.5f; p.y = 64.0f; p.z = 4.5f; p.flags = PSF_ON_GROUND;
+                for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t].forward = 1;
+            } else if (lane == 2u) { // Powder snow at feet + leather boots + CI_JUMP -> climbs +0.2f!
+                p.x = 6.5f; p.y = 64.0f; p.z = 4.5f; p.hasLeatherBoots = 1; p.flags = 0u;
+                for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t].flags = CI_JUMP;
+            } else if (lane == 3u) { // Scaffolding + CI_SNEAK -> descends smoothly (exempt from vy=0 clamp!)
+                p.x = 1.5f; p.y = 67.5f; p.z = 8.5f; p.vy = -0.15f;
+                for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t].flags = CI_SNEAK;
+            } else if (lane == 4u) { // Ladder + CI_SNEAK -> holds height (clamped vy=0!)
+                p.x = 5.5f; p.y = 67.5f; p.z = 8.5f; p.vy = -0.15f;
+                for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t].flags = CI_SNEAK;
+            } else if (lane == 5u) { // Underwater climbable + CI_JUMP without wall -> climbs!
+                p.x = 1.05f; p.y = 64.5f; p.z = 12.5f; p.vy = 0.0f; p.flags = PSF_TOUCHING_WATER;
+                for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t].flags = CI_JUMP;
+            } else if (lane == 6u) { // MC 1.21+ step-up onto 0.5m slab under 66.375 low overhang!
+                p.x = 1.5f; p.y = 64.0f; p.z = 16.5f; p.flags = PSF_ON_GROUND;
+                for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t].forward = 1;
+            } else if (lane == 7u) { // VF_BED 0.66f bounce restitution (drop from 65.8 -> impacts bed at 63.5625)
+                p.x = 1.5f; p.y = 65.8f; p.z = 20.5f; p.vy = -0.5f;
+            } else { // VF_SLIME 1.0f bounce comparison
+                p.x = 5.5f; p.y = 66.2f; p.z = 20.5f; p.vy = -0.5f;
+            }
+            inits[k] = p;
+        }
+
+        // Direct 2-tick swept-cobweb flag verification vs unobstructed reference lane (z=-1.5)
+        std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+        const WorldViewPod pod = wm.buildWindowPod(3, 64, 10, 3, h, s);
+        PlayerSimState swp = inits[0];
+        PlayerSimState swpRef = inits[0];
+        swpRef.z = -1.5f;
+        ControlInput walkU{1, 0, 0, 0, 0.0f, 0.0f};
+        stepPlayerTick(swp, walkU, pod);
+        stepPlayerTick(swpRef, walkU, pod);
+        const bool sweptSetFlag = swp.x > 3.35f && (swp.effectFlags & PEF_STUCK_WEB) != 0u;
+        const float preTick1X = swp.x, preRef1X = swpRef.x;
+        stepPlayerTick(swp, walkU, pod);
+        stepPlayerTick(swpRef, walkU, pod);
+        const float dxWeb1 = swp.x - preTick1X;
+        const float dxRef1 = swpRef.x - preRef1X;
+        const bool sweptSlowedNextTick =
+            dxRef1 > 0.5f &&
+            std::abs(dxWeb1 / dxRef1 - 0.25f) < 0.02f &&
+            std::abs(swp.vx) < 1e-5f &&
+            (swp.effectFlags & PEF_STUCK_WEB) == 0u;
+
+        // Direct 1-tick bed bounce restitution verification
+        PlayerSimState bedDrop{};
+        bedDrop.x = 1.5f; bedDrop.y = 63.70f; bedDrop.z = 20.5f; bedDrop.vy = -0.60f;
+        bedDrop.speedAmp = -1; bedDrop.jumpBoostAmp = -1; bedDrop.levitationAmp = -1;
+        ControlInput idle{};
+        stepPlayerTick(bedDrop, idle, pod);
+        // Expected bounce vy before gravity/drag = +0.60 * 0.66 = 0.396 -> after -0.08 * 0.98 = ~0.3097
+        const bool bedBounceOk = bedDrop.vy > 0.25f && bedDrop.vy < 0.36f;
+
+        TrajectoryRef ref{};
+        ref.originX = 3; ref.originY = 64; ref.originZ = 10;
+        ref.goalX = 6.0f; ref.goalY = 64.0f; ref.goalZ = 10.0f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        bool gpuParity = true;
+        for (uint32_t i = 0; i < 9u; ++i) {
+            if (std::abs(tG[i].x - tS[i].x) > 2e-3f || std::abs(tG[i].y - tS[i].y) > 2e-3f) gpuParity = false;
+        }
+        const bool featuresOk =
+            sweptSetFlag && sweptSlowedNextTick && bedBounceOk &&
+            (tS[1].effectFlags & PEF_STUCK_POWDER) == 0u && (tS[1].x - 2.5f) > 0.9f && // head-only powder snow not slowed
+            tS[2].y > 64.7f &&                                                        // powder snow leather-boot climb
+            tS[3].y < 66.5f && std::abs(tS[4].y - 67.5f) < 0.2f &&                    // scaffolding descends, ladder holds
+            tS[5].y > 65.2f &&                                                        // underwater climbable || keyJump
+            std::abs(tS[6].y - 64.5f) < 1e-3f && tS[6].x > 2.2f &&                    // 1.21+ step-up under 66.375 overhang!
+            tS[7].y > 63.65f && tS[8].y > tS[7].y;                                    // bed rebounds less than slime
+
+        stats.assert_true(mOk && gpuParity && featuresOk,
+                          "Track2-6: Swept cobweb, feet-only PowderSnow+climb, Scaffolding sneak, UW ladder, 1.21+ step-up, Bed 0.66 bounce (CPU & Metal)");
+    }
+
+    // 27.7: Elytra 1.21.5+ parity (exit on climbable, steep-dive fallDistance vs shallow reset, cobweb glide slowdown, CPU & Metal)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 22);
+        for (int x = -2; x <= 12; ++x)
+            for (int z = -2; z <= 14; ++z)
+                wm.setBlock(x, 63, z, 1);
+        wm.setBlock(0, 70, 0, 9); // LADDER at glide start (z=0)
+        wm.setBlock(1, 80, 12, 7); // COBWEB in glide path (z=12)
+
+        constexpr uint32_t K = 256, H = 8;
+        std::vector<PlayerSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            PlayerSimState p{};
+            p.yaw = -90.0f; p.flags = PSF_GLIDING;
+            p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+            const uint32_t lane = k % 4u;
+            if (lane == 0u) { // Gliding on VF_CLIMBABLE -> exits PSF_GLIDING!
+                p.x = 0.5f; p.y = 70.2f; p.z = 0.5f; p.vx = 0.4f;
+            } else if (lane == 1u) { // Steep dive (vy = -1.2 <= -0.5) into stone -> accumulates fallDistance -> PSF_FALL_DAMAGED!
+                p.x = 0.5f; p.y = 69.5f; p.z = 4.5f; p.vx = 0.2f; p.vy = -1.2f; p.pitch = 75.0f; p.fallDistance = 3.0f;
+            } else if (lane == 2u) { // Shallow glide (vy = -0.2 > -0.5) -> resets fallDistance = 1.0f -> NO fall damage on landing!
+                p.x = 0.5f; p.y = 64.4f; p.z = 8.5f; p.vx = 0.4f; p.vy = -0.2f; p.pitch = 5.0f; p.fallDistance = 12.0f;
+            } else { // Gliding inside VF_COBWEB -> slowed to 0.25x & zeroed velocity!
+                p.x = 1.5f; p.y = 80.2f; p.z = 12.5f; p.vx = 1.0f; p.vy = 0.0f; p.pitch = 0.0f;
+            }
+            inits[k] = p;
+        }
+        TrajectoryRef ref{};
+        ref.originX = 2; ref.originY = 70; ref.originZ = 6;
+        ref.goalX = 10.0f; ref.goalY = 70.0f; ref.goalZ = 6.0f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        const bool elytraOk =
+            (tS[0].flags & PSF_GLIDING) == 0u && (tG[0].flags & PSF_GLIDING) == 0u &&
+            (tS[1].flags & PSF_FALL_DAMAGED) != 0u && (tG[1].flags & PSF_FALL_DAMAGED) != 0u &&
+            (tS[2].flags & PSF_FALL_DAMAGED) == 0u && (tG[2].flags & PSF_FALL_DAMAGED) == 0u &&
+            (tS[2].flags & PSF_ON_GROUND) != 0u && (tG[2].flags & PSF_ON_GROUND) != 0u &&
+            tS[3].x < 2.2f && std::abs(tG[3].x - tS[3].x) < 1e-3f;
+
+        stats.assert_true(mOk && elytraOk,
+                          "Track2-7: Elytra 1.21.5+ parity (exit on climbable, steep-dive fallDistance, cobweb slowdown, CPU & Metal)");
+    }
+
+    // 27.8: Boat exact parity (Metal 5u fence fix, IN_AIR->IN_WATER snap, UNDER_FLOWING_WATER, bubble columns, 0.001f probe & ignore VF_LILY_PAD)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 22);
+        // Lane 0 (x=0, z=0): FENCE_WALL_1_5 at y=62 (top 63.5) -> boat at y=63.5 uses 0.60 land drag on BOTH CPU & Metal!
+        wm.setBlock(0, 62, 0, 19);
+        // Lane 1 (x=6, z=0): Water pool at y=63 (stone at y=62) -> boat falling from IN_AIR (y=64.0) snaps into water with vy=0!
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dz = -1; dz <= 1; ++dz) {
+                wm.setBlock(6 + dx, 62, dz, 1);
+                wm.setBlock(6 + dx, 63, dz, 2);
+            }
+        // Lane 2 (x=12, z=0): Deep flowing water (archetype 18) y=60..66 -> UNDER_FLOWING_WATER (0.90 drag, d1=-7e-4)!
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dz = -1; dz <= 1; ++dz) {
+                wm.setBlock(12 + dx, 59, dz, 1);
+                for (int y = 60; y <= 66; ++y) wm.setBlock(12 + dx, y, dz, 18);
+            }
+        // Lane 3 (x=18, z=0): Bubble up (16) y=60..66; Lane 4 (x=24, z=0): Bubble down (17) y=60..66
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dz = -1; dz <= 1; ++dz) {
+                wm.setBlock(18 + dx, 59, dz, 1);
+                wm.setBlock(24 + dx, 59, dz, 1);
+                for (int y = 60; y <= 66; ++y) {
+                    wm.setBlock(18 + dx, y, dz, 16);
+                    wm.setBlock(24 + dx, y, dz, 17);
+                }
+            }
+        // Lane 5 (x=30, z=0): Lily pad (20, slip=0.98) at y=64 over stone at y=63 -> boat at y=64.125 ignores lily pad (IN_AIR, 0.90)
+        // & boat at y=64.03 over stone (x=36, z=0) is IN_AIR (0.001f probe, not 0.05f!)
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dz = -1; dz <= 1; ++dz) {
+                wm.setBlock(30 + dx, 63, dz, 1);
+                wm.setBlock(30 + dx, 64, dz, 20);
+                wm.setBlock(36 + dx, 63, dz, 1);
+            }
+
+        constexpr uint32_t K = 256, H = 8;
+        std::vector<BoatSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            BoatSimState b{};
+            const uint32_t lane = k % 7u;
+            if (lane == 0u) { // Fence at y=62 -> 0.60 land drag on Metal too!
+                b.x = 0.5f; b.y = 63.5f; b.z = 0.5f; b.vx = 0.20f;
+            } else if (lane == 1u) { // IN_AIR -> IN_WATER snap
+                b.x = 6.5f; b.y = 63.65f; b.z = 0.5f; b.vy = -0.35f;
+                b.boatStatus = static_cast<uint8_t>(BoatSimStatus::IN_AIR);
+            } else if (lane == 2u) { // UNDER_FLOWING_WATER (0.90 drag, d1=-7e-4)
+                b.x = 12.5f; b.y = 62.0f; b.z = 0.5f; b.vx = 0.50f;
+            } else if (lane == 3u) { // Boat bubble up (+0.06)
+                b.x = 18.5f; b.y = 62.0f; b.z = 0.5f;
+            } else if (lane == 4u) { // Boat bubble down (-0.03)
+                b.x = 24.5f; b.y = 64.0f; b.z = 0.5f;
+            } else if (lane == 5u) { // Lily pad ignored -> NOT 0.98 friction!
+                b.x = 30.5f; b.y = 64.125f; b.z = 0.5f; b.vx = 0.50f;
+            } else { // 0.03m above stone -> IN_AIR (0.90), NOT ON_LAND (0.60) on tick 0!
+                b.x = 36.5f; b.y = 64.03f; b.z = 0.5f; b.vx = 0.50f;
+            }
+            inits[k] = b;
+        }
+
+        // Single-tick direct checks for snap, flowing water, lily pad, 0.001f probe
+        std::vector<uint32_t> h; std::vector<const uint16_t*> s;
+        const WorldViewPod pod = wm.buildWindowPod(18, 64, 0, 3, h, s);
+        ControlInput idle{};
+        BoatSimState bSnap = inits[1], bFlow = inits[2], bLily = inits[5], bAirGap = inits[6];
+        stepBoatTick(bSnap, idle, pod);
+        stepBoatTick(bFlow, idle, pod);
+        stepBoatTick(bLily, idle, pod);
+        stepBoatTick(bAirGap, idle, pod);
+
+        const bool singleTickOk =
+            std::abs(bSnap.vy) < 1e-4f && bSnap.boatStatus == static_cast<uint8_t>(BoatSimStatus::IN_WATER) &&
+            std::abs(bFlow.vx - 0.45f) < 1e-3f && std::abs(bFlow.vy - (-7.0e-4f)) < 1e-4f &&
+            bFlow.boatStatus == static_cast<uint8_t>(BoatSimStatus::UNDER_FLOWING_WATER) &&
+            std::abs(bLily.vx - 0.45f) < 1e-2f && // 0.90 air drag (lily pad 0.98 ignored!)
+            std::abs(bAirGap.vx - 0.45f) < 1e-2f; // 0.90 air drag (0.03m > 0.001f probe!)
+
+        TrajectoryRef ref{};
+        ref.originX = 18; ref.originY = 64; ref.originZ = 0; ref.chunkRadius = 4;
+        ref.goalX = 40.0f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<BoatSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::BOAT; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        bool gpuParity = true;
+        for (uint32_t i = 0; i < 7u; ++i) {
+            if (std::abs(tG[i].x - tS[i].x) > 2e-3f || std::abs(tG[i].y - tS[i].y) > 2e-3f ||
+                std::abs(tG[i].vx - tS[i].vx) > 2e-3f || std::abs(tG[i].vy - tS[i].vy) > 2e-3f) {
+                gpuParity = false;
+            }
+        }
+        const bool boatBatchOk =
+            tG[0].x < 0.90f && tS[0].x < 0.90f &&       // fence 5u land friction 0.60 (air 0.90 would travel >1.6m!)
+            tG[3].y > 62.15f && tG[3].vy > 0.10f &&     // bubble up rises with +0.11 upward vy (normal underwater sinks!)
+            tG[4].y < 63.2f && tG[4].vy < -0.15f;       // bubble down sinks strongly
+
+        stats.assert_true(mOk && singleTickOk && gpuParity && boatBatchOk,
+                          "Track2-8: Boat exact parity (Metal 5u fence, IN_AIR->IN_WATER snap, UNDER_FLOWING_WATER, bubbles, 0.001f/lilypad)");
+    }
+
+    // 27.9: Explosive radial blast knockback impulse in rollouts (CPU SIMD & Apple Metal 4 GPU)
+    {
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 22);
+        for (int x = -12; x <= 12; ++x)
+            for (int z = -4; z <= 4; ++z)
+                wm.setBlock(x, 63, z, 1);
+
+        std::vector<uint8_t> blob(sizeof(WorldSceneHeader) + 2 * sizeof(SceneExplosive), 0);
+        auto* hdr = reinterpret_cast<WorldSceneHeader*>(blob.data());
+        hdr->borderMinX = -1000.0; hdr->borderMaxX = 1000.0; hdr->borderMinZ = -1000.0; hdr->borderMaxZ = 1000.0;
+        hdr->explosiveCount = 2;
+        auto* exps = reinterpret_cast<SceneExplosive*>(blob.data() + sizeof(WorldSceneHeader));
+        // Explosive 0: primed TNT at (2.5, 64.0, 0.5), power=4.0 (radius=8.0), fuseTicks=2 -> launches player at x=0.5 in -X and +Y!
+        exps[0] = {2.5f, 64.0f, 0.5f, 4.0f, 2, 1001, SEK_PRIMED_TNT, 0u};
+        // Explosive 1: far-away TNT at (50.0, 64.0, 0.5), power=4.0, fuseTicks=2 -> out of range, zero impulse!
+        exps[1] = {50.0f, 64.0f, 0.5f, 4.0f, 2, 1002, SEK_PRIMED_TNT, 0u};
+        SceneSnapshot scene;
+        scene.rebuild(blob.data(), blob.size(), wm);
+
+        constexpr uint32_t K = 256, H = 8;
+        PlayerSimState initP{};
+        initP.x = 0.5f; initP.y = 64.0f; initP.z = 0.5f;
+        initP.vy = -0.0784f; initP.yaw = 0.0f; initP.flags = PSF_ON_GROUND;
+        initP.speedAmp = -1; initP.jumpBoostAmp = -1; initP.levitationAmp = -1;
+        std::vector<ControlInput> ctrls(K * H); // idle
+
+        TrajectoryRef ref{};
+        ref.originX = 0; ref.originY = 64; ref.originZ = 0;
+        ref.goalX = 0.5f; ref.goalY = 64.0f; ref.goalZ = 0.5f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = true; reqG.allowGpuDispatch = true;
+        reqG.initialStates = &initP; reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG, &scene);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS, &scene);
+
+        const bool blastOk =
+            tS[0].x < -1.0f && tS[0].y > 64.5f &&
+            std::abs(tG[0].x - tS[0].x) < 1e-3f &&
+            std::abs(tG[0].y - tS[0].y) < 1e-3f &&
+            std::abs(tG[0].vx - tS[0].vx) < 1e-3f &&
+            std::abs(tG[0].vy - tS[0].vy) < 1e-3f;
+        stats.assert_true(mOk && blastOk,
+                          "Track2-9: Explosive radial blast knockback detonates on fuse tick with exact CPU & Metal parity");
+    }
+
+    // 27.10: Review hardening — MPPI world-detected lava fallback + yaw steer, non-cardinal vanillaSinM/CosM parity, Soul Speed vs Honey
+    {
+        // 10a: MppiController::step lava fallback WITHOUT pre-set PSF_TOUCHED_LAVA
+        WorldMirror lavaWm(-64, 384);
+        lavaWm.setArchetypeTable(table, 23);
+        for (int x = -6; x <= 6; ++x) {
+            for (int z = -6; z <= 6; ++z) {
+                lavaWm.setBlock(x, 63, z, 1);
+                lavaWm.setBlock(x, 64, z, 3); // LAVA (lethal)
+                lavaWm.setBlock(x, 65, z, 3);
+            }
+        }
+        const float lavaCorridor[6] = {0.5f, 64.2f, 0.5f, 10.5f, 65.0f, 0.5f}; // goal in +X (targetYaw = -90)
+        TungstenMppiController mppi;
+        MppiConfig cfg{};
+        cfg.mode = RolloutMode::PLAYER;
+        cfg.numSamples = 128;
+        cfg.horizonTicks = 10;
+        cfg.lambda = 5.0f;
+        cfg.yawNoiseDeg = 12.0f;
+        cfg.gcdStepDeg = 0.15f;
+        cfg.minSafeY = 10.0f;
+        cfg.allowGpu = false;
+        cfg.lockYaw = false;
+        cfg.allowJump = true;
+        cfg.allowSprint = true;
+
+        PlayerSimState pLava{};
+        pLava.x = 0.5f; pLava.y = 64.2f; pLava.z = 0.5f;
+        pLava.yaw = 0.0f; // facing +Z, 90 deg off from +X shore goal!
+        pLava.flags = 0u; // intentionally NO PSF_TOUCHED_LAVA pre-set!
+        pLava.speedAmp = -1; pLava.jumpBoostAmp = -1; pLava.levitationAmp = -1;
+        MppiStepOutput lavaOut{};
+        mppi.step(router, lavaWm, noDanger, &pLava, lavaCorridor, 2, cfg, lavaOut, nullptr, 0);
+        const bool mppiLavaOk =
+            lavaOut.allUnsafe &&
+            lavaOut.optimalAction.forward == 1 &&
+            (lavaOut.optimalAction.flags & CI_SNEAK) == 0u &&
+            (lavaOut.optimalAction.flags & CI_JUMP) != 0u &&
+            lavaOut.optimalAction.yawDelta < -10.0f;
+
+        // 10b + 10c: Non-cardinal yaw=37.5 & -52.3 vanillaSinM/CosM CPU==Metal parity + Soul Speed III NOT canceling VF_HONEY
+        WorldMirror wm(-64, 384);
+        wm.setArchetypeTable(table, 23);
+        for (int x = -8; x <= 14; ++x) {
+            for (int z = -8; z <= 14; ++z) {
+                wm.setBlock(x, 63, z, 1); // stone floor
+            }
+        }
+        // Honey strip along z = 8..10, x = -2..12
+        for (int x = -2; x <= 12; ++x) {
+            for (int z = 8; z <= 10; ++z) {
+                wm.setBlock(x, 63, z, 22); // VF_HONEY (15/16, velMulXZ=0.4)
+            }
+        }
+
+        constexpr uint32_t K = 256, H = 16;
+        std::vector<PlayerSimState> inits(K);
+        std::vector<ControlInput> ctrls(K * H);
+        for (uint32_t k = 0; k < K; ++k) {
+            const uint32_t lane = k % 5u;
+            PlayerSimState p{};
+            p.y = 64.0f; p.vy = -0.0784f; p.flags = PSF_ON_GROUND;
+            p.speedAmp = -1; p.jumpBoostAmp = -1; p.levitationAmp = -1;
+            ControlInput u{1, 0, 0, 0, 0.0f, 0.0f};
+            if (lane == 0u) { // yaw = 37.5 (|rad| = 0.6545 < 1.16, diagonal strafe)
+                p.x = 0.5f; p.z = 0.5f; p.yaw = 37.5f; u.strafe = -1;
+            } else if (lane == 1u) { // yaw = -52.3 (|rad| = 0.9128 < 1.16)
+                p.x = 0.5f; p.z = 0.5f; p.yaw = -52.3f; u.strafe = 1;
+            } else if (lane == 2u) { // Stone baseline along +X
+                p.x = 0.5f; p.z = 0.5f; p.yaw = -90.0f;
+            } else if (lane == 3u) { // VF_HONEY with Soul Speed 0
+                p.x = 0.5f; p.y = 63.9375f; p.z = 9.5f; p.yaw = -90.0f; p.soulSpeedLevel = 0;
+            } else { // VF_HONEY with Soul Speed III -> MUST NOT cancel Honey slowness!
+                p.x = 0.5f; p.y = 63.9375f; p.z = 9.5f; p.yaw = -90.0f; p.soulSpeedLevel = 3;
+            }
+            inits[k] = p;
+            for (uint32_t t = 0; t < H; ++t) ctrls[k * H + t] = u;
+        }
+        TrajectoryRef ref{};
+        ref.originX = 4; ref.originY = 64; ref.originZ = 4;
+        ref.goalX = 10.0f; ref.goalY = 64.0f; ref.goalZ = 4.0f; ref.minSafeY = 10.0f;
+        std::vector<float> cG(K), cS(K);
+        std::vector<PlayerSimState> tG(K), tS(K);
+        BatchRolloutRequest reqG{};
+        reqG.mode = RolloutMode::PLAYER; reqG.numRollouts = K; reqG.horizonTicks = H;
+        reqG.singleInitialState = false; reqG.allowGpuDispatch = true;
+        reqG.initialStates = inits.data(); reqG.controlSequences = ctrls.data();
+        reqG.outCosts = cG.data(); reqG.outTerminalStates = tG.data();
+        BatchRolloutRequest reqS = reqG;
+        reqS.allowGpuDispatch = false; reqS.outCosts = cS.data(); reqS.outTerminalStates = tS.data();
+
+        const uint64_t mBefore = router.telemetry().metalDispatches;
+        router.evaluateBatch(wm, noDanger, ref, reqG);
+        const bool mOk = verifyMetalDispatched(mBefore);
+        router.evaluateBatch(wm, noDanger, ref, reqS);
+
+        const bool nonCardinalParity =
+            std::abs(tG[0].x - tS[0].x) < 1e-4f && std::abs(tG[0].z - tS[0].z) < 1e-4f &&
+            std::abs(tG[1].x - tS[1].x) < 1e-4f && std::abs(tG[1].z - tS[1].z) < 1e-4f;
+        const float dxStone = tS[2].x - 0.5f;
+        const float dxHoney0 = tS[3].x - 0.5f;
+        const float dxHoney3 = tS[4].x - 0.5f;
+        const bool honeySoulSpeedOk =
+            dxHoney0 < dxStone * 0.70f &&
+            std::abs(dxHoney3 - dxHoney0) < 1e-4f &&
+            std::abs(tG[3].x - tS[3].x) < 1e-4f &&
+            std::abs(tG[4].x - tS[4].x) < 1e-4f;
+
+        stats.assert_true(mppiLavaOk && mOk && nonCardinalParity && honeySoulSpeedOk,
+                          "Track2-10: MPPI world-lava fallback+yaw steer, non-cardinal vanillaSinM/CosM parity & SoulSpeed-vs-Honey (CPU & Metal)");
+    }
+}
+
 int main() {
     std::cout << "=================================================================\n";
     std::cout << " Frankenstein / MeteorBounce Native C++ Hotpoint Full Test Suite\n";
@@ -5305,6 +7643,8 @@ int main() {
     testGroup23_VanillaFidelityFixes(stats);
     testGroup24_PredictionBenchmark(stats);
     testGroup25_Wave1NativePhysicsFixes(stats);
+    testGroup26_Track1NativeHardening(stats);
+    testGroup27_Track2GrimAcPhysicsParity(stats);
 
     std::cout << "\n=================================================================\n";
     std::cout << " TEST RESULTS SUMMARY: " << stats.passed << " PASSED, " << stats.failed << " FAILED\n";

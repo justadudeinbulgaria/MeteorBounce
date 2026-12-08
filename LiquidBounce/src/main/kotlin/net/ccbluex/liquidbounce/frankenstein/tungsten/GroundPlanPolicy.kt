@@ -18,6 +18,7 @@
  */
 package net.ccbluex.liquidbounce.frankenstein.tungsten
 
+import net.minecraft.core.BlockPos
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -36,10 +37,18 @@ internal data class ReplanView(
 )
 
 /** Pure rules for when [TungstenEngine] asks the native macro planner for a ground route and which route it keeps */
+@Suppress("TooManyFunctions")
 internal object GroundPlanPolicy {
 
-    /** Baritone's `playerFeet` offset: lifts feet on 14/16-high blocks (soul sand, mud, chests) onto the next cell */
-    private const val FEET_EPSILON = 0.1251
+    /**
+     * Feet-to-node Y lift matching native `MacroPlanner` (`RouteHazards.hpp:101`): lifts feet standing on
+     * bottom slabs (`y + 0.5`), 5+ snow layers, enchanting tables, soul sand (`y + 0.875`), mud, and chests
+     * onto `cy = y + 1` so the planner treats that block as floor support instead of a feet obstruction.
+     */
+    private const val FEET_EPSILON = 0.5001
+
+    /** Number of upcoming waypoints checked for live block-edit route invalidation */
+    private const val ROUTE_EDIT_LOOKAHEAD = 32
 
     /** A partial replan must end at least this much closer to the goal to replace a partial route */
     private const val MIN_GOAL_GAIN = 1.0
@@ -86,6 +95,18 @@ internal object GroundPlanPolicy {
             view.stalledTicks < STALL_TICKS && !isOffRoute(current, view)
 
     /**
+     * True when a kept plan has stalled for `>= 2 * STALL_TICKS` and the native replan returned no
+     * waypoints (`null` or empty [MacroPlanData.waypoints]), so the caller must drop it to recover/yield.
+     */
+    fun shouldDropStalledPlan(
+        current: MacroPlanData?,
+        computed: MacroPlanData?,
+        stalledTicks: Int,
+    ): Boolean = current != null &&
+        (computed == null || computed.waypoints.isEmpty()) &&
+        stalledTicks >= STALL_TICKS * 2
+
+    /**
      * The plan index after a block step completed; a plan the step was not built from is re-matched instead.
      * Advances to [planSize] when the final waypoint completes so `waypoints.getOrNull(index)` becomes `null`
      * instead of re-instantiating the completed final [BlockMovementStep] in an infinite loop.
@@ -127,6 +148,32 @@ internal object GroundPlanPolicy {
         } finally {
             syncControllerView()
         }
+    }
+
+    /**
+     * Returns true when a world block delta at [pos] intersects or is directly adjacent to the remaining
+     * portion of [plan] from [currentWaypointIndex], including planned floor/head cells and break/place targets.
+     */
+    fun isBlockEditNearRoute(
+        plan: MacroPlanData?,
+        currentWaypointIndex: Int,
+        pos: BlockPos,
+        lookahead: Int = ROUTE_EDIT_LOOKAHEAD,
+    ): Boolean {
+        val wps = plan?.waypoints ?: return false
+        if (wps.isEmpty()) return false
+        val from = (currentWaypointIndex - 1).coerceIn(0, wps.lastIndex)
+        val to = minOf(wps.lastIndex, from + lookahead)
+        for (i in from..to) {
+            val wp = wps[i]
+            val nearBodyOrFloor = abs(pos.x - wp.x) <= 1 &&
+                abs(pos.z - wp.z) <= 1 &&
+                pos.y in (wp.y - 1)..(wp.y + 2)
+            if (nearBodyOrFloor || wp.placePos == pos || pos in wp.toBreak) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isOffRoute(plan: MacroPlanData, view: ReplanView): Boolean {

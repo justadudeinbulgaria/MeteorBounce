@@ -111,6 +111,6 @@ object TakeoffSpot {
     }
 
     private fun isSafeTakeoffBase(world: FlightWorld, x: Int, y: Int, z: Int): Boolean =
-        world.landable(x, y - 1, z) && !world.isWater(x, y - 1, z) &&
+        world.landable(x, y - 1, z) && !world.isWater(x, y - 1, z) && !world.isWater(x, y, z) &&
             (0 until 2 + AIR_ABOVE).all { world.passable(x, y + it, z) }
 }

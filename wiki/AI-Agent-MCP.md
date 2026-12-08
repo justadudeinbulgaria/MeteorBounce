@@ -72,7 +72,7 @@ python3 ~/.frankenstein/meteorbounce_mcp_bridge.py --status
 - **Live Settings Panel:** Open **ClickGUI → Global Settings → AI Agent / MCP Bridge** (or click the Title Screen badge) to:
   - Switch tiers (`Observe`, `Survival`, `Assisted`, `Full Agentic`)
   - Toggle the **7 granular scopes**: `OBSERVE`, `INVENTORY`, `WORLD_BUILD`, `COMBAT_ENTITY`, `NAVIGATION`, `MODULES`, `COMMANDS`
-  - Allow or block individual modules from the **10-module default denylist** (`Macros`, `Spammer`, `AutoAccount`, `AutoChatGame`, `SelfDestruct`, `HUD`, `Spam - Meteor`, `Auto Reconnect - Meteor`, `Panic - Wurst`, `AutoReconnect`) or add custom blocked module names
+  - Allow or block individual modules from the **11-module default denylist** (`Macros`, `Spammer`, `AutoAccount`, `AutoChatGame`, `SelfDestruct`, `HUD`, `OpSec`, `Spam - Meteor`, `Auto Reconnect - Meteor`, `Panic - Wurst`, `AutoReconnect`) or add custom blocked module names
   - Click the red **`Enable All (No Denylist) — This Session`** button for a temporary session-only full override (resets on restart or **Restore Safe Defaults**)
   - Hit **`Emergency Stop`** / **`Resume`** and view the live **Recent Tool Calls** audit log (last 30 calls)
 - **Chat Commands (`.mb mcp`):**
@@ -85,15 +85,15 @@ python3 ~/.frankenstein/meteorbounce_mcp_bridge.py --status
 
 ---
 
-## Complete 39-Tool MCP Catalog
+## Complete 51-Tool MCP Catalog
 
 | Scope | Tools |
 |---|---|
-| **`OBSERVE`** *(17)* | `getMcpPolicy`, `getGameState`, `getInventory`, `getNearbyEntities`, `getBlockAt`, `getSurfaceMap`, `findBlocks`, `scanBlocks`, `getChatHistory`, `takeScreenshot` *(supports `includeImage: true`)*, `getTungstenStatus`, `getAntiCheatStatus`, `listModules`, `getModuleSettings`, `listWorlds`, `pathStatus`, `buildStatus` |
+| **`OBSERVE`** *(22)* | `getMcpPolicy`, `getGameState`, `getInventory`, `getNearbyEntities`, `getBlockAt`, `getSurfaceMap`, `findBlocks`, `scanBlocks`, `getChatHistory`, `takeScreenshot` *(supports `includeImage: true`)*, `getTungstenStatus`, `getAntiCheatStatus`, `getSmartStatus`, `getServerContext`, `planGoal`, `goalStatus`, `getChestMemory`, `listModules`, `getModuleSettings`, `listWorlds`, `pathStatus`, `buildStatus` |
 | **`INVENTORY`** *(3)* | `selectHotbarSlot`, `clickContainerSlot`, `craftItem` *(2×2 & 3×3 crafting grids)* |
 | **`WORLD_BUILD`** *(5)* | `mineBlock` *(multi-tick Survival)*, `placeBlock` *(<= 4.5m reach + support face)*, `interactBlock`, `buildBlueprint` *(bottom-up Survival builder up to 512 voxels)*, `cancelBuild` |
 | **`COMBAT_ENTITY`** *(5)* | `lookAt`, `useItem` *(supports `holdTicks` for eating/bow)*, `attackEntity`, `interactEntity`, `sendChat` *(plain chat only; rejects `/` and `.`)* |
-| **`NAVIGATION`** *(2)* | `gotoXYZ` *(walkOnly when `MODULES` is OFF)*, `stopPathing` |
+| **`NAVIGATION` / Goals** *(9)* | `gotoXYZ` *(walkOnly when `MODULES` is OFF)*, `stopPathing`, `startGoal`, `pauseGoal`, `resumeGoal`, `cancelGoal`, `withdrawFromChest`, `smeltItem`, `huntMob` |
 | **`NAVIGATION` + `MODULES`** *(3)* | `smartGoto` *(ElytraPilot + BoatPilot + Tungsten)*, `setRenderThrottle`, `executeBaritone` |
 | **`MODULES`** *(3)* | `toggleModule`, `setModuleSetting`, `setSmartAutomation` |
 | **`COMMANDS`** *(1)* | `runCommand` *(`.client` and `/server` commands)* |

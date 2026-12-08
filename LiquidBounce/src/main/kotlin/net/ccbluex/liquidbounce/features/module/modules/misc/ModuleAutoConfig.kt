@@ -29,6 +29,7 @@ import net.ccbluex.liquidbounce.features.marketplace.autoconfig.MarketplaceConfi
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleCategories
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.text.dropPort
 import net.ccbluex.liquidbounce.utils.client.markAsError
 import net.ccbluex.liquidbounce.utils.client.notification
@@ -179,6 +180,6 @@ object ModuleAutoConfig : ClientModule(
      * Overwrites the condition requirement for being in-game
      */
     override val running
-        get() = !SelfDestruct.isDestructed && enabled
+        get() = !SelfDestruct.isDestructed && enabled && !OpSecHardenedLock.isModuleBlocked(this)
 
 }

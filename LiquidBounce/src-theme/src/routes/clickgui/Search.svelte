@@ -6,46 +6,114 @@
     import type {ClickGuiValueChangeEvent, KeyboardKeyEvent, ModuleToggleEvent} from "../../integration/events";
     import {
         antiCheatPanelOpen,
+        configsPanelOpen,
+        enabledOnly,
+        engineFilter as activeEngineFilter,
+        hasIndexedModuleSettings,
         highlightModuleName,
+        indexModuleSettingsBatch,
         interconnectFamilyMap,
+        jumpHighlightTarget,
+        os,
+        setEnabledOnly,
+        settingSearchIndex,
         shortcutsOpen,
-        updateInterconnectModuleState
+        suppressTabSwitch,
+        triggerJumpHighlight,
+        updateInterconnectModuleState,
+        type EngineFilter,
+        type IndexedSettingEntry,
+        matchesEngineFilter
     } from "./clickgui_store";
-    import {onMount} from "svelte";
+    import {onDestroy, onMount} from "svelte";
     import {convertToSpacedString, spaceSeperatedNames} from "../../theme/theme_config";
     import {isClickGuiScreen} from "../../util/utils";
+    import {setItem} from "../../integration/persistent_storage";
     import EngineBadge from "./EngineBadge.svelte";
-    import {type EngineFilter, matchesEngineFilter} from "./clickgui_store";
 
     export let modules: Module[];
 
     let resultElements: HTMLElement[] = [];
     let searchContainerElement: HTMLElement;
-    let autoFocus: boolean = true
+    let autoFocus: boolean = true;
     let searchInputElement: HTMLElement;
-    let query: string;
+    let query: string = "";
     let filteredModules: Module[] = [];
+    let searchResults: SearchResultItem[] = [];
     let selectedIndex = 0;
     let hasFocus = false;
+    let destroyed = false;
+    let lazyIndexTimer: ReturnType<typeof setTimeout> | undefined;
+    const inFlightSettingIndex = new Set<string>();
+    const attemptedSettingIndex = new Set<string>();
+    let lastLazyKey = "";
+    let lastJumpId = "";
+    let lastJumpTime = 0;
 
     type SearchableModule = {
         raw: Module;
+        cleanCategory: string;
+        lowerCategory: string;
+        cleanName: string;
         lowerName: string;
         compactName: string;
         lowerAliases: string[];
         lowerDescription: string;
     };
 
+    type ModuleSearchResult = {
+        kind: "module";
+        id: string;
+        module: Module;
+        categoryLabel: string;
+        moduleLabel: string;
+        rank: number;
+    };
+
+    type SettingSearchResult = {
+        kind: "setting";
+        id: string;
+        module: Module;
+        entry: IndexedSettingEntry;
+        categoryLabel: string;
+        moduleLabel: string;
+        settingLabel: string;
+        rank: number;
+    };
+
+    type SearchResultItem = ModuleSearchResult | SettingSearchResult;
+
+    function stripEngineSuffix(label: string): string {
+        return label.replace(/ - (Meteor|Wurst)$/i, "");
+    }
+
+    function formatDisplayLabel(label: string, spaced: boolean): string {
+        if (!label) return "";
+        if (!spaced) return label;
+        try {
+            return convertToSpacedString(label);
+        } catch {
+            return label;
+        }
+    }
+
     // Cache lowercase names/aliases to avoid repeated toLowerCase() per keystroke.
     let searchableModules: SearchableModule[] = [];
-    $: searchableModules = modules.map(m => ({
-        raw: m,
-        lowerName: m.name.toLowerCase(),
-        // Spaces stripped like the query, so "auto tool" finds Meteor's "Auto Tool"
-        compactName: m.name.toLowerCase().replace(/ - (meteor|wurst)$/, "").replaceAll(" ", ""),
-        lowerAliases: m.aliases.map(a => a.toLowerCase().replaceAll(" ", "")),
-        lowerDescription: (m.description ?? "").toLowerCase(),
-    }));
+    $: searchableModules = modules.map(m => {
+        const cleanName = stripEngineSuffix(m.name);
+        const cleanCategory = stripEngineSuffix(m.category ?? "");
+        return {
+            raw: m,
+            cleanCategory,
+            lowerCategory: cleanCategory.toLowerCase(),
+            cleanName,
+            lowerName: m.name.toLowerCase(),
+            // Spaces stripped like the query, so "auto tool" finds Meteor's "Auto Tool"
+            compactName: cleanName.toLowerCase().replaceAll(" ", ""),
+            lowerAliases: m.aliases.map(a => a.toLowerCase().replaceAll(" ", "")),
+            lowerDescription: (m.description ?? "").toLowerCase(),
+        };
+    });
 
     /**
      * Lower is better: name prefix, name, alias, then description (so "fall damage" finds NoFall
@@ -60,33 +128,200 @@
         return -1;
     }
 
+    function matchSettingRank(
+        module: SearchableModule,
+        entry: IndexedSettingEntry,
+        compactQuery: string,
+        phraseQuery: string,
+        tokens: string[],
+    ): number {
+        if (!compactQuery || phraseQuery.length < 2) return -1;
+        if (tokens.length >= 2) {
+            const combined = `${module.lowerCategory} ${module.cleanName.toLowerCase()} ${entry.lowerLabel} ${entry.lowerDescription}`;
+            const allMatch = tokens.every(t => combined.includes(t));
+            const hitsSetting = tokens.some(t => entry.lowerLabel.includes(t) || entry.compactLabel.includes(t));
+            if (allMatch && hitsSetting) return 9;
+        }
+        if (entry.compactLabel.startsWith(compactQuery)) return 10;
+        if (entry.compactLabel.includes(compactQuery)) return 11;
+        if (entry.lowerLabel.includes(phraseQuery)) return 12;
+        if (phraseQuery.length >= 3 && entry.lowerDescription.includes(phraseQuery)) return 13;
+        return -1;
+    }
+
     $: if ($antiCheatPanelOpen || $shortcutsOpen) {
         hasFocus = false;
         searchInputElement?.blur();
     }
 
-    $: if (searchableModules.length > 0 && query) {
-        filterModules(false);
+    $: if ($configsPanelOpen) {
+        hasFocus = false;
+        searchInputElement?.blur();
     }
 
-    function highlight(name: string) {
-        $highlightModuleName = name;
-        setTimeout(() => {
-            if ($highlightModuleName === name) {
-                $highlightModuleName = null;
-            }
-        }, 3000);
+    function clearSearchResults() {
+        clearTimeout(lazyIndexTimer);
+        filteredModules = [];
+        searchResults = [];
+        selectedIndex = 0;
+    }
+
+    $: {
+        const currentQuery = query;
+        const moduleCount = searchableModules.length;
+        void $settingSearchIndex;
+        void $spaceSeperatedNames;
+        if (currentQuery && moduleCount > 0) {
+            const lazyKey = `${currentQuery}::${moduleCount}`;
+            const shouldScheduleLazy = lazyKey !== lastLazyKey;
+            lastLazyKey = lazyKey;
+            filterModules(false, shouldScheduleLazy);
+        } else if (!currentQuery) {
+            lastLazyKey = "";
+            clearSearchResults();
+        }
+    }
+
+    function ensureTargetVisible(mod: Module) {
+        if (!matchesEngineFilter(mod.engine, $activeEngineFilter)) {
+            $activeEngineFilter = "all";
+            void setItem("clickgui.engineFilter", "all");
+        }
+        if ($enabledOnly && !mod.enabled) {
+            void setEnabledOnly(false);
+        }
+    }
+
+    function highlight(name: string, settingName?: string, settingPath?: string[]) {
+        const mod = modules.find(m => m.name === name);
+        if (mod) {
+            ensureTargetVisible(mod);
+        }
+        triggerJumpHighlight(name, settingName, settingPath);
+    }
+
+    function jumpToResult(item: SearchResultItem | undefined, closeSearch = true) {
+        if (!item) return;
+        const now = Date.now();
+        if (item.id === lastJumpId && now - lastJumpTime < 120) {
+            return;
+        }
+        lastJumpId = item.id;
+        lastJumpTime = now;
+
+        if (item.kind === "setting") {
+            highlight(item.module.name, item.entry.settingName, item.entry.settingPath);
+        } else {
+            highlight(item.module.name);
+        }
+
+        if (closeSearch) {
+            query = "";
+            filteredModules = [];
+            searchResults = [];
+            selectedIndex = 0;
+            hasFocus = false;
+            searchInputElement?.blur();
+        }
+    }
+
+    async function selectResult(item: SearchResultItem | undefined) {
+        if (!item) return;
+        if (item.kind === "setting") {
+            jumpToResult(item, true);
+            return;
+        }
+        await toggleModule(item.module.name, !item.module.enabled);
+        jumpToResult(item, false);
     }
 
     function reset() {
-        filteredModules = [];
+        lastLazyKey = "";
+        clearSearchResults();
         query = "";
         $highlightModuleName = null;
+        $jumpHighlightTarget = null;
     }
 
-    function filterModules(resetIndex: boolean) {
+    function scheduleLazySettingIndex(
+        candidates: Module[],
+        engineFilter: EngineFilter,
+        pureQuery: string,
+    ) {
+        clearTimeout(lazyIndexTimer);
+        if (pureQuery.length < 2) return;
+
+        lazyIndexTimer = setTimeout(async () => {
+            if (destroyed || !query) return;
+            const toFetch: Module[] = [];
+            const queued = new Set<string>();
+
+            const enqueue = (mod: Module, limit: number) => {
+                if (toFetch.length >= limit) return;
+                if (
+                    queued.has(mod.name) ||
+                    hasIndexedModuleSettings(mod.name) ||
+                    inFlightSettingIndex.has(mod.name) ||
+                    attemptedSettingIndex.has(mod.name)
+                ) {
+                    return;
+                }
+                if (mod.hasSettings === false) return;
+                queued.add(mod.name);
+                toFetch.push(mod);
+            };
+
+            for (const mod of candidates) {
+                enqueue(mod, 6);
+            }
+            for (const mod of modules) {
+                if (toFetch.length >= 10) break;
+                if (mod.enabled && matchesEngineFilter(mod.engine, engineFilter)) {
+                    enqueue(mod, 10);
+                }
+            }
+
+            if (toFetch.length === 0) return;
+
+            const chunkSize = 4;
+            for (let i = 0; i < toFetch.length; i += chunkSize) {
+                if (destroyed || !query) return;
+                const chunk = toFetch.slice(i, i + chunkSize);
+                const resolved: Array<{
+                    moduleName: string;
+                    category: string;
+                    engine: Module["engine"];
+                    configurable: ConfigurableSetting | undefined;
+                }> = [];
+
+                await Promise.all(chunk.map(async (mod) => {
+                    inFlightSettingIndex.add(mod.name);
+                    attemptedSettingIndex.add(mod.name);
+                    try {
+                        const configurable = await getModuleSettings(mod.name);
+                        resolved.push({
+                            moduleName: mod.name,
+                            category: mod.category,
+                            engine: mod.engine,
+                            configurable,
+                        });
+                    } catch {
+                        // Do not retry failed modules within this session
+                    } finally {
+                        inFlightSettingIndex.delete(mod.name);
+                    }
+                }));
+
+                if (!destroyed && resolved.length > 0) {
+                    indexModuleSettingsBatch(resolved);
+                }
+            }
+        }, 120);
+    }
+
+    function filterModules(resetIndex: boolean, shouldScheduleLazy = true) {
         if (!query) {
-            reset();
+            clearSearchResults();
             return;
         }
 
@@ -117,17 +352,85 @@
         }
 
         const matchQuery = pureQuery.replaceAll(" ", "");
+        const tokens = pureQuery.split(/\s+/).filter(Boolean);
+        const spaced = $spaceSeperatedNames;
 
-        filteredModules = searchableModules.filter(({ raw }) => {
-            return matchesEngineFilter(raw.engine, engineFilter);
-        })
+        const enginePool = searchableModules.filter(({ raw }) => matchesEngineFilter(raw.engine, engineFilter));
+
+        const matchedModuleItems: ModuleSearchResult[] = enginePool
             .map(module => ({ module, rank: matchRank(module, matchQuery, pureQuery) }))
             .filter(({ rank }) => rank >= 0)
             .sort((a, b) => a.rank - b.rank || a.module.compactName.localeCompare(b.module.compactName))
-            .map(({ module }) => module.raw);
+            .map(({ module, rank }) => ({
+                kind: "module",
+                id: `mod:${module.raw.name}`,
+                module: module.raw,
+                categoryLabel: formatDisplayLabel(module.cleanCategory || "General", spaced),
+                moduleLabel: formatDisplayLabel(module.cleanName, spaced),
+                rank,
+            }));
+
+        filteredModules = matchedModuleItems.map(item => item.module);
+
+        const settingIndexMap = $settingSearchIndex;
+        const matchedSettingItems: SettingSearchResult[] = [];
+        if (pureQuery.length >= 2) {
+            for (const searchable of enginePool) {
+                const entries = settingIndexMap.get(searchable.raw.name);
+                if (!entries || entries.length === 0) continue;
+                for (const entry of entries) {
+                    const rank = matchSettingRank(searchable, entry, matchQuery, pureQuery, tokens);
+                    if (rank < 0) continue;
+                    matchedSettingItems.push({
+                        kind: "setting",
+                        id: `set:${searchable.raw.name}::${entry.settingPath.join(">")}`,
+                        module: searchable.raw,
+                        entry,
+                        categoryLabel: formatDisplayLabel(searchable.cleanCategory || "General", spaced),
+                        moduleLabel: formatDisplayLabel(searchable.cleanName, spaced),
+                        settingLabel: entry.settingPath.map(seg => formatDisplayLabel(seg, spaced)).join(" › "),
+                        rank,
+                    });
+                }
+            }
+            matchedSettingItems.sort((a, b) =>
+                a.rank - b.rank ||
+                a.moduleLabel.localeCompare(b.moduleLabel) ||
+                a.settingLabel.localeCompare(b.settingLabel)
+            );
+        }
+
+        const prioritizedSettings = matchedSettingItems.filter(item => item.rank === 9).slice(0, 12);
+        const regularSettings = matchedSettingItems.filter(item => item.rank > 9).slice(0, 24);
+        searchResults = [...prioritizedSettings, ...matchedModuleItems, ...regularSettings];
+
+        if (selectedIndex >= searchResults.length) {
+            selectedIndex = Math.max(0, searchResults.length - 1);
+        }
+
+        // Lazily index top matched modules (including first-token hits for "module setting" queries)
+        if (shouldScheduleLazy && pureQuery.length >= 2) {
+            let lazyCandidates = filteredModules.slice(0, 6);
+            if (lazyCandidates.length === 0 && tokens.length >= 2) {
+                const firstToken = tokens[0];
+                lazyCandidates = enginePool
+                    .map(module => ({ module, rank: matchRank(module, firstToken, firstToken) }))
+                    .filter(({ rank }) => rank >= 0)
+                    .sort((a, b) => a.rank - b.rank || a.module.compactName.localeCompare(b.module.compactName))
+                    .slice(0, 6)
+                    .map(({ module }) => module.raw);
+            }
+            scheduleLazySettingIndex(lazyCandidates, engineFilter, pureQuery);
+        }
+    }
+
+    function canFocusSearchShortcut(): boolean {
+        const active = document.activeElement;
+        return active === searchInputElement || !isTextEntry(active);
     }
 
     function focusSearch() {
+        hasFocus = true;
         if (searchInputElement) {
             searchInputElement.focus();
             if (searchInputElement instanceof HTMLInputElement) {
@@ -142,7 +445,7 @@
     }
 
     async function handleKeyDown(e: KeyboardKeyEvent) {
-        if ($antiCheatPanelOpen || $shortcutsOpen || !isClickGuiScreen(e.screen) || !isShown()) {
+        if ($antiCheatPanelOpen || $shortcutsOpen || $configsPanelOpen || !isClickGuiScreen(e.screen) || !isShown()) {
             return;
         }
 
@@ -152,37 +455,37 @@
                     focusSearch();
                     return;
                 }
-            } else if (e.key === "key.keyboard.f" && (e.mods & 2 || e.mods & 8)) {
+            } else if (
+                e.key === "key.keyboard.f" &&
+                (e.mods & 2 || e.mods & 8) &&
+                !(e.mods & 4) &&
+                canFocusSearchShortcut()
+            ) {
                 focusSearch();
                 return;
             }
         }
 
         // Result navigation (arrows, Enter, Tab) only while the search field itself has focus
-        if (filteredModules.length === 0 || e.action === 0 || document.activeElement !== searchInputElement) {
+        if (searchResults.length === 0 || e.action === 0 || document.activeElement !== searchInputElement) {
             return;
         }
 
         switch (e.key) {
             case "key.keyboard.down":
-                selectedIndex = (selectedIndex + 1) % filteredModules.length;
+                selectedIndex = (selectedIndex + 1) % searchResults.length;
                 break;
             case "key.keyboard.up":
                 selectedIndex =
-                    (selectedIndex - 1 + filteredModules.length) %
-                    filteredModules.length;
+                    (selectedIndex - 1 + searchResults.length) %
+                    searchResults.length;
                 break;
             case "key.keyboard.enter":
-                await toggleModule(
-                    filteredModules[selectedIndex].name,
-                    !filteredModules[selectedIndex].enabled,
-                );
+                await selectResult(searchResults[selectedIndex]);
                 break;
             case "key.keyboard.tab":
-                const m = filteredModules[selectedIndex]?.name;
-                if (m) {
-                    highlight(m);
-                }
+                suppressTabSwitch(250);
+                jumpToResult(searchResults[selectedIndex], true);
                 break;
         }
 
@@ -197,12 +500,11 @@
             e.preventDefault();
         }
         if (e.key === "Tab") {
-            if (filteredModules.length > 0) {
+            if (searchResults.length > 0) {
                 e.preventDefault();
-                const m = filteredModules[selectedIndex]?.name;
-                if (m) {
-                    highlight(m);
-                }
+                e.stopPropagation();
+                suppressTabSwitch(250);
+                jumpToResult(searchResults[selectedIndex], true);
             }
         }
         if (e.key === "Escape") {
@@ -215,31 +517,31 @@
         const mod = modules.find(m => m.name === name);
         if (mod) {
             mod.enabled = enabled;
-            filterModules(false);
+            filterModules(false, false);
         }
         try {
             const actual = await setModuleEnabled(name, enabled);
             if (mod && actual !== enabled) {
                 mod.enabled = actual;
-                filterModules(false);
+                filterModules(false, false);
             }
             updateInterconnectModuleState(name, actual);
         } catch (e) {
             if (mod) {
                 mod.enabled = !enabled;
-                filterModules(false);
+                filterModules(false, false);
             }
             console.error("Failed to toggle module", e);
         }
     }
 
     function setFilterPrefix(prefix: string) {
+        selectedIndex = 0;
         if (query?.trim().toLowerCase().startsWith(prefix.toLowerCase())) {
             query = "";
         } else {
             query = `${prefix} `;
         }
-        filterModules(true);
         if (searchInputElement) {
             searchInputElement.focus();
         }
@@ -249,7 +551,7 @@
         if (!searchContainerElement?.contains(e.target as Node)) {
             hasFocus = false;
             if (!query) {
-                reset();
+                clearSearchResults();
             }
         }
     }
@@ -259,12 +561,16 @@
     }
 
     function handleWindowKeyDown(e: KeyboardEvent) {
-        if ($antiCheatPanelOpen || $shortcutsOpen || !isShown()) return;
+        if ($antiCheatPanelOpen || $shortcutsOpen || $configsPanelOpen || !isShown()) return;
         const isSlash = e.key === "/";
-        const isCtrlF = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f";
+        const isCtrlF = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f";
 
         if (isCtrlF) {
+            if (!canFocusSearchShortcut()) {
+                return;
+            }
             e.preventDefault();
+            e.stopPropagation();
             focusSearch();
             return;
         }
@@ -292,12 +598,22 @@
     }
 
     onMount(async () => {
-        const clickGuiSettings = await getModuleSettings("ClickGUI");
-        applyValues(clickGuiSettings);
+        try {
+            const clickGuiSettings = await getModuleSettings("ClickGUI");
+            if (destroyed) return;
+            applyValues(clickGuiSettings);
 
-        if (autoFocus && !$antiCheatPanelOpen && !$shortcutsOpen) {
-            searchInputElement.focus();
+            if (autoFocus && !$antiCheatPanelOpen && !$shortcutsOpen && !$configsPanelOpen) {
+                searchInputElement?.focus();
+            }
+        } catch {
+            // Ignore transient fetch errors during mount
         }
+    });
+
+    onDestroy(() => {
+        destroyed = true;
+        clearTimeout(lazyIndexTimer);
     });
 
     listen("moduleToggle", (e: ModuleToggleEvent) => {
@@ -308,7 +624,9 @@
         mod.enabled = e.enabled;
 
         // Refilter modules to update enabled state
-        filterModules(false);
+        if (query) {
+            filterModules(false, false);
+        }
     });
 
     listen("keyboardKey", handleKeyDown);
@@ -327,7 +645,7 @@
         class:has-focus={hasFocus}
         bind:this={searchContainerElement}
         on:mouseenter={() => {
-            if (!$antiCheatPanelOpen && !$shortcutsOpen) hasFocus = true;
+            if (!$antiCheatPanelOpen && !$shortcutsOpen && !$configsPanelOpen) hasFocus = true;
         }}
         on:mouseleave={handleMouseOut}
 >
@@ -335,11 +653,11 @@
         <input
                 type="text"
                 class="search-input"
-                placeholder="Search modules…"
+                placeholder="Search modules & settings…"
                 spellcheck="false"
                 bind:value={query}
                 bind:this={searchInputElement}
-                on:input={() => filterModules(true)}
+                on:input={() => { selectedIndex = 0; }}
                 on:keydown={handleBrowserKeyDown}
         />
         {#if query}
@@ -349,6 +667,8 @@
                     title="Clear search (Esc)"
                     on:click={() => { reset(); searchInputElement?.focus(); }}
             >×</button>
+        {:else}
+            <kbd class="search-shortcut-hint" aria-hidden="true">{$os === "macos" ? "⌘F" : "Ctrl+F"}</kbd>
         {/if}
         <div class="search-filter-pills">
             <button type="button" class="filter-tag lb" class:active={query?.startsWith("@lb")} on:click={() => setFilterPrefix("@lb")}>@LB</button>
@@ -362,44 +682,65 @@
 
     {#if query}
         <div class="results">
-            {#if filteredModules.length > 0}
-                {#each filteredModules as {name, enabled, aliases, engine, isSmart}, index (name)}
-                    {@const fam = $interconnectFamilyMap.get(name.toLowerCase())}
+            {#if searchResults.length > 0}
+                {#each searchResults as item, index (item.id)}
+                    {@const fam = $interconnectFamilyMap.get(item.module.name.toLowerCase())}
                     <!-- svelte-ignore a11y-click-events-have-key-events -->
                     <!-- svelte-ignore a11y-no-static-element-interactions -->
                     <div
                             class="result"
-                            class:enabled
-                            on:click={() => toggleModule(name, !enabled)}
-                            on:contextmenu|preventDefault={() => highlight(name)}
+                            class:enabled={item.module.enabled}
+                            class:setting-result={item.kind === "setting"}
+                            on:click={() => selectResult(item)}
+                            on:contextmenu|preventDefault={() => jumpToResult(item, true)}
                             class:selected={selectedIndex === index}
                             bind:this={resultElements[index]}
                     >
-                        <div class="module-name">
-                            <EngineBadge {engine}/>
-                            {#if isSmart}
-                                <span class="search-smart-badge" title="Dynamically managed by SmartUtility / SmartVisuals">SMART</span>
-                            {/if}
-                            <span class="module-label">{$spaceSeperatedNames ? convertToSpacedString(name.replace(' - Meteor', '').replace(' - Wurst', '')) : name.replace(' - Meteor', '').replace(' - Wurst', '')}</span>
-                            {#if fam}
-                                <span
-                                        class="search-interconnect-badge"
-                                        class:multi-active={fam.multiDeploy && fam.activeCount > 1}
-                                        title="Interconnected family: {fam.displayName} ({fam.activeCount}/{fam.members.length} engines active)"
-                                >
-                                    LINK {fam.activeCount}/{fam.members.length}
+                        <div class="result-main">
+                            <div class="module-name">
+                                <EngineBadge engine={item.module.engine}/>
+                                {#if item.kind === "setting"}
+                                    <span class="search-setting-badge">SETTING</span>
+                                {:else if item.module.isSmart}
+                                    <span class="search-smart-badge" title="Dynamically managed by SmartUtility / SmartVisuals">SMART</span>
+                                {/if}
+                                <span class="result-breadcrumb">
+                                    <span class="crumb crumb-category">{item.categoryLabel}</span>
+                                    <span class="crumb-sep" aria-hidden="true">›</span>
+                                    <span class="crumb crumb-module">{item.moduleLabel}</span>
+                                    {#if item.kind === "setting"}
+                                        <span class="crumb-sep" aria-hidden="true">›</span>
+                                        <span class="crumb crumb-setting">{item.settingLabel}</span>
+                                    {/if}
                                 </span>
+                                {#if item.kind === "module" && fam}
+                                    <span
+                                            class="search-interconnect-badge"
+                                            class:multi-active={fam.multiDeploy && fam.activeCount > 1}
+                                            title="Interconnected family: {fam.displayName} ({fam.activeCount}/{fam.members.length} engines active)"
+                                    >
+                                        LINK {fam.activeCount}/{fam.members.length}
+                                    </span>
+                                {/if}
+                            </div>
+                            {#if item.kind === "module" && item.module.aliases.length > 0}
+                                <div class="aliases">
+                                    (aka {item.module.aliases.map(alias => formatDisplayLabel(alias, $spaceSeperatedNames)).join(", ")})
+                                </div>
                             {/if}
                         </div>
-                        <div class="aliases">
-                            {#if aliases.length > 0}
-                                (aka {aliases.map(name => $spaceSeperatedNames ? convertToSpacedString(name) : name).join(", ")})
-                            {/if}
-                        </div>
+                        <button
+                                type="button"
+                                class="result-jump-btn"
+                                title={item.kind === "setting" ? "Jump to setting" : "Locate in panel (Tab / Right-click)"}
+                                on:click|stopPropagation={() => jumpToResult(item, true)}
+                        >
+                            {item.kind === "setting" ? "Jump ↗" : "Locate"}
+                        </button>
                     </div>
                 {/each}
             {:else}
-                <div class="placeholder">No modules found</div>
+                <div class="placeholder">No modules or settings found</div>
             {/if}
         </div>
     {/if}
@@ -415,7 +756,7 @@
     background-color: color-mix(in srgb, var(--clickgui-search-background-color) 88%, transparent);
     backdrop-filter: blur(16px) saturate(170%);
     -webkit-backdrop-filter: blur(16px) saturate(170%);
-    width: 600px;
+    width: 648px;
     border-radius: 30px;
     overflow: hidden;
     border: 1px solid var(--glass-border-color);
@@ -465,13 +806,15 @@
     animation: resultsSlideDown 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 
     .result {
-      font-size: 15px;
-      padding: 9px 8px;
-      border-radius: 6px;
+      font-size: 13.5px;
+      padding: 8px 10px;
+      border-radius: 7px;
       transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
       cursor: pointer;
       display: grid;
-      grid-template-columns: max-content 1fr max-content;
+      grid-template-columns: 1fr max-content;
+      align-items: center;
+      gap: 10px;
 
       &:hover {
         background-color: rgba(255, 255, 255, 0.06);
@@ -479,8 +822,16 @@
       }
 
       &.selected {
-        background-color: color-mix(in srgb, var(--accent-color) 16%, transparent);
+        background-color: color-mix(in srgb, var(--accent-color) 18%, transparent);
+        box-shadow: inset 2px 0 0 var(--accent-color);
         padding-left: 12px;
+      }
+
+      .result-main {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
       }
 
       .module-name {
@@ -488,7 +839,57 @@
         transition: ease color 0.2s;
         display: flex;
         align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .result-breadcrumb {
+        display: inline-flex;
+        align-items: center;
         gap: 5px;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        flex: 1 1 auto;
+        mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 16px), transparent 100%);
+        -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 16px), transparent 100%);
+      }
+
+      .crumb-category {
+        font-size: 11px;
+        font-weight: 600;
+        color: color-mix(in srgb, var(--clickgui-text-dimmed-color) 82%, transparent);
+        flex-shrink: 0;
+      }
+
+      .crumb-sep {
+        font-size: 12px;
+        color: color-mix(in srgb, var(--accent-color) 68%, rgba(255, 255, 255, 0.25));
+        flex-shrink: 0;
+      }
+
+      .crumb-module {
+        font-weight: 600;
+        color: inherit;
+        flex-shrink: 0;
+      }
+
+      .crumb-setting {
+        font-weight: 600;
+        color: color-mix(in srgb, var(--accent-color) 42%, #f8f4ff);
+      }
+
+      .search-setting-badge {
+        font-size: 8px;
+        font-weight: 800;
+        letter-spacing: 0.4px;
+        padding: 1px 5px;
+        border-radius: 3px;
+        line-height: 1.3;
+        flex-shrink: 0;
+        background: color-mix(in srgb, var(--accent-color) 24%, transparent);
+        border: 1px solid color-mix(in srgb, var(--accent-color) 65%, transparent);
+        color: color-mix(in srgb, var(--accent-color) 35%, #f8f4ff);
       }
 
       .search-interconnect-badge {
@@ -496,7 +897,8 @@
         font-weight: 700;
         padding: 1px 4px;
         border-radius: 3px;
-        margin-left: 8px;
+        margin-left: 4px;
+        flex-shrink: 0;
         background: rgba(234, 179, 8, 0.18);
         border: 1px solid rgba(234, 179, 8, 0.45);
         color: #fde047;
@@ -514,8 +916,8 @@
         font-weight: 800;
         padding: 1px 4px;
         border-radius: 3px;
-        margin-right: 6px;
         line-height: 1.2;
+        flex-shrink: 0;
         background: rgba(0, 229, 255, 0.22);
         border: 1px solid rgba(0, 229, 255, 0.7);
         color: #00e5ff;
@@ -527,22 +929,50 @@
         }
       }
 
+      &.setting-result {
+        .crumb-module {
+          color: var(--clickgui-text-dimmed-color);
+          font-weight: 500;
+        }
+      }
+
       .aliases {
         color: var(--clickgui-search-alias-color);
-        margin-left: 10px;
+        font-size: 11px;
+        margin-left: 4px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
+      .result-jump-btn {
+        all: unset;
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 3px 8px;
+        border-radius: 5px;
+        color: var(--clickgui-search-hint-color);
+        border: 1px solid transparent;
+        opacity: 0;
+        transition: opacity 0.16s ease, color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
+        cursor: pointer;
+
+        &:hover {
+          color: #f8f4ff;
+          background-color: color-mix(in srgb, var(--accent-color) 28%, transparent);
+          border-color: color-mix(in srgb, var(--accent-color) 65%, transparent);
+        }
+      }
+
+      &:hover,
       &.selected {
-        padding-left: 10px;
-      }
-
-      &:hover {
         color: var(--clickgui-text-color);
 
-        &::after {
-          content: "Right-click to locate";
-          color: var(--clickgui-search-hint-color);
-          font-size: 12px;
+        .result-jump-btn {
+          opacity: 1;
+          color: color-mix(in srgb, var(--accent-color) 35%, #f8f4ff);
+          border-color: color-mix(in srgb, var(--accent-color) 38%, transparent);
+          background-color: color-mix(in srgb, var(--accent-color) 14%, transparent);
         }
       }
     }
@@ -606,6 +1036,21 @@
       color: var(--clickgui-text-color);
       background-color: rgba(255, 255, 255, 0.1);
     }
+  }
+
+  .search-shortcut-hint {
+    font-family: var(--font-mono, monospace);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: color-mix(in srgb, var(--clickgui-text-dimmed-color) 70%, transparent);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--glass-border-color);
+    border-radius: 4px;
+    padding: 2px 5px;
+    margin-right: 8px;
+    flex-shrink: 0;
+    user-select: none;
   }
 
   .search-filter-pills {

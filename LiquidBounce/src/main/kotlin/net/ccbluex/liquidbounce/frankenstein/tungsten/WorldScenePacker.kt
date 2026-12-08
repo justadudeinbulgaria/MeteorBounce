@@ -25,6 +25,7 @@ import net.ccbluex.liquidbounce.utils.world.respawnAnchorWorks
 import net.ccbluex.liquidbounce.utils.world.waterEvaporates
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.core.BlockPos
+import net.minecraft.core.registries.Registries
 import net.minecraft.tags.FluidTags
 import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.entity.Entity
@@ -33,6 +34,7 @@ import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal
 import net.minecraft.world.entity.item.PrimedTnt
+import net.minecraft.world.entity.monster.Creeper
 import net.minecraft.world.entity.monster.Shulker
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.entity.projectile.FireworkRocketEntity
@@ -46,7 +48,10 @@ import net.minecraft.world.entity.projectile.throwableitemprojectile.AbstractThr
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl
 import net.minecraft.world.entity.vehicle.boat.AbstractBoat
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.enchantment.EnchantmentHelper
+import net.minecraft.world.item.enchantment.Enchantments
 import net.minecraft.world.level.block.BedBlock
+import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.RespawnAnchorBlock
 import net.minecraft.world.level.block.piston.PistonMovingBlockEntity
 import net.minecraft.world.level.block.state.BlockState
@@ -74,6 +79,31 @@ data class SceneTelemetry(
     val uploadMicros: Int = 0,
 )
 
+/** Pre-sorted `(dx, dy, dz)` triples in ascending squared-distance order from `(0, 0, 0)`. */
+private val FLUID_SCAN_OFFSETS: IntArray = buildFluidScanOffsets(radiusXZ = 6, below = 3, above = 4)
+
+private fun buildFluidScanOffsets(radiusXZ: Int, below: Int, above: Int): IntArray {
+    val side = 2 * radiusXZ + 1
+    val total = (below + above + 1) * side * side
+    val coords = ArrayList<IntArray>(total)
+    for (dy in -below..above) {
+        for (dx in -radiusXZ..radiusXZ) {
+            for (dz in -radiusXZ..radiusXZ) {
+                coords.add(intArrayOf(dx, dy, dz))
+            }
+        }
+    }
+    coords.sortBy { it[0] * it[0] + it[1] * it[1] + it[2] * it[2] }
+    val packed = IntArray(total * 3)
+    for (i in coords.indices) {
+        val c = coords[i]
+        packed[i * 3] = c[0]
+        packed[i * 3 + 1] = c[1]
+        packed[i * 3 + 2] = c[2]
+    }
+    return packed
+}
+
 /**
  * Packs the dynamic 26.2 scene (world border, solid boats / shulkers / moving pistons, fluid currents,
  * cramming boxes, in-flight projectiles, explosives, nearby players) into the `WorldSceneHeader` blob
@@ -82,7 +112,7 @@ data class SceneTelemetry(
  * The `write*` functions are pure (unit-testable without a game); [packAndUpload] runs on the game thread
  * into a preallocated off-heap buffer, so a tick allocates nothing natively.
  */
-@Suppress("MagicNumber", "TooManyFunctions", "LongParameterList")
+@Suppress("MagicNumber", "TooManyFunctions", "LongParameterList", "LargeClass")
 object WorldScenePacker {
 
     const val HEADER_BYTES = 64L
@@ -124,15 +154,16 @@ object WorldScenePacker {
     const val EXPLOSIVE_PRIMED_TNT = 2
     const val EXPLOSIVE_RESPAWN_ANCHOR = 3
     const val EXPLOSIVE_BED = 4
+    const val EXPLOSIVE_CREEPER = 5
+
+    private const val CREEPER_NEAR_THREAT_RANGE = 8.0
+    private const val CREEPER_MAX_FUSE_TICKS = 30
 
     private const val COLLIDER_RANGE = 32.0
     private const val PUSH_RANGE = 8.0
     private const val PROJECTILE_RANGE = 64.0
     private const val EXPLOSIVE_RANGE = 24.0
     private const val PLAYER_RANGE = 64.0
-    private const val FLUID_RADIUS_XZ = 6
-    private const val FLUID_BELOW = 3
-    private const val FLUID_ABOVE = 4
     private const val BLOCK_EXPLOSIVE_RADIUS = 6
     private const val BLOCK_EXPLOSIVE_SCAN_INTERVAL = 10
     private const val MIN_PROJECTILE_SPEED_SQ = 0.0025
@@ -307,6 +338,34 @@ object WorldScenePacker {
     private var blockExplosives: List<BlockExplosive> = emptyList()
     private var blockScanTick = 0
 
+    internal fun fluidScanOffsetsCount(): Int = FLUID_SCAN_OFFSETS.size / 3
+
+    internal fun fluidScanOffsetAt(index: Int): Triple<Int, Int, Int> {
+        val base = index * 3
+        return Triple(FLUID_SCAN_OFFSETS[base], FLUID_SCAN_OFFSETS[base + 1], FLUID_SCAN_OFFSETS[base + 2])
+    }
+
+    /**
+     * Sorts [items] in ascending order of [distanceSq] and trims any entries beyond [maxCount]
+     * so fixed native buffer caps always preserve the closest threats/colliders/fluid cells.
+     */
+    internal fun <T> capByDistanceSq(
+        items: MutableList<T>,
+        maxCount: Int,
+        distanceSq: (T) -> Double,
+    ) {
+        if (maxCount <= 0) {
+            items.clear()
+            return
+        }
+        if (items.size > 1) {
+            items.sortBy(distanceSq)
+        }
+        if (items.size > maxCount) {
+            items.subList(maxCount, items.size).clear()
+        }
+    }
+
     internal class FluidCell(val x: Int, val y: Int, val z: Int, val flowX: Int, val flowZ: Int, val level: Int, val lava: Boolean)
 
     private class BlockExplosive(val pos: BlockPos, val kind: Int)
@@ -384,49 +443,78 @@ object WorldScenePacker {
             if (!entity.isAlive) continue
             val distSq = entity.distanceToSqr(self)
             if (distSq > PLAYER_RANGE * PLAYER_RANGE) continue
-            when {
-                entity is Projectile -> collectProjectile(entity, self, counts)
-                entity is EndCrystal || entity is PrimedTnt -> {
-                    if (distSq <= EXPLOSIVE_RANGE * EXPLOSIVE_RANGE && entityExplosives.size < MAX_EXPLOSIVES) {
-                        entityExplosives.add(entity)
-                    }
-                }
-                else -> collectBody(entity, self, vehicle, distSq)
-            }
+            collectSingleEntity(entity, self, vehicle, distSq)
+        }
+        capByDistanceSq(players, MAX_TRACKED_PLAYERS) { it.distanceToSqr(self) }
+        capByDistanceSq(colliders, MAX_COLLIDERS) { it.distanceToSqr(self) }
+        capByDistanceSq(pushers, MAX_PUSH_ENTITIES - 1) { it.distanceToSqr(self) }
+        capByDistanceSq(projectiles, MAX_PROJECTILES) { it.distanceToSqr(self) }
+        capByDistanceSq(entityExplosives, MAX_EXPLOSIVES) { it.distanceToSqr(self) }
+
+        for (proj in projectiles) {
+            if (isProjectileApproaching(proj, self)) counts.approaching++
         }
         // The local player pushes tracked players; simulations of self pass ignoreEntityId = self.id
         if (self.isPushable && pushers.size < MAX_PUSH_ENTITIES) pushers.add(self)
         return counts
     }
 
+    private fun collectSingleEntity(entity: Entity, self: Player, vehicle: Entity?, distSq: Double) {
+        when {
+            entity is Projectile -> collectProjectile(entity, self, distSq)
+            entity is EndCrystal || entity is PrimedTnt -> {
+                if (distSq <= EXPLOSIVE_RANGE * EXPLOSIVE_RANGE) {
+                    entityExplosives.add(entity)
+                }
+            }
+            entity is Creeper -> {
+                collectCreeperExplosive(entity, distSq)
+                collectBody(entity, self, vehicle, distSq)
+            }
+            else -> collectBody(entity, self, vehicle, distSq)
+        }
+    }
+
+    private fun collectCreeperExplosive(creeper: Creeper, distSq: Double) {
+        if (shouldPackCreeperExplosive(
+                isIgnited = creeper.isIgnited,
+                swellDir = creeper.swellDir,
+                swelling = creeper.getSwelling(0f),
+                distSq = distSq,
+            )
+        ) {
+            entityExplosives.add(creeper)
+        }
+    }
+
     private fun collectBody(entity: Entity, self: Player, vehicle: Entity?, distSq: Double) {
         if (entity === self) return
-        if (entity is Player && players.size < MAX_TRACKED_PLAYERS && !entity.isSpectator) {
+        if (entity is Player && !entity.isSpectator) {
             players.add(entity)
         }
         val solid = entity is AbstractBoat || entity is Shulker || entity.canBeCollidedWith(self)
-        if (solid && entity !== vehicle && distSq <= COLLIDER_RANGE * COLLIDER_RANGE &&
-            colliders.size < MAX_COLLIDERS
-        ) {
+        if (solid && entity !== vehicle && distSq <= COLLIDER_RANGE * COLLIDER_RANGE) {
             colliders.add(entity)
-        } else if (entity is LivingEntity && entity.isPushable && distSq <= PUSH_RANGE * PUSH_RANGE &&
-            pushers.size < MAX_PUSH_ENTITIES - 1
-        ) {
+        } else if (entity is LivingEntity && entity.isPushable && distSq <= PUSH_RANGE * PUSH_RANGE) {
             pushers.add(entity)
         }
     }
 
-    private fun collectProjectile(proj: Projectile, self: Player, counts: CollectedCounts) {
-        if (projectiles.size >= MAX_PROJECTILES || proj.owner === self || isNeverAThreat(proj)) return
+    private fun collectProjectile(proj: Projectile, self: Player, distSq: Double) {
+        if (proj.owner === self || isNeverAThreat(proj)) return
         val v = proj.deltaMovement
         val speedSq = v.lengthSqr()
         if (speedSq < MIN_PROJECTILE_SPEED_SQ || speedSq > MAX_PROJECTILE_SPEED_SQ) return
-        if (proj.distanceToSqr(self) > PROJECTILE_RANGE * PROJECTILE_RANGE) return
+        if (distSq > PROJECTILE_RANGE * PROJECTILE_RANGE) return
         projectiles.add(proj)
+    }
+
+    private fun isProjectileApproaching(proj: Projectile, self: Player): Boolean {
+        val v = proj.deltaMovement
         val toX = self.x - proj.x
         val toY = (self.y + 0.9) - proj.y
         val toZ = self.z - proj.z
-        if (toX * v.x + toY * v.y + toZ * v.z > -0.5) counts.approaching++
+        return toX * v.x + toY * v.y + toZ * v.z > -0.5
     }
 
     /** Stuck arrows, fishing hooks, fireworks (rocket boosts / crossbow rockets) and tridents flying home. */
@@ -443,19 +531,19 @@ object WorldScenePacker {
     }
 
     /**
-     * The fluid cells with a non-zero current around block ([bx], [by], [bz]), at most [MAX_FLUID_CELLS], in the
-     * order the scene uploads them. Shared with the prediction trace recorder so traces carry the live scene's cells.
+     * The fluid cells with a non-zero current around block ([bx], [by], [bz]), at most [MAX_FLUID_CELLS],
+     * ordered by ascending squared distance from `(bx, by, bz)` so cells nearest the player are never dropped.
+     * Shared with the prediction trace recorder so traces carry the live scene's cells.
      */
     internal fun scanFluidFlow(level: ClientLevel, bx: Int, by: Int, bz: Int, sink: (FluidCell) -> Unit) {
         val pos = BlockPos.MutableBlockPos()
-        val side = 2 * FLUID_RADIUS_XZ + 1
         var count = 0
-        // dy outermost, then dx, then dz, as the scene has always been packed
-        for (i in 0 until (FLUID_BELOW + FLUID_ABOVE + 1) * side * side) {
-            if (count >= MAX_FLUID_CELLS) return
-            val dz = i % side - FLUID_RADIUS_XZ
-            val dx = (i / side) % side - FLUID_RADIUS_XZ
-            val dy = i / (side * side) - FLUID_BELOW
+        var idx = 0
+        while (idx < FLUID_SCAN_OFFSETS.size && count < MAX_FLUID_CELLS) {
+            val dx = FLUID_SCAN_OFFSETS[idx]
+            val dy = FLUID_SCAN_OFFSETS[idx + 1]
+            val dz = FLUID_SCAN_OFFSETS[idx + 2]
+            idx += 3
             pos.set(bx + dx, by + dy, bz + dz)
             val fluid = level.getFluidState(pos)
             val cell = if (fluid.isEmpty) null else fluidCell(level, pos, fluid)
@@ -482,7 +570,7 @@ object WorldScenePacker {
             for (cz in cz0 - 1..cz0 + 1) {
                 val chunk = level.chunkSource.getChunk(cx, cz, false) ?: continue
                 for (be in chunk.blockEntities.values) {
-                    if (be !is PistonMovingBlockEntity || pistonBoxes.size >= 16) continue
+                    if (be !is PistonMovingBlockEntity) continue
                     val shape = be.getCollisionShape(level, be.blockPos)
                     if (shape.isEmpty) continue
                     val b = shape.bounds()
@@ -495,6 +583,12 @@ object WorldScenePacker {
                     )
                 }
             }
+        }
+        capByDistanceSq(pistonBoxes, 16) { box ->
+            val dx = (box[0] + box[3]) * 0.5 - self.x
+            val dy = (box[1] + box[4]) * 0.5 - self.y
+            val dz = (box[2] + box[5]) * 0.5 - self.z
+            dx * dx + dy * dy + dz * dz
         }
     }
 
@@ -509,7 +603,12 @@ object WorldScenePacker {
             pos.set(self.blockX + dx, self.blockY + dy, self.blockZ + dz)
             val kind = blockExplosiveKind(level.getBlockState(pos), bedsExplode, anchorsExplode)
             if (kind != 0) found.add(BlockExplosive(pos.immutable(), kind))
-            if (found.size >= MAX_EXPLOSIVES / 2) return found
+        }
+        capByDistanceSq(found, MAX_EXPLOSIVES / 2) { b ->
+            val dx = (b.pos.x + 0.5) - self.x
+            val dy = (b.pos.y + 0.5) - self.y
+            val dz = (b.pos.z + 0.5) - self.z
+            dx * dx + dy * dy + dz * dz
         }
         return found
     }
@@ -622,28 +721,84 @@ object WorldScenePacker {
         else -> THROWN
     }
 
+    internal fun shouldPackCreeperExplosive(
+        isIgnited: Boolean,
+        swellDir: Int,
+        swelling: Float,
+        distSq: Double,
+    ): Boolean {
+        if (distSq > EXPLOSIVE_RANGE * EXPLOSIVE_RANGE) return false
+        val fusing = isIgnited || swellDir > 0 || swelling > 0.05f
+        return fusing || distSq <= CREEPER_NEAR_THREAT_RANGE * CREEPER_NEAR_THREAT_RANGE
+    }
+
+    internal fun estimateCreeperFuseTicks(fusing: Boolean, swelling: Float): Int {
+        if (!fusing) return -1
+        return ((1.0f - swelling.coerceIn(0f, 1f)) * CREEPER_MAX_FUSE_TICKS)
+            .roundToInt()
+            .coerceIn(1, CREEPER_MAX_FUSE_TICKS)
+    }
+
+    private fun writeEntityExplosive(offset: Long, entity: Entity) {
+        when (entity) {
+            is PrimedTnt -> writeExplosive(
+                buf = sceneBuf,
+                offset = offset,
+                x = entity.x.toFloat(),
+                y = entity.y.toFloat(),
+                z = entity.z.toFloat(),
+                power = 4f,
+                fuseTicks = entity.fuse,
+                entityOrBlockId = entity.id,
+                kind = EXPLOSIVE_PRIMED_TNT,
+            )
+            is Creeper -> {
+                val swelling = entity.getSwelling(0f)
+                val fusing = entity.isIgnited || entity.swellDir > 0 || swelling > 0.05f
+                val power = entity.explosionRadius.toFloat() * (if (entity.isPowered) 2f else 1f)
+                writeExplosive(
+                    buf = sceneBuf,
+                    offset = offset,
+                    x = entity.x.toFloat(),
+                    y = entity.y.toFloat(),
+                    z = entity.z.toFloat(),
+                    power = power,
+                    fuseTicks = estimateCreeperFuseTicks(fusing, swelling),
+                    entityOrBlockId = entity.id,
+                    kind = EXPLOSIVE_CREEPER,
+                )
+            }
+            else -> writeExplosive(
+                buf = sceneBuf,
+                offset = offset,
+                x = entity.x.toFloat(),
+                y = entity.y.toFloat(),
+                z = entity.z.toFloat(),
+                power = 6f,
+                fuseTicks = -1,
+                entityOrBlockId = entity.id,
+                kind = EXPLOSIVE_END_CRYSTAL,
+            )
+        }
+    }
+
     private fun writeExplosives(start: Long, count: Int): Long {
         var cursor = start
         var written = 0
         for (e in entityExplosives) {
             if (written >= count) break
-            val isTnt = e is PrimedTnt
-            writeExplosive(
-                sceneBuf, cursor,
-                e.x.toFloat(), e.y.toFloat(), e.z.toFloat(),
-                power = if (isTnt) 4f else 6f,
-                fuseTicks = (e as? PrimedTnt)?.fuse ?: -1,
-                entityOrBlockId = e.id,
-                kind = if (isTnt) EXPLOSIVE_PRIMED_TNT else EXPLOSIVE_END_CRYSTAL,
-            )
+            writeEntityExplosive(cursor, e)
             cursor += EXPLOSIVE_BYTES
             written++
         }
         for (b in blockExplosives) {
             if (written >= count) break
             writeExplosive(
-                sceneBuf, cursor,
-                b.pos.x + 0.5f, b.pos.y + 0.5f, b.pos.z + 0.5f,
+                buf = sceneBuf,
+                offset = cursor,
+                x = b.pos.x + 0.5f,
+                y = b.pos.y + 0.5f,
+                z = b.pos.z + 0.5f,
                 power = 5f,
                 fuseTicks = -1,
                 entityOrBlockId = 0,
@@ -670,6 +825,8 @@ object WorldScenePacker {
      */
     fun observedSnapshot(p: Player, useOwnVelocity: Boolean = false): PlayerPhysicsSnapshot {
         val v = if (useOwnVelocity) p.deltaMovement else p.position().subtract(p.lastPos)
+        val rawSpeedAmp = p.getEffect(MobEffects.SPEED)?.amplifier ?: -1
+        val slownessAmp = p.getEffect(MobEffects.SLOWNESS)?.amplifier ?: -1
         return PlayerPhysicsSnapshot(
             x = p.x.toFloat(), y = p.y.toFloat(), z = p.z.toFloat(),
             vx = v.x.toFloat(), vy = v.y.toFloat(), vz = v.z.toFloat(),
@@ -681,6 +838,7 @@ object WorldScenePacker {
             touchingWater = p.isInWater,
             submergedWater = p.isUnderWater,
             swimming = p.isSwimming,
+            touchedLava = p.isInLava,
             horizCollision = p.horizontalCollision,
             vertCollision = p.verticalCollision,
             pose = when {
@@ -688,7 +846,7 @@ object WorldScenePacker {
                 p.isShiftKeyDown -> 1
                 else -> 0
             },
-            speedAmp = p.getEffect(MobEffects.SPEED)?.amplifier ?: -1,
+            speedAmp = rawSpeedAmp,
             jumpBoostAmp = p.getEffect(MobEffects.JUMP_BOOST)?.amplifier ?: -1,
             hasLeatherBoots = p.getItemBySlot(EquipmentSlot.FEET).`is`(Items.LEATHER_BOOTS),
             climbing = p.onClimbable(),
@@ -698,12 +856,72 @@ object WorldScenePacker {
             depthStrider = depthStriderOf(p),
             eyeHeight = p.eyeHeight,
             boostTicks = AttachedRockets.boostTicksOf(p),
+            jumpCooldown = if (useOwnVelocity) p.noJumpDelay.coerceIn(0, 255) else 0,
+            slownessAmp = slownessAmp,
+            swiftSneak = swiftSneakOf(p),
+            dolphinsGrace = p.hasEffect(MobEffects.DOLPHINS_GRACE),
+            usingItem = p.isUsingItem,
+            stuckFlags = stuckFlagsOf(p),
+            soulSpeed = soulSpeedOf(p),
         )
     }
 
     /** WATER_MOVEMENT_EFFICIENCY is `level / 3` per Depth Strider level; the kernel takes the level (0..3). */
     private fun depthStriderOf(p: Player): Int =
         (p.getAttributeValue(Attributes.WATER_MOVEMENT_EFFICIENCY) * 3.0).roundToInt().coerceIn(0, 3)
+
+    /** SNEAKING_SPEED base is 0.3, +0.15 per Swift Sneak level (0..3). */
+    private fun swiftSneakOf(p: Player): Int =
+        ((p.getAttributeValue(Attributes.SNEAKING_SPEED) - 0.3) / 0.15).roundToInt().coerceIn(0, 3)
+
+    /** Boots Soul Speed enchantment level (`0..3`), falling back to `MOVEMENT_EFFICIENCY` when active. */
+    private fun soulSpeedOf(p: Player): Int {
+        val fromEnchant = runCatching {
+            val reg = p.level().registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+            val holder = reg.getOrThrow(Enchantments.SOUL_SPEED)
+            EnchantmentHelper.getItemEnchantmentLevel(holder, p.getItemBySlot(EquipmentSlot.FEET))
+        }.getOrDefault(0)
+        if (fromEnchant > 0) return fromEnchant.coerceIn(0, 3)
+        return (p.getAttributeValue(Attributes.MOVEMENT_EFFICIENCY) * 3.0).roundToInt().coerceIn(0, 3)
+    }
+
+    internal fun classifyStuckFlags(
+        stuckX: Double,
+        stuckY: Double,
+        stuckZ: Double,
+        inCobweb: Boolean = false,
+        inBerryBush: Boolean = false,
+        inPowderSnow: Boolean = false,
+    ): Int {
+        var flags = 0
+        if (stuckX * stuckX + stuckY * stuckY + stuckZ * stuckZ > 1.0e-7) {
+            when {
+                stuckY <= 0.30 -> flags = flags or TungstenAbi.PEF_STUCK_WEB
+                stuckY >= 1.20 -> flags = flags or TungstenAbi.PEF_STUCK_POWDER
+                stuckX <= 0.85 && stuckY <= 0.85 -> flags = flags or TungstenAbi.PEF_STUCK_BERRY
+            }
+        }
+        if (inCobweb) flags = flags or TungstenAbi.PEF_STUCK_WEB
+        if (inBerryBush) flags = flags or TungstenAbi.PEF_STUCK_BERRY
+        if (inPowderSnow) flags = flags or TungstenAbi.PEF_STUCK_POWDER
+        return flags
+    }
+
+    internal fun stuckFlagsOf(p: Player): Int {
+        val s = p.stuckSpeedMultiplier
+        val feetPos = p.blockPosition()
+        val level = p.level()
+        val feetBlock = level.getBlockState(feetPos).block
+        val headBlock = level.getBlockState(feetPos.above()).block
+        return classifyStuckFlags(
+            stuckX = s.x,
+            stuckY = s.y,
+            stuckZ = s.z,
+            inCobweb = feetBlock === Blocks.COBWEB || headBlock === Blocks.COBWEB,
+            inBerryBush = feetBlock === Blocks.SWEET_BERRY_BUSH || headBlock === Blocks.SWEET_BERRY_BUSH,
+            inPowderSnow = feetBlock === Blocks.POWDER_SNOW,
+        )
+    }
 
     /** WASD / jump / sprint / sneak inferred from motion (`SimulatedPlayerInput.guessInput`). */
     fun guessedControl(p: Player): NativeControlInput {

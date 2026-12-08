@@ -44,8 +44,8 @@ internal object TakeoffClimb {
     private val STEEP_PITCHES = listOf(-30f, -45f, -60f, -75f)
     private const val HALF = Hitbox.SIZE / 2
 
-    /** Whether take-offs in this dimension climb out (the Nether's roof keeps its own take-off) */
-    fun climbs(profile: DimensionFlightProfile): Boolean = !profile.dimensionKey.endsWith("the_nether")
+    /** Whether take-offs in this dimension climb out (open-sky profiles including Overworld, End, and Nether roof) */
+    fun climbs(profile: DimensionFlightProfile): Boolean = profile.openSky
 
     /**
      * The climb's look this tick ([sinceDeploy]: ticks since the elytra opened), firing a rocket when none burns;

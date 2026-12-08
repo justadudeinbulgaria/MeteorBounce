@@ -60,15 +60,19 @@ import net.ccbluex.liquidbounce.frankenstein.modules.ModuleAutoSign
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleAutoTotem
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleBlocker
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleBowPop
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleEnchantPredictor
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleFastLatency
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleGoalPlanner
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleHoleSnap
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleJesus
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleOpSec
 import net.ccbluex.liquidbounce.frankenstein.modules.ModulePistonAura
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleThunderCrystal
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleSmartProfiles
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleSmartAutomation
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleSmartUtility
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleSmartVisuals
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleSurvivalSupervisor
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleVeinMiner
 import net.ccbluex.liquidbounce.features.module.modules.combat.ModuleAutoClicker
 import net.ccbluex.liquidbounce.features.module.modules.world.automobheal.AutoMobHeal
@@ -765,6 +769,10 @@ object ModuleManager : EventListener, Collection<ClientModule> by modules {
             ModuleSmartProfiles,
             ModuleSmartUtility,
             ModuleSmartAutomation,
+            ModuleSurvivalSupervisor,
+            ModuleEnchantPredictor,
+            ModuleGoalPlanner,
+            ModuleOpSec,
             ModuleBaritone,
 
             // ThunderHack-Recode HvH and PvP modules & optimizations

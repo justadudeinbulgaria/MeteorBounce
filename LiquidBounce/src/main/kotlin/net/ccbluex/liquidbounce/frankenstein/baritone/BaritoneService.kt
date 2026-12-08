@@ -23,6 +23,7 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RuleOverrides
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.cruise.CruiseCounters
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import baritone.api.BaritoneAPI
 import baritone.api.IBaritone
@@ -78,6 +79,8 @@ object BaritoneService : EventListener {
 
     const val OWNER_USER = "user"
 
+    private const val OPSEC_LOCK_ERROR =
+        "blocked by OpSec Hardened-AC lock (run .mb opsec override on to unlock)"
     private const val FAILURE_SHOWN_MS = 10_000L
 
     /** displayName0() of Meteor's pause process in BaritonePathManager */
@@ -220,6 +223,7 @@ object BaritoneService : EventListener {
         allowSmartUpgrade: Boolean = true,
         walkOnly: Boolean = false,
     ): Boolean {
+        if (OpSecHardenedLock.isLocked) return fail("goto", OPSEC_LOCK_ERROR)
         if (!walkOnly && allowSmartUpgrade && ModuleBaritone.SmartSettings.autoUpgradeGoto &&
             owner in USER_OWNERS && SmartAutomation.allows(SmartFeature.SMART_TRAVEL)
         ) {
@@ -242,8 +246,10 @@ object BaritoneService : EventListener {
         }
     }
 
-    fun smartTravel(goal: BaritoneGoal, owner: String = OWNER_USER): Boolean =
-        SmartTravelCoordinator.travel(goal, owner)
+    fun smartTravel(goal: BaritoneGoal, owner: String = OWNER_USER): Boolean {
+        if (OpSecHardenedLock.isLocked) return fail("smartTravel", OPSEC_LOCK_ERROR)
+        return SmartTravelCoordinator.travel(goal, owner)
+    }
 
     /** [count] 0 mines until stopped. [blocks] are block ids such as "diamond_ore". */
     fun mine(blocks: List<String>, count: Int, owner: String = OWNER_USER): Boolean {
@@ -276,6 +282,7 @@ object BaritoneService : EventListener {
     /** Flies to (x, z) with an elytra (Baritone's elytra autopilot; needs an elytra and fireworks). */
     fun elytra(x: Int, z: Int, owner: String = OWNER_USER, targetY: Int? = null): Boolean {
         lastActionError = null
+        if (OpSecHardenedLock.isLocked) return fail("elytra", OPSEC_LOCK_ERROR)
         if (owner in USER_OWNERS) takeOver()
         ElytraPilot.start(x, z, owner, targetY)?.let { return fail("elytra", it) }
         // Only once the flight has started: stop stale ground/boat/Tungsten/walkOnly state
@@ -368,6 +375,7 @@ object BaritoneService : EventListener {
 
     /** Plans the current segment again, when that is safe (not mid-jump) */
     fun replanIfSafe() {
+        if (OpSecHardenedLock.isLocked) return
         if (available) runCatching { Api.replanIfSafe() }
     }
 
@@ -392,9 +400,13 @@ object BaritoneService : EventListener {
         crossinline action: () -> Boolean
     ): Boolean {
         lastActionError = null
-        if (!available) return fail(name, status.unavailableReason ?: "unavailable")
-        if (mc.player == null) return fail(name, "not in a world")
-        validate()?.let { return fail(name, it) }
+        val refusal = when {
+            OpSecHardenedLock.isLocked -> OPSEC_LOCK_ERROR
+            !available -> status.unavailableReason ?: "unavailable"
+            mc.player == null -> "not in a world"
+            else -> validate()
+        }
+        if (refusal != null) return fail(name, refusal)
         // Only a task that is going to start may switch off the modules driving Baritone
         if (owner in USER_OWNERS) takeOver()
 
@@ -587,6 +599,12 @@ object BaritoneService : EventListener {
         val base = snapshot()
         rawProcess = base.process
         status = withPilot(base)
+        if (OpSecHardenedLock.isLocked) {
+            if (queue.isRunning) queue.stop()
+            if (base.isActive || status.isActive || baritoneElytraActive()) {
+                stop("opsec")
+            }
+        }
         BaritoneEvents.onSnapshot(old, status)
     }
 

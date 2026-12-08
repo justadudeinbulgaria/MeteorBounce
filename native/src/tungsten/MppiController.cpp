@@ -59,6 +59,8 @@ inline void buildTrajectoryRef(
     const float* corridorXYZ,
     int32_t count,
     float curX, float curY, float curZ,
+    float curSpeed,
+    uint32_t horizonTicks,
     const MppiConfig& cfg,
     bool hasArrows,
     TrajectoryRef& ref
@@ -68,6 +70,16 @@ inline void buildTrajectoryRef(
     ref.originY = detail::fastFloor(curY);
     ref.originZ = detail::fastFloor(curZ);
     ref.minSafeY = cfg.minSafeY;
+
+    // Scale chunk window radius cleanly for high-speed Boat/Elytra horizons so 64-tick rollouts
+    // never fly out of the mirrored window into unmirrored fake air.
+    float maxReach = std::max(0.6f, curSpeed) * static_cast<float>(horizonTicks) + 16.0f;
+    if (cfg.mode == RolloutMode::BOAT) {
+        maxReach = std::max(1.5f, curSpeed * 1.15f + 0.5f) * static_cast<float>(horizonTicks) + 16.0f;
+    } else if (cfg.mode == RolloutMode::ELYTRA) {
+        maxReach = std::max(1.8f, curSpeed * 1.1f + 0.3f) * static_cast<float>(horizonTicks) + 16.0f;
+    }
+    ref.chunkRadius = std::clamp<int32_t>(static_cast<int32_t>(std::ceil(maxReach / 16.0f)) + 1, 4, 12);
 
     if (corridorXYZ != nullptr && count >= 1) {
         const int32_t n = std::min<int32_t>(count, static_cast<int32_t>(MAX_REF_POLYLINE_POINTS));
@@ -185,14 +197,15 @@ inline void populateAnchors(
     const void* currentState,
     const TrajectoryRef& ref,
     const MppiConfig& cfg,
-    bool hasArrows
+    bool hasArrows,
+    bool onClimbable
 ) noexcept {
     const uint32_t anchorCount = std::min<uint32_t>(K, 16u);
     if (anchorCount == 0) return;
 
     const bool suppressPlayerPitch =
         (cfg.mode == RolloutMode::PLAYER) &&
-        ((static_cast<const PlayerSimState*>(currentState)->flags & PSF_SWIMMING) == 0u);
+        ((static_cast<const PlayerSimState*>(currentState)->flags & (PSF_SWIMMING | PSF_TOUCHING_WATER | PSF_GLIDING)) == 0u);
 
     // Anchor 0: warm-started nominal sequence
     for (uint32_t t = 0; t < H; ++t) {
@@ -205,9 +218,11 @@ inline void populateAnchors(
 
     if (cfg.mode == RolloutMode::PLAYER) {
         const auto& ps = *static_cast<const PlayerSimState*>(currentState);
+        const bool inWater = (ps.flags & (PSF_TOUCHING_WATER | PSF_SWIMMING)) != 0u;
         float lx = ref.goalX, ly = ref.goalY, lz = ref.goalZ;
         sampleLookaheadPoint(ref, ps.x, ps.y, ps.z, 3.8f, lx, ly, lz);
         const float desiredYaw = yawTowardXZ(ps.x, ps.z, lx, lz);
+        const float desiredPitch = std::clamp(pitchTowardXYZ(ps.x, ps.y, ps.z, lx, ly, lz), -65.0f, 65.0f);
         const float yawErr = shortestAngleDeg(ps.yaw, desiredYaw);
         const float lockRad = (desiredYaw - ps.yaw) * detail::DEG_TO_RAD_F;
         const float fwdComp = std::cos(lockRad);
@@ -215,17 +230,36 @@ inline void populateAnchors(
 
         // Anchor 1: analytical pursuit (with horizon-aware goal braking inside 6.5m when on target Y level)
         float simYaw = ps.yaw;
+        float simPitch = ps.pitch;
         float sim1X = ps.x, sim1Z = ps.z;
         float sim1Vx = ps.vx, sim1Vz = ps.vz;
         const float remGoalDist = std::hypot(ref.goalX - ps.x, ref.goalZ - ps.z);
-        const bool anchor1GoalBrake = !cfg.lockYaw && !hasArrows && remGoalDist > 0.08f &&
-                                      remGoalDist < 6.5f && std::abs(ref.goalY - ps.y) < 0.65f;
+        const bool anchor1GoalBrake = !cfg.lockYaw && !hasArrows && !inWater && !onClimbable &&
+                                      remGoalDist > 0.08f && remGoalDist < 6.5f && std::abs(ref.goalY - ps.y) < 0.65f;
         for (uint32_t t = 0; t < H; ++t) {
             ControlInput u{};
             if (cfg.lockYaw) {
                 u.forward = (fwdComp > 0.35f) ? 1 : ((fwdComp < -0.35f) ? -1 : 0);
                 u.strafe = (rightComp > 0.35f) ? 1 : ((rightComp < -0.35f) ? -1 : 0);
                 if (cfg.allowSprint && u.forward > 0) u.flags |= CI_SPRINT;
+            } else if (inWater) {
+                const float remErr = shortestAngleDeg(simYaw, desiredYaw);
+                u.yawDelta = std::clamp(remErr * 0.45f, -24.0f, 24.0f);
+                u.pitchDelta = std::clamp((desiredPitch - simPitch) * 0.45f, -15.0f, 15.0f);
+                u.forward = 1;
+                if (cfg.allowSprint) u.flags |= CI_SPRINT;
+                if (ly > ps.y + 0.35f && cfg.allowJump) u.flags |= CI_JUMP;
+                else if (ly < ps.y - 0.35f && (t < 6u || (ps.flags & PSF_SUBMERGED_WATER) == 0u)) u.flags |= CI_SNEAK;
+                simPitch = std::clamp(simPitch + u.pitchDelta, -90.0f, 90.0f);
+            } else if (onClimbable && std::abs(ref.goalY - ps.y) > 0.45f) {
+                const float remErr = shortestAngleDeg(simYaw, desiredYaw);
+                u.yawDelta = std::clamp(remErr * 0.35f, -18.0f, 18.0f);
+                if (ref.goalY > ps.y + 0.45f) {
+                    u.forward = (remGoalDist > 0.35f) ? 1 : 0;
+                    if (cfg.allowJump) u.flags |= CI_JUMP;
+                } else {
+                    u.forward = 0;
+                }
             } else if (anchor1GoalBrake) {
                 const float rem = std::hypot(ref.goalX - sim1X, ref.goalZ - sim1Z);
                 const float goalYaw = (rem > 0.08f) ? yawTowardXZ(sim1X, sim1Z, ref.goalX, ref.goalZ) : simYaw;
@@ -286,7 +320,7 @@ inline void populateAnchors(
         for (uint32_t d = 0; d < 8 && (2u + d) < anchorCount; ++d) {
             // Fast-pivot-and-sprint anchor on d == 7 (Anchor 9) during normal ground travel (>= 2.0m):
             // breaks 180-deg symmetry opposite Anchor 1 (-35 deg/tick) with forward = 0 until aligned!
-            if (d == 7 && !cfg.lockYaw && !hasArrows && remGoalDist >= 2.0f) {
+            if (d == 7 && !cfg.lockYaw && !hasArrows && !inWater && !onClimbable && remGoalDist >= 2.0f) {
                 float simYaw9 = ps.yaw;
                 for (uint32_t t = 0; t < H; ++t) {
                     ControlInput u{};
@@ -313,8 +347,8 @@ inline void populateAnchors(
             // Horizon-aware (< 6.5m) straight arrival & braking anchors:
             // - d == 6: walk-then-sneak-brake kinematically timed for sub-block precision
             // - d == 7: when overshot (> 115 deg behind within 2.0m), back-step then sneak-brake
-            if (((d == 6 && remGoalDist < 6.5f) ||
-                 (d == 7 && remGoalDist < 2.0f && std::abs(yawErr) > 115.0f)) &&
+            if (((d == 6 && !inWater && !onClimbable && remGoalDist < 6.5f) ||
+                 (d == 7 && !inWater && !onClimbable && remGoalDist < 2.0f && std::abs(yawErr) > 115.0f)) &&
                 !cfg.lockYaw && !hasArrows && remGoalDist > 0.08f) {
                 if (d == 6) {
                     float simX = ps.x, simZ = ps.z;
@@ -385,12 +419,69 @@ inline void populateAnchors(
             }
         }
 
-        // Anchors 10..15: steered sprint-jumps (t=0, t=2, t=4), left/right obstacle bypass arcs (Review Focus #1!), sneak brake
+        // Anchors 10..15: water swim-rise/dive, ladder climb/descend, or ground sprint-jumps & bypass arcs
         for (uint32_t a = 10; a < anchorCount; ++a) {
             float simYaw = ps.yaw;
+            float simPitch = ps.pitch;
             for (uint32_t t = 0; t < H; ++t) {
                 ControlInput u{};
-                if (a == 10 || (!cfg.lockYaw && !hasArrows && (a == 13 || a == 14))) {
+                if (inWater && (a == 10 || a == 13 || a == 14 || a == 15)) {
+                    const float remErr = shortestAngleDeg(simYaw, desiredYaw);
+                    if (!cfg.lockYaw) u.yawDelta = std::clamp(remErr * 0.45f, -24.0f, 24.0f);
+                    if (a == 10) {
+                        // Swim-rise: pitch up + continuous jump + sprint forward
+                        u.forward = 1;
+                        if (!cfg.lockYaw) u.pitchDelta = std::clamp((-35.0f - simPitch) * 0.45f, -16.0f, 16.0f);
+                        if (cfg.allowSprint) u.flags |= CI_SPRINT;
+                        if (cfg.allowJump) u.flags |= CI_JUMP;
+                    } else if (a == 13) {
+                        // Swim-dive: sneak first ticks to submerge below surface, then sprint-dive along downward pitch
+                        const float diveP = std::max(desiredPitch, 42.0f);
+                        u.forward = 1;
+                        if (!cfg.lockYaw) u.pitchDelta = std::clamp((diveP - simPitch) * 0.45f, -16.0f, 16.0f);
+                        if (t < 6u) {
+                            u.flags |= CI_SNEAK;
+                        } else if (cfg.allowSprint) {
+                            u.flags |= CI_SPRINT;
+                        }
+                    } else if (a == 14) {
+                        // Continuous sneak-sink dive + forward
+                        u.forward = 1;
+                        if (!cfg.lockYaw) u.pitchDelta = std::clamp((48.0f - simPitch) * 0.45f, -16.0f, 16.0f);
+                        u.flags |= CI_SNEAK;
+                    } else {
+                        // Anchor 15 in water: pure vertical sink (dive) or rise (tread)
+                        u.forward = 0;
+                        if (!cfg.lockYaw) u.pitchDelta = std::clamp((desiredPitch - simPitch) * 0.45f, -16.0f, 16.0f);
+                        if (ly < ps.y - 0.25f) u.flags |= CI_SNEAK;
+                        else if (cfg.allowJump) u.flags |= CI_JUMP;
+                    }
+                    simYaw = detail::wrapDegreesF(simYaw + u.yawDelta);
+                    simPitch = std::clamp(simPitch + u.pitchDelta, -90.0f, 90.0f);
+                } else if (onClimbable && !inWater && (a == 10 || a == 13 || a == 14 || a == 15)) {
+                    if (a == 10) {
+                        // Forward ladder climb (also steps off top of ladder onto ledge)
+                        const float remErr = shortestAngleDeg(simYaw, desiredYaw);
+                        if (!cfg.lockYaw) u.yawDelta = std::clamp(remErr * 0.35f, -18.0f, 18.0f);
+                        u.forward = 1;
+                        if (cfg.allowJump) u.flags |= CI_JUMP;
+                        simYaw = detail::wrapDegreesF(simYaw + u.yawDelta);
+                    } else if (a == 13) {
+                        // Pure vertical ladder climb straight up without horizontal drift
+                        u.forward = 0;
+                        if (cfg.allowJump) u.flags |= CI_JUMP;
+                    } else if (a == 14) {
+                        // Controlled ladder descend then sneak-hold near target Y
+                        const float dropNeed = std::max(0.0f, ps.y - ref.goalY);
+                        const uint32_t descTicks = static_cast<uint32_t>(dropNeed / 0.147f);
+                        u.forward = 0;
+                        if (t >= descTicks) u.flags |= CI_SNEAK;
+                    } else {
+                        // Anchor 15: ladder sneak-hold
+                        u.forward = 0;
+                        u.flags = CI_SNEAK;
+                    }
+                } else if (a == 10 || (!cfg.lockYaw && !hasArrows && (a == 13 || a == 14))) {
                     // Steered sprint-jump at t=0 (a=10), t=2 (a=13), t=4 (a=14)
                     const uint32_t jTick = (a == 10) ? 0u : ((a == 13) ? 2u : 4u);
                     if (cfg.lockYaw) {
@@ -556,18 +647,22 @@ int32_t TungstenMppiController::step(
     }
 
     float curX = 0.0f, curY = 0.0f, curZ = 0.0f;
+    float curSpeed = 0.0f;
     size_t stateStride = sizeof(PlayerSimState);
     if (cfg.mode == RolloutMode::PLAYER) {
         const auto& s = *static_cast<const PlayerSimState*>(currentState);
         curX = s.x; curY = s.y; curZ = s.z;
+        curSpeed = std::sqrt(s.vx * s.vx + s.vy * s.vy + s.vz * s.vz);
         stateStride = sizeof(PlayerSimState);
     } else if (cfg.mode == RolloutMode::BOAT) {
         const auto& s = *static_cast<const BoatSimState*>(currentState);
         curX = s.x; curY = s.y; curZ = s.z;
+        curSpeed = std::sqrt(s.vx * s.vx + s.vy * s.vy + s.vz * s.vz);
         stateStride = sizeof(BoatSimState);
     } else {
         const auto& s = *static_cast<const ElytraSimState*>(currentState);
         curX = s.x; curY = s.y; curZ = s.z;
+        curSpeed = std::sqrt(s.vx * s.vx + s.vy * s.vy + s.vz * s.vz);
         stateStride = sizeof(ElytraSimState);
     }
 
@@ -579,7 +674,7 @@ int32_t TungstenMppiController::step(
     TrajectoryRef ref{};
     const bool sceneHasProjectiles = (scene != nullptr && scene->projectileCount() > 0u);
     const bool anyProjectiles = (dView.projectileCount > 0u) || sceneHasProjectiles;
-    buildTrajectoryRef(refCorridorXYZ, refPointCount, curX, curY, curZ, cfg, anyProjectiles, ref);
+    buildTrajectoryRef(refCorridorXYZ, refPointCount, curX, curY, curZ, curSpeed, H, cfg, anyProjectiles, ref);
 
     seqScratch_.resize(static_cast<size_t>(K) * H);
     costScratch_.assign(K, LETHAL_ROLLOUT_COST);
@@ -595,6 +690,8 @@ int32_t TungstenMppiController::step(
     bool playerCleanGroundNav = false;
     bool playerSuppressPitch = false;
     bool playerAnchor9Pivot = false;
+    bool playerInWater = false;
+    bool playerOnClimbable = false;
     if (cfg.mode == RolloutMode::PLAYER) {
         const auto& ps = *static_cast<const PlayerSimState*>(currentState);
         float lx = ref.goalX, ly = ref.goalY, lz = ref.goalZ;
@@ -604,9 +701,16 @@ int32_t TungstenMppiController::step(
         const bool groundedWallStuck = ((ps.flags & PSF_HORIZ_COLLISION) != 0u) &&
                                        ((ps.flags & PSF_ON_GROUND) != 0u) &&
                                        (std::hypot(ps.vx, ps.vz) < 0.03f);
-        playerCleanGroundNav = !cfg.lockYaw && !anyProjectiles && !groundedWallStuck;
-        playerSuppressPitch = ((ps.flags & PSF_SWIMMING) == 0u);
-        playerAnchor9Pivot = !cfg.lockYaw && !anyProjectiles && playerRemGoalDist >= 2.0f;
+        playerInWater = (ps.flags & (PSF_TOUCHING_WATER | PSF_SWIMMING)) != 0u;
+        const int32_t fx = detail::fastFloor(ps.x);
+        const int32_t fy = detail::fastFloor(ps.y);
+        const int32_t fz = detail::fastFloor(ps.z);
+        playerOnClimbable = ((ps.flags & PSF_CLIMBING) != 0u) ||
+                            ((world.getProps(fx, fy, fz).flags & VF_CLIMBABLE) != 0u) ||
+                            ((world.getProps(fx, fy - 1, fz).flags & VF_CLIMBABLE) != 0u);
+        playerCleanGroundNav = !cfg.lockYaw && !anyProjectiles && !groundedWallStuck && !playerInWater && !playerOnClimbable;
+        playerSuppressPitch = ((ps.flags & (PSF_SWIMMING | PSF_TOUCHING_WATER | PSF_GLIDING)) == 0u);
+        playerAnchor9Pivot = !cfg.lockYaw && !anyProjectiles && !playerInWater && !playerOnClimbable && playerRemGoalDist >= 2.0f;
         if (playerAnchor9Pivot) {
             ref.wBackward = 20.0f;
             if (std::abs(playerCorridorYawErr) > 45.0f) {
@@ -616,7 +720,7 @@ int32_t TungstenMppiController::step(
     }
 
     // 1. Populate deterministic analytical anchors k = 0..15
-    populateAnchors(seqScratch_.data(), K, H, nominalSeq_, currentState, ref, cfg, anyProjectiles);
+    populateAnchors(seqScratch_.data(), K, H, nominalSeq_, currentState, ref, cfg, anyProjectiles, playerOnClimbable);
 
     // 2. Populate temporally correlated stochastic rollouts k = 16..K-1
     const uint32_t anchorPool = std::min<uint32_t>(K, 16u);
@@ -650,11 +754,12 @@ int32_t TungstenMppiController::step(
             if (cfg.mode == RolloutMode::PLAYER) {
                 const bool parkourOrPursuit =
                     (baseIdx == 0u || baseIdx == 1u || baseIdx == 8u || (playerAnchor9Pivot && baseIdx == 9u) ||
-                     baseIdx == 10u || baseIdx == 13u || baseIdx == 14u) &&
+                     baseIdx == 10u || baseIdx == 13u || baseIdx == 14u ||
+                     ((playerInWater || playerOnClimbable) && baseIdx == 15u)) &&
                     !cfg.lockYaw && !anyProjectiles;
                 if (parkourOrPursuit) {
                     u.strafe = baseSeq[t].strafe;
-                    const bool nudgeBlankNominal = (baseIdx == 0u) && (baseSeq[t].forward == 0) &&
+                    const bool nudgeBlankNominal = !playerOnClimbable && (baseIdx == 0u) && (baseSeq[t].forward == 0) &&
                         ((baseSeq[t].flags & CI_SNEAK) == 0u) && (std::abs(baseSeq[t].yawDelta) < 1e-3f) &&
                         (std::abs(playerCorridorYawErr) < 55.0f);
                     u.forward = nudgeBlankNominal ? 1 : baseSeq[t].forward;
@@ -669,10 +774,10 @@ int32_t TungstenMppiController::step(
                     u.strafe = holdStrafe;
                     u.forward = holdForward;
                 }
-                if (cfg.allowSprint && u.forward > 0 && (baseSeq[t].flags & CI_SNEAK) == 0u) u.flags |= CI_SPRINT;
+                if (cfg.allowSprint && u.forward > 0 && !playerOnClimbable && (baseSeq[t].flags & CI_SNEAK) == 0u) u.flags |= CI_SPRINT;
                 const uint32_t jumpPct = anyProjectiles ? 8u : 12u;
                 const bool allowJumpSample = !playerCleanGroundNav || (u.forward > 0);
-                if (cfg.allowJump && allowJumpSample && (xorshift32(rngState_) % 100u) < jumpPct) {
+                if (cfg.allowJump && allowJumpSample && !playerInWater && !playerOnClimbable && (xorshift32(rngState_) % 100u) < jumpPct) {
                     if (anyProjectiles || (baseSeq[t].flags & CI_SNEAK) == 0u) u.flags |= CI_JUMP;
                 }
             } else if (cfg.mode == RolloutMode::BOAT) {
@@ -761,8 +866,33 @@ int32_t TungstenMppiController::step(
     if (safeCount == 0 || minCost >= LETHAL_ROLLOUT_COST * 0.5f) {
         outStep.allUnsafe = true;
         ControlInput brake{};
-        if (cfg.mode == RolloutMode::PLAYER) brake.flags = CI_SNEAK;
-        else if (cfg.mode == RolloutMode::BOAT) brake.forward = -1;
+        if (cfg.mode == RolloutMode::PLAYER) {
+            const auto& ps = *static_cast<const PlayerSimState*>(currentState);
+            const int32_t fx = detail::fastFloor(ps.x);
+            const int32_t fy = detail::fastFloor(ps.y);
+            const int32_t fz = detail::fastFloor(ps.z);
+            const bool inLavaNow =
+                ((ps.flags & PSF_TOUCHED_LAVA) != 0u) ||
+                ((world.getProps(fx, fy, fz).flags & VF_LAVA) != 0u) ||
+                ((world.getProps(fx, fy + 1, fz).flags & VF_LAVA) != 0u);
+            if (inLavaNow) {
+                // Never crouch in place inside lava; steer toward goal and swim/jump toward shore
+                brake.forward = 1;
+                if (cfg.allowJump) brake.flags |= CI_JUMP;
+                if (!cfg.lockYaw) {
+                    const float dx = ref.goalX - ps.x;
+                    const float dz = ref.goalZ - ps.z;
+                    if (dx * dx + dz * dz > 1e-6f) {
+                        const float targetYaw = yawTowardXZ(ps.x, ps.z, ref.goalX, ref.goalZ);
+                        brake.yawDelta = std::clamp(shortestAngleDeg(ps.yaw, targetYaw), -45.0f, 45.0f);
+                    }
+                }
+            } else {
+                brake.flags = CI_SNEAK;
+            }
+        } else if (cfg.mode == RolloutMode::BOAT) {
+            brake.forward = -1;
+        }
         sanitizeControl(brake, cfg);
         outStep.optimalAction = brake;
         nominalSeq_.assign(H, brake);
@@ -853,6 +983,9 @@ int32_t TungstenMppiController::step(
         (!cfg.lockYaw &&
          (std::abs(bestSeq[0].yawDelta - consensusSeq[0].yawDelta) > 15.0f) &&
          (consensusCost > minCost + 2.0f)) ||
+        (!cfg.lockYaw && playerInWater &&
+         (std::abs(bestSeq[0].pitchDelta - consensusSeq[0].pitchDelta) > 4.0f) &&
+         (consensusCost > minCost + 1.0f)) ||
         (curGoalDist < 2.0f &&
          ((bestSeq[0].forward != consensusSeq[0].forward) ||
           (std::abs(bestSeq[0].yawDelta - consensusSeq[0].yawDelta) > 8.0f)) &&

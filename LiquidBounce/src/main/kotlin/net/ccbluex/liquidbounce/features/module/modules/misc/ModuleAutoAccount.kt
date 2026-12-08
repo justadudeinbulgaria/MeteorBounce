@@ -29,6 +29,7 @@ import net.ccbluex.liquidbounce.features.command.commands.module.CommandAutoAcco
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleCategories
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.client.chat
 
 
@@ -69,7 +70,7 @@ object ModuleAutoAccount : ClientModule(
     // We can receive chat messages before the world is initialized,
     // so we have to handle events even before that
     override val running
-        get() = !SelfDestruct.isDestructed && enabled
+        get() = !SelfDestruct.isDestructed && enabled && !OpSecHardenedLock.isModuleBlocked(this)
 
     private var sending = false
 

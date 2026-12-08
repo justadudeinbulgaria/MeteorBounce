@@ -120,6 +120,10 @@ class FlightController(val params: FlightParams = FlightParams()) {
     fun boostClear(state: FlightState, yaw: Float, pitch: Float, world: FlightWorld): Boolean =
         simulate(state, yaw, pitch, world, state.pos, ROCKET_TICKS).hitAt < 0
 
+    /** A glide (with any burning rocket) at (yaw, pitch) stays clear of terrain and above minSafeY over simTicks */
+    fun glideClear(state: FlightState, yaw: Float, pitch: Float, world: FlightWorld): Boolean =
+        simulate(state, yaw, pitch, world, state.pos, state.boostTicks).hitAt < 0
+
     private fun simulate(state: FlightState, yaw: Float, pitch: Float, world: FlightWorld, aim: V3, boostTicks: Int): Trial {
         var pos = state.pos
         var motion = state.motion

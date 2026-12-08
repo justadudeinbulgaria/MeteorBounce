@@ -20,6 +20,7 @@
 package net.ccbluex.liquidbounce.injection.mixins.minecraft.text;
 
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.VanillaTranslationSandbox;
 import net.ccbluex.liquidbounce.lang.LanguageManager;
 import net.ccbluex.liquidbounce.lang.LanguageText;
 import net.minecraft.locale.Language;
@@ -34,9 +35,11 @@ public abstract class MixinTranslatableContents {
     private Language hookClientTranslations(Language original) {
         if ((Object) this instanceof LanguageText) {
             return LanguageManager.INSTANCE.getLanguage();
-        } else {
-            return original;
         }
+        if (VanillaTranslationSandbox.INSTANCE.isSandboxActive()) {
+            return VanillaTranslationSandbox.INSTANCE.getSandboxLanguage();
+        }
+        return original;
     }
 
 }

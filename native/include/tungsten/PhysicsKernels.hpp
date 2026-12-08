@@ -40,6 +40,29 @@ namespace detail {
 constexpr float PI_F = 3.14159265358979323846f;
 constexpr float DEG_TO_RAD_F = PI_F / 180.0f;
 
+// Adapted from GrimAC ModernVanillaMath.java (GPL-3.0) — MC 1.21.11+ 65536-entry sin/cos LUT
+inline const float* vanillaSinTable() noexcept {
+    static const struct Table {
+        float data[65536];
+        Table() noexcept {
+            for (int i = 0; i < 65536; ++i) {
+                data[i] = static_cast<float>(std::sin(static_cast<double>(i) / 10430.378350470453));
+            }
+        }
+    } tbl;
+    return tbl.data;
+}
+
+inline float vanillaSin(float rad) noexcept {
+    const int64_t idx = static_cast<int64_t>(static_cast<double>(rad) * 10430.378350470453);
+    return vanillaSinTable()[static_cast<uint32_t>(idx) & 65535u];
+}
+
+inline float vanillaCos(float rad) noexcept {
+    const int64_t idx = static_cast<int64_t>(static_cast<double>(rad) * 10430.378350470453 + 16384.0);
+    return vanillaSinTable()[static_cast<uint32_t>(idx) & 65535u];
+}
+
 inline int32_t fastFloor(float v) noexcept {
     int32_t i = static_cast<int32_t>(v);
     return (v < static_cast<float>(i)) ? (i - 1) : i;
@@ -206,6 +229,26 @@ inline bool isSpaceEmpty(
     return true;
 }
 
+// Vanilla Level.containsAnyLiquid(AABB): checks whether any cell overlapping `box` contains water or lava
+inline bool containsAnyLiquid(const WorldViewPod& world, const SimBox& box) noexcept {
+    const int32_t minBX = fastFloor(box.minX + 1e-6f);
+    const int32_t maxBX = fastFloor(box.maxX - 1e-6f);
+    const int32_t minBY = fastFloor(box.minY + 1e-6f);
+    const int32_t maxBY = fastFloor(box.maxY - 1e-6f);
+    const int32_t minBZ = fastFloor(box.minZ + 1e-6f);
+    const int32_t maxBZ = fastFloor(box.maxZ - 1e-6f);
+    for (int32_t by = minBY; by <= maxBY; ++by) {
+        for (int32_t bz = minBZ; bz <= maxBZ; ++bz) {
+            for (int32_t bx = minBX; bx <= maxBX; ++bx) {
+                if ((world.getPropsWorld(bx, by, bz).flags & (VF_WATER | VF_LAVA)) != 0u) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 inline float clipAxisX(const SimBox& moving, const SimBox& obstacle, float dx) noexcept {
     constexpr float EPS = 1e-6f;
     if (moving.maxY <= obstacle.minY + EPS || moving.minY >= obstacle.maxY - EPS) return dx;
@@ -273,55 +316,120 @@ inline void sweepAABB(
     const int32_t minBZ = fastFloor(broad.minZ - 1e-4f);
     const int32_t maxBZ = fastFloor(broad.maxZ + 1e-4f);
 
-    // Collect up to 96 nearby voxel + dynamic collider boxes on the stack (zero heap allocations)
+    // Collect nearby voxel + dynamic collider boxes on the stack (fast path); if the swept volume
+    // exceeds the cache capacity, fall back to unbounded per-axis streaming so no solid wall is ever dropped.
     SimBox obstacles[96];
     int obsCount = 0;
+    bool overflowed = false;
     SimBox tmp[2];
-    for (int32_t by = minBY; by <= maxBY && obsCount < 62; ++by) {
-        for (int32_t bz = minBZ; bz <= maxBZ && obsCount < 62; ++bz) {
-            for (int32_t bx = minBX; bx <= maxBX && obsCount < 62; ++bx) {
+    for (int32_t by = minBY; by <= maxBY && !overflowed; ++by) {
+        for (int32_t bz = minBZ; bz <= maxBZ && !overflowed; ++bz) {
+            for (int32_t bx = minBX; bx <= maxBX; ++bx) {
                 const VoxelPhysicsProps& p = world.getPropsWorld(bx, by, bz);
                 const int n = getVoxelCollisionBoxes(p, bx, by, bz, hasLeatherBoots, startBox.minY, tmp);
-                for (int i = 0; i < n && obsCount < 64; ++i) {
+                if (obsCount + n > 64) {
+                    overflowed = true;
+                    break;
+                }
+                for (int i = 0; i < n; ++i) {
                     obstacles[obsCount++] = tmp[i];
                 }
             }
         }
     }
 
-    if (scene != nullptr) {
-        for (uint32_t i = 0; i < scene->colliderCount && obsCount < 96; ++i) {
+    const int32_t ignoreId = (scene != nullptr) ? scene->effectiveIgnore(ignoreEntityId) : 0;
+    if (scene != nullptr && !overflowed) {
+        for (uint32_t i = 0; i < scene->colliderCount; ++i) {
             const auto& c = scene->colliders[i];
-            if (c.entityId != 0 && c.entityId == scene->effectiveIgnore(ignoreEntityId)) continue;
+            if (c.entityId != 0 && c.entityId == ignoreId) continue;
             const SimBox cb{c.minX, c.minY, c.minZ, c.maxX, c.maxY, c.maxZ};
             if (broad.intersects(cb)) {
+                if (obsCount >= 96) {
+                    overflowed = true;
+                    break;
+                }
                 obstacles[obsCount++] = cb;
             }
         }
     }
 
     float rdx = dx, rdy = dy, rdz = dz;
-    if (obsCount > 0) {
+    if (!overflowed) {
+        if (obsCount > 0) {
+            SimBox cur = startBox;
+            const bool zFirst = std::abs(rdx) < std::abs(rdz);
+
+            if (rdy != 0.0f) {
+                for (int i = 0; i < obsCount; ++i) rdy = clipAxisY(cur, obstacles[i], rdy);
+                if (rdy != 0.0f) cur = cur.offset(0.0f, rdy, 0.0f);
+            }
+
+            if (zFirst && rdz != 0.0f) {
+                for (int i = 0; i < obsCount; ++i) rdz = clipAxisZ(cur, obstacles[i], rdz);
+                if (rdz != 0.0f) cur = cur.offset(0.0f, 0.0f, rdz);
+            }
+
+            if (rdx != 0.0f) {
+                for (int i = 0; i < obsCount; ++i) rdx = clipAxisX(cur, obstacles[i], rdx);
+                if (!zFirst && rdx != 0.0f) cur = cur.offset(rdx, 0.0f, 0.0f);
+            }
+
+            if (!zFirst && rdz != 0.0f) {
+                for (int i = 0; i < obsCount; ++i) rdz = clipAxisZ(cur, obstacles[i], rdz);
+            }
+        }
+    } else {
+        auto streamAxis = [&](const SimBox& curBox, float adx, float ady, float adz, int axis, float& delta) noexcept {
+            const SimBox ab = curBox.expandToInclude(adx, ady, adz);
+            const int32_t x0 = fastFloor(ab.minX - 1e-4f);
+            const int32_t x1 = fastFloor(ab.maxX + 1e-4f);
+            const int32_t y0 = fastFloor(ab.minY - 1e-4f) - 1;
+            const int32_t y1 = fastFloor(ab.maxY + 1e-4f);
+            const int32_t z0 = fastFloor(ab.minZ - 1e-4f);
+            const int32_t z1 = fastFloor(ab.maxZ + 1e-4f);
+            SimBox vb[2];
+            for (int32_t by = y0; by <= y1; ++by) {
+                for (int32_t bz = z0; bz <= z1; ++bz) {
+                    for (int32_t bx = x0; bx <= x1; ++bx) {
+                        const VoxelPhysicsProps& p = world.getPropsWorld(bx, by, bz);
+                        const int n = getVoxelCollisionBoxes(p, bx, by, bz, hasLeatherBoots, startBox.minY, vb);
+                        for (int i = 0; i < n; ++i) {
+                            if (axis == 1) delta = clipAxisY(curBox, vb[i], delta);
+                            else if (axis == 0) delta = clipAxisX(curBox, vb[i], delta);
+                            else delta = clipAxisZ(curBox, vb[i], delta);
+                        }
+                    }
+                }
+            }
+            if (scene != nullptr) {
+                for (uint32_t i = 0; i < scene->colliderCount; ++i) {
+                    const auto& c = scene->colliders[i];
+                    if (c.entityId != 0 && c.entityId == ignoreId) continue;
+                    const SimBox cb{c.minX, c.minY, c.minZ, c.maxX, c.maxY, c.maxZ};
+                    if (axis == 1) delta = clipAxisY(curBox, cb, delta);
+                    else if (axis == 0) delta = clipAxisX(curBox, cb, delta);
+                    else delta = clipAxisZ(curBox, cb, delta);
+                }
+            }
+        };
+
         SimBox cur = startBox;
         const bool zFirst = std::abs(rdx) < std::abs(rdz);
-
         if (rdy != 0.0f) {
-            for (int i = 0; i < obsCount; ++i) rdy = clipAxisY(cur, obstacles[i], rdy);
+            streamAxis(cur, 0.0f, rdy, 0.0f, 1, rdy);
             if (rdy != 0.0f) cur = cur.offset(0.0f, rdy, 0.0f);
         }
-
         if (zFirst && rdz != 0.0f) {
-            for (int i = 0; i < obsCount; ++i) rdz = clipAxisZ(cur, obstacles[i], rdz);
+            streamAxis(cur, 0.0f, 0.0f, rdz, 2, rdz);
             if (rdz != 0.0f) cur = cur.offset(0.0f, 0.0f, rdz);
         }
-
         if (rdx != 0.0f) {
-            for (int i = 0; i < obsCount; ++i) rdx = clipAxisX(cur, obstacles[i], rdx);
+            streamAxis(cur, rdx, 0.0f, 0.0f, 0, rdx);
             if (!zFirst && rdx != 0.0f) cur = cur.offset(rdx, 0.0f, 0.0f);
         }
-
         if (!zFirst && rdz != 0.0f) {
-            for (int i = 0; i < obsCount; ++i) rdz = clipAxisZ(cur, obstacles[i], rdz);
+            streamAxis(cur, 0.0f, 0.0f, rdz, 2, rdz);
         }
     }
 
@@ -330,15 +438,20 @@ inline void sweepAABB(
         const float bMaxX = static_cast<float>(scene->borderMaxX);
         const float bMinZ = static_cast<float>(scene->borderMinZ);
         const float bMaxZ = static_cast<float>(scene->borderMaxZ);
-        if (rdx > 0.0f && startBox.maxX <= bMaxX + 1e-5f) {
-            rdx = std::min(rdx, bMaxX - startBox.maxX);
-        } else if (rdx < 0.0f && startBox.minX >= bMinX - 1e-5f) {
-            rdx = std::max(rdx, bMinX - startBox.minX);
-        }
-        if (rdz > 0.0f && startBox.maxZ <= bMaxZ + 1e-5f) {
-            rdz = std::min(rdz, bMaxZ - startBox.maxZ);
-        } else if (rdz < 0.0f && startBox.minZ >= bMinZ - 1e-5f) {
-            rdz = std::max(rdz, bMinZ - startBox.minZ);
+        const float cx = (startBox.minX + startBox.maxX) * 0.5f;
+        const float cz = (startBox.minZ + startBox.maxZ) * 0.5f;
+        const bool centreInside = cx >= bMinX && cx <= bMaxX && cz >= bMinZ && cz <= bMaxZ;
+        if (centreInside) {
+            if (rdx > 0.0f) {
+                rdx = std::min(rdx, std::max(0.0f, bMaxX - startBox.maxX));
+            } else if (rdx < 0.0f) {
+                rdx = std::max(rdx, std::min(0.0f, bMinX - startBox.minX));
+            }
+            if (rdz > 0.0f) {
+                rdz = std::min(rdz, std::max(0.0f, bMaxZ - startBox.maxZ));
+            } else if (rdz < 0.0f) {
+                rdz = std::max(rdz, std::min(0.0f, bMinZ - startBox.minZ));
+            }
         }
     }
 
@@ -346,7 +459,8 @@ inline void sweepAABB(
 }
 
 /**
- * Sweep + 0.6f step-up matching unionclef Agent.java:941-985.
+ * Sweep + MC 1.21+ step-up with collectStepHeights Y-first candidate evaluation.
+ * Adapted from GrimAC Collisions.java:134-210 (GPL-3.0).
  */
 inline void collideWithStepUp(
     const WorldViewPod& world,
@@ -366,21 +480,118 @@ inline void collideWithStepUp(
     const bool landedThisTick = yBlocked && movY < 0.0f;
     if (stepHeight > 0.0f && (onGround || landedThisTick) && (xBlocked || zBlocked)) {
         const SimBox groundedBox = landedThisTick ? box.offset(0.0f, outY, 0.0f) : box;
-        float upX = 0.0f, upY = 0.0f, upZ = 0.0f;
-        sweepAABB(world, groundedBox, 0.0f, stepHeight, 0.0f, hasLeatherBoots, upX, upY, upZ, scene, ignoreEntityId);
-        if (upY > 1e-5f) {
-            const SimBox raised = groundedBox.offset(0.0f, upY, 0.0f);
-            float stepX = 0.0f, stepY = 0.0f, stepZ = 0.0f;
-            sweepAABB(world, raised, movX, 0.0f, movZ, hasLeatherBoots, stepX, stepY, stepZ, scene, ignoreEntityId);
-            if ((stepX * stepX + stepZ * stepZ) > (outX * outX + outZ * outZ) + 1e-7f) {
-                const SimBox movedRaised = raised.offset(stepX, 0.0f, stepZ);
-                float downX = 0.0f, downY = 0.0f, downZ = 0.0f;
-                sweepAABB(world, movedRaised, 0.0f, -upY, 0.0f, hasLeatherBoots, downX, downY, downZ, scene, ignoreEntityId);
-                const float baseDeltaY = groundedBox.minY - box.minY;
-                outX = stepX;
-                outY = baseDeltaY + upY + downY;
-                outZ = stepZ;
+        const float baseDeltaY = groundedBox.minY - box.minY;
+        const float origHorizSq = outX * outX + outZ * outZ;
+
+        // Collect unique sorted obstacle top heights in (0, stepHeight] (GrimAC Collisions.collectStepHeights)
+        const SimBox stepBroad = groundedBox.expandToInclude(movX, stepHeight, movZ);
+        const int32_t sMinBX = fastFloor(stepBroad.minX - 1e-4f);
+        const int32_t sMaxBX = fastFloor(stepBroad.maxX + 1e-4f);
+        const int32_t sMinBY = fastFloor(stepBroad.minY - 1e-4f) - 1;
+        const int32_t sMaxBY = fastFloor(stepBroad.maxY + 1e-4f);
+        const int32_t sMinBZ = fastFloor(stepBroad.minZ - 1e-4f);
+        const int32_t sMaxBZ = fastFloor(stepBroad.maxZ + 1e-4f);
+
+        float candHeights[12];
+        int candCount = 0;
+        auto addCandHeight = [&](float h) noexcept {
+            if (h <= 1e-5f || h > stepHeight + 1e-5f) return;
+            const float ch = std::min(h, stepHeight);
+            for (int i = 0; i < candCount; ++i) {
+                if (std::abs(candHeights[i] - ch) < 1e-5f) return;
             }
+            if (candCount < 11) {
+                candHeights[candCount++] = ch;
+            }
+        };
+
+        SimBox vb[2];
+        for (int32_t by = sMinBY; by <= sMaxBY; ++by) {
+            for (int32_t bz = sMinBZ; bz <= sMaxBZ; ++bz) {
+                for (int32_t bx = sMinBX; bx <= sMaxBX; ++bx) {
+                    const VoxelPhysicsProps& p = world.getPropsWorld(bx, by, bz);
+                    const int n = getVoxelCollisionBoxes(p, bx, by, bz, hasLeatherBoots, groundedBox.minY, vb);
+                    for (int i = 0; i < n; ++i) {
+                        addCandHeight(vb[i].maxY - groundedBox.minY);
+                    }
+                }
+            }
+        }
+        if (scene != nullptr) {
+            const int32_t ignoreId = scene->effectiveIgnore(ignoreEntityId);
+            for (uint32_t i = 0; i < scene->colliderCount; ++i) {
+                const auto& c = scene->colliders[i];
+                if (c.entityId != 0 && c.entityId == ignoreId) continue;
+                const SimBox cb{c.minX, c.minY, c.minZ, c.maxX, c.maxY, c.maxZ};
+                if (stepBroad.intersects(cb)) {
+                    addCandHeight(cb.maxY - groundedBox.minY);
+                }
+            }
+        }
+        {
+            bool dup = false;
+            for (int i = 0; i < candCount; ++i) {
+                if (std::abs(candHeights[i] - stepHeight) < 1e-5f) { dup = true; break; }
+            }
+            if (!dup && candCount < 12) candHeights[candCount++] = stepHeight;
+        }
+
+        for (int i = 1; i < candCount; ++i) {
+            const float key = candHeights[i];
+            int j = i - 1;
+            while (j >= 0 && candHeights[j] > key) {
+                candHeights[j + 1] = candHeights[j];
+                --j;
+            }
+            candHeights[j + 1] = key;
+        }
+
+        // Evaluate candidate Y-first step heights in ascending order so low overhangs never fail
+        for (int i = 0; i < candCount; ++i) {
+            const float h = candHeights[i];
+            float stepX = 0.0f, stepY = 0.0f, stepZ = 0.0f;
+            sweepAABB(world, groundedBox, movX, h, movZ, hasLeatherBoots, stepX, stepY, stepZ, scene, ignoreEntityId);
+            if ((stepX * stepX + stepZ * stepZ) > origHorizSq + 1e-7f) {
+                const SimBox afterStep = groundedBox.offset(stepX, stepY, stepZ);
+                float downX = 0.0f, downY = 0.0f, downZ = 0.0f;
+                sweepAABB(world, afterStep, 0.0f, -stepY, 0.0f, hasLeatherBoots, downX, downY, downZ, scene, ignoreEntityId);
+                outX = stepX;
+                outY = baseDeltaY + stepY + downY;
+                outZ = stepZ;
+                break;
+            }
+        }
+    }
+}
+
+// Vanilla ServerExplosion.hurtEntities radial blast knockback impulse on detonation tick `tick`
+inline void applyExplosiveKnockbackForTick(
+    PlayerSimState& s,
+    const SceneViewPod* scene,
+    int32_t tick
+) noexcept {
+    if (scene == nullptr || scene->explosiveCount == 0u || scene->explosives == nullptr) return;
+    const float eyeH = (s.pose == static_cast<uint8_t>(PlayerSimPose::CROUCHING)) ? 1.27f
+                     : ((s.pose == static_cast<uint8_t>(PlayerSimPose::SWIMMING)) ? 0.4f : 1.62f);
+    for (uint32_t i = 0; i < scene->explosiveCount; ++i) {
+        const auto& ex = scene->explosives[i];
+        if (ex.fuseTicks != tick || !(ex.power > 0.0f)) continue;
+        const float doublePower = ex.power * 2.0f;
+        const float fdx = s.x - ex.x;
+        const float fdy = s.y - ex.y;
+        const float fdz = s.z - ex.z;
+        const float dist = std::sqrt(fdx * fdx + fdy * fdy + fdz * fdz);
+        const float distRatio = dist / doublePower;
+        if (distRatio > 1.0f) continue;
+        const float rx = s.x - ex.x;
+        const float ry = (s.y + eyeH) - ex.y;
+        const float rz = s.z - ex.z;
+        const float rLen = std::sqrt(rx * rx + ry * ry + rz * rz);
+        if (rLen > 1e-6f) {
+            const float impact = (1.0f - distRatio) / rLen;
+            s.vx += rx * impact;
+            s.vy += ry * impact;
+            s.vz += rz * impact;
         }
     }
 }
@@ -419,7 +630,9 @@ void stepElytraTick(
     const ControlInput& u,
     const WorldViewPod& world,
     float minSafeY,
-    const SceneViewPod* scene = nullptr
+    const SceneViewPod* scene = nullptr,
+    int32_t ignoreEntityId = 0,
+    uint8_t carriedStuckFlags = 0u
 ) noexcept;
 
 } // namespace frankenstein::tungsten

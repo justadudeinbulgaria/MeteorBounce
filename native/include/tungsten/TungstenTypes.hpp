@@ -41,7 +41,21 @@ enum VoxelFlags : uint32_t {
     VF_FIRE              = 1u << 15,
     VF_PRESSURE_PLATE    = 1u << 16,
     VF_MAGMA             = 1u << 17,
-    VF_WITHER_ROSE       = 1u << 18
+    VF_WITHER_ROSE       = 1u << 18,
+    VF_BUBBLE_UP         = 1u << 19,
+    VF_BUBBLE_DOWN       = 1u << 20,
+    VF_SCAFFOLDING       = 1u << 21,
+    VF_LILY_PAD          = 1u << 22,
+    VF_BED               = 1u << 23
+};
+
+enum PlayerEffectFlags : uint8_t {
+    PEF_NONE           = 0u,
+    PEF_DOLPHINS_GRACE = 1u << 0,
+    PEF_USING_ITEM     = 1u << 1,
+    PEF_STUCK_WEB      = 1u << 2,
+    PEF_STUCK_BERRY    = 1u << 3,
+    PEF_STUCK_POWDER   = 1u << 4
 };
 
 struct alignas(64) VoxelPhysicsProps {
@@ -131,15 +145,24 @@ struct alignas(64) PlayerSimState {
     int8_t levitationAmp;   // active only when PSF_HAS_LEVITATION is set (0 = Levitation I, 1 = II ...)
     // Prediction-core per-tick extras (byte 48..63). CPU/SIMD fill them; the Metal kernel leaves them zero and
     // MPPI must not read them.
-    uint16_t hazardBits;    // 48  this tick's hazard contacts (HazardBit)
-    uint8_t boostTicks;     // 50  elytra rocket boost ticks remaining (glide branch)
-    uint8_t pad51;          // 51
-    float eyeHeight;        // 52  pose-aware eye height
-    uint8_t reservedPad[8]; // 56
+    uint16_t hazardBits;     // 48  this tick's hazard contacts (HazardBit)
+    uint8_t boostTicks;      // 50  elytra rocket boost ticks remaining (glide branch)
+    uint8_t pad51;           // 51
+    float eyeHeight;         // 52  pose-aware eye height
+    uint8_t slownessLevel;   // 56  0 = none, 1 = Slowness I, 2 = Slowness II, ...
+    uint8_t swiftSneakLevel; // 57  0..3
+    uint8_t effectFlags;     // 58  PlayerEffectFlags bitmask
+    uint8_t soulSpeedLevel;  // 59  0..3
+    uint8_t reservedPad[4];  // 60..63
 };
 static_assert(sizeof(PlayerSimState) == 64, "PlayerSimState must be 64 bytes");
 static_assert(offsetof(PlayerSimState, hazardBits) == 48 && offsetof(PlayerSimState, boostTicks) == 50 &&
               offsetof(PlayerSimState, eyeHeight) == 52, "PlayerSimState prediction fields layout");
+static_assert(offsetof(PlayerSimState, slownessLevel) == 56 &&
+              offsetof(PlayerSimState, swiftSneakLevel) == 57 &&
+              offsetof(PlayerSimState, effectFlags) == 58 &&
+              offsetof(PlayerSimState, soulSpeedLevel) == 59,
+              "PlayerSimState Track 2 effect fields layout");
 
 enum SimOverrideFlags : uint32_t {
     OV_JUMP_IMPULSE = 1u,
@@ -161,6 +184,15 @@ enum class BoatSimSurface : uint8_t {
     LAND = 3
 };
 
+enum class BoatSimStatus : uint8_t {
+    AUTO = 0,
+    IN_WATER = 1,
+    UNDER_WATER = 2,
+    UNDER_FLOWING_WATER = 3,
+    ON_LAND = 4,
+    IN_AIR = 5
+};
+
 struct alignas(64) BoatSimState {
     float x, y, z;
     float vx, vy, vz;
@@ -169,10 +201,14 @@ struct alignas(64) BoatSimState {
     uint8_t surface;
     uint8_t collided;
     uint8_t hitHazard;
-    uint8_t pad0;
-    uint8_t reservedPad[28];
+    uint8_t boatStatus;      // 35  BoatSimStatus (0 = AUTO)
+    uint8_t oldBoatStatus;   // 36  previous tick BoatSimStatus
+    uint8_t reservedPad[27]; // 37..63
 };
 static_assert(sizeof(BoatSimState) == 64, "BoatSimState must be 64 bytes");
+static_assert(offsetof(BoatSimState, boatStatus) == 35 &&
+              offsetof(BoatSimState, oldBoatStatus) == 36,
+              "BoatSimState status fields layout");
 
 struct alignas(64) ElytraSimState {
     float x, y, z;

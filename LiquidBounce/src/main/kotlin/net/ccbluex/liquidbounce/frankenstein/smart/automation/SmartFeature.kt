@@ -108,6 +108,7 @@ internal enum class SmartFeature(
         "holeAlert", "Combat Hole Alert", during(Activity.COMBAT, minDanger = Danger.ELEVATED), Risk.SAFE, Kind.ALERT,
     ),
     TOTEM_ON_DANGER("totemOnDanger", "Totem On Danger", during(minDanger = Danger.CRITICAL), Risk.SAFE, Kind.ACTION),
+    SURVIVAL_SUPERVISOR("survivalSupervisor", "Survival Supervisor", ANY, Risk.SAFE, Kind.ACTION),
     DANGER_ALERTS("dangerAlerts", "Danger Alerts", ANY, Risk.SAFE, Kind.ALERT),
     ACTIVITY_PROFILES("activityProfiles", "Activity Profiles", ANY, Risk.SAFE, Kind.ACTION),
     SMART_TRAVEL("smartTravel", "Smart Travel", ANY, Risk.HURT, Kind.ACTION),

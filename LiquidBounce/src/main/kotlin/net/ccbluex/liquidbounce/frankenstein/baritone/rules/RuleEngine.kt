@@ -36,7 +36,9 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.BaritonePauseArbiter
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneTransition
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartContext
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalSupervisor
 import net.ccbluex.liquidbounce.integration.screen.CustomScreenType
 import net.ccbluex.liquidbounce.integration.screen.impl.CustomSharedMinecraftScreen
 import net.ccbluex.liquidbounce.utils.client.chat
@@ -105,20 +107,26 @@ internal object RuleEngine : EventListener {
     private const val LEAVE_LOG_SIZE = 20
     private const val RECENT_SIZE = 20
     private const val PROGRESS_DISTANCE_SQ = 1.0
-    private const val NEAR_ZONE = 3
     private const val SETTLE_MS = 3_000L
     private const val MARK_TTL_MS = 120_000L
 
     /** Danger triggers leave instead of only notifying (set by ModuleBaritone) */
     @Volatile
     var safeMode = true
+        set(value) {
+            field = value
+            if (!value) deferredActions.dropLeaves()
+        }
 
     /** Triggers run at all (set by ModuleBaritone) */
     @Volatile
     var enabled = true
         set(value) {
             field = value
-            if (!value) releaseAllPauses()
+            if (!value) {
+                releaseAllPauses()
+                deferredActions.clear()
+            }
         }
 
     /** Recent firings, newest first, for the Baritone screen */
@@ -131,6 +139,7 @@ internal object RuleEngine : EventListener {
     private var lastActionMs = 0L
     private val pausedBy = HashMap<String, Long>()
     private val resumeAt = HashMap<String, Long>()
+    private val deferredActions = DeferredActionTracker()
     private val reasonWatch = ReasonWatch(REASON_SETTLE_TICKS)
     private var progressAt = 0L
     private var progressPos: net.minecraft.world.phys.Vec3? = null
@@ -146,13 +155,17 @@ internal object RuleEngine : EventListener {
 
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent> {
-        if (!enabled || !ModuleBaritone.enabled) {
+        if (!enabled || !ModuleBaritone.running || OpSecHardenedLock.isLocked) {
             releaseAllPauses()
+            deferredActions.clear()
             return@handler
         }
         val player = mc.player
         // Rules belong to the Baritone module; a dead player (death screen) has nothing left to protect
-        if (player == null || mc.level == null || player.isDeadOrDying) return@handler
+        if (player == null || mc.level == null || player.isDeadOrDying) {
+            if (player?.isDeadOrDying == true) deferredActions.clear()
+            return@handler
+        }
         if (reasonWatch.active) return@handler
         val now = System.currentTimeMillis()
         // Right after joining, the world around is still loading (the player hangs in unloaded chunks)
@@ -163,6 +176,15 @@ internal object RuleEngine : EventListener {
             recent.addFirst(fired)
             while (recent.size > RECENT_SIZE) recent.removeLast()
             fired.actions.forEach { run(it, fired, ctx) }
+        }
+        val pending = deferredActions.drainReady(
+            activeTriggers = result.active,
+            deferActive = SurvivalSupervisor.shouldDeferRuleEngineDisconnect(),
+            safeMode = safeMode,
+        )
+        for ((fired, action) in pending) {
+            executeAction(action, fired, ctx)
+            if (action == Action.Leave) break
         }
         releasePauses(result.active, now)
     }
@@ -180,7 +202,7 @@ internal object RuleEngine : EventListener {
             lastHitMs = snapshots.lastHitMs,
             noProgressMs = if (BaritoneService.status.isActive) now - progressAt else 0,
             taskMs = if (BaritoneService.status.isActive) now - taskStartMs else 0,
-            nearZone = nearZone(),
+            nearZone = findNearZoneSeverity(),
             highDanger = SmartContext.danger == SmartContext.Danger.CRITICAL,
         )
     }
@@ -204,16 +226,19 @@ internal object RuleEngine : EventListener {
         }
     }
 
-    private fun nearZone(): Severity? {
-        val feet = mc.player!!.blockPosition()
-        return EvaluationService.activeZones.filter { z ->
-            z.dimension == RulesService.dimension &&
-                feet.x in z.minX - NEAR_ZONE..z.maxX + NEAR_ZONE && feet.y in z.minY - NEAR_ZONE..z.maxY + NEAR_ZONE &&
-                feet.z in z.minZ - NEAR_ZONE..z.maxZ + NEAR_ZONE
-        }.mapNotNull { it.severity }.maxOrNull()
+    private fun run(action: Action, fired: Fired, ctx: TriggerContext) {
+        if (shouldDeferRuleAction(action, SurvivalSupervisor.shouldDeferRuleEngineDisconnect())) {
+            val activeRescue = SurvivalSupervisor.statusSnapshot().activeAction ?: "rescue"
+            if (deferredActions.record(action, fired)) {
+                val kind = if (action == Action.Leave) "disconnect" else "task stop"
+                logger.info("[Baritone] Deferring rule '{}' ({}) while SurvivalSupervisor runs: {}", fired.trigger, kind, activeRescue)
+            }
+            return
+        }
+        executeAction(action, fired, ctx)
     }
 
-    private fun run(action: Action, fired: Fired, ctx: TriggerContext) {
+    private fun executeAction(action: Action, fired: Fired, ctx: TriggerContext) {
         when (action) {
             Action.Leave -> leave(fired, ctx)
             is Action.Pause -> {
@@ -228,14 +253,14 @@ internal object RuleEngine : EventListener {
                 BaritoneService.queue.stop()
                 BaritoneService.stop(owner(fired.trigger))
             }
-            Action.Notify -> notify(fired)
+            Action.Notify -> notifyRuleFired(fired)
             is Action.RunCommand -> runCatching { CommandManager.execute(action.command.removePrefix(CommandManager.GlobalSettings.prefix)) }
                 .onFailure { logger.warn("[Baritone] Rule {} command failed: {}", fired.trigger, it.message) }
             is Action.SwitchProfile -> RulesService.state.let { s ->
                 if (s.profiles.any { it.name == action.profile }) RulesService.update(s.copy(active = action.profile))
             }
             is Action.ToggleModule -> ModuleManager[action.module]?.let { it.enabled = action.on }
-            is Action.MarkZone -> markZone(action, fired, ctx)
+            is Action.MarkZone -> markAvoidZone(action, fired, ctx, marked)
         }
     }
 
@@ -270,31 +295,6 @@ internal object RuleEngine : EventListener {
                 resumeAt.remove(trigger)
             }
         }
-    }
-
-    private fun notify(fired: Fired) {
-        notification("Baritone rule: ${fired.trigger}", fired.why, NotificationEvent.Severity.ERROR)
-        chat("§c[Rule] ${fired.trigger}§7: ${fired.why}")
-        mc.player?.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1f, 1.5f)
-    }
-
-    private fun markZone(action: Action.MarkZone, fired: Fired, ctx: TriggerContext) {
-        val self = mc.player!!
-        val centre = if (action.aroundThreat) {
-            val worst = ctx.players.filter { !it.friend }.maxByOrNull { Threat.level(it) }
-            worst?.let { w -> mc.level!!.players().firstOrNull { it.gameProfile.name == w.name } } ?: self
-        } else {
-            self
-        }
-        val pos = centre.blockPosition()
-        val source = if (centre === self) "${fired.trigger}: here" else "${fired.trigger}: ${(centre as Player).gameProfile.name}"
-        val zone = Zone.sphere(
-            "marked-${source.hashCode()}", "Marked: $source", RulesService.dimension,
-            pos.x, pos.y, pos.z, action.radius, ZoneMode.AVOID, action.cost,
-        )
-        // In memory for a while, one per trigger and player: marks never pile up in the saved profile
-        marked.mark(source, zone, System.currentTimeMillis())
-        RulesService.rebuildField()
     }
 
     /** Zones triggers marked recently (they expire; see [MarkedZones]) */
@@ -344,6 +344,7 @@ internal object RuleEngine : EventListener {
         }
         evaluator = TriggerEvaluator()
         marked.clear()
+        deferredActions.clear()
         releaseAllPauses()
     }
 
@@ -371,4 +372,100 @@ internal object RuleEngine : EventListener {
     private val scrollHandler = handler<MouseScrollEvent> { lastInputMs = System.currentTimeMillis() }
 }
 
+private const val NEAR_ZONE_RADIUS = 3
+
 private fun owner(trigger: String) = RuleHold.OWNER_PREFIX + trigger
+
+private fun findNearZoneSeverity(): Severity? {
+    val feet = mc.player!!.blockPosition()
+    return EvaluationService.activeZones.filter { z ->
+        z.dimension == RulesService.dimension &&
+            feet.x in z.minX - NEAR_ZONE_RADIUS..z.maxX + NEAR_ZONE_RADIUS &&
+            feet.y in z.minY - NEAR_ZONE_RADIUS..z.maxY + NEAR_ZONE_RADIUS &&
+            feet.z in z.minZ - NEAR_ZONE_RADIUS..z.maxZ + NEAR_ZONE_RADIUS
+    }.mapNotNull { it.severity }.maxOrNull()
+}
+
+private fun notifyRuleFired(fired: Fired) {
+    notification("Baritone rule: ${fired.trigger}", fired.why, NotificationEvent.Severity.ERROR)
+    chat("§c[Rule] ${fired.trigger}§7: ${fired.why}")
+    mc.player?.playSound(SoundEvents.NOTE_BLOCK_PLING.value(), 1f, 1.5f)
+}
+
+private fun markAvoidZone(action: Action.MarkZone, fired: Fired, ctx: TriggerContext, marked: MarkedZones) {
+    val self = mc.player!!
+    val centre = if (action.aroundThreat) {
+        val worst = ctx.players.filter { !it.friend }.maxByOrNull { Threat.level(it) }
+        worst?.let { w -> mc.level!!.players().firstOrNull { it.gameProfile.name == w.name } } ?: self
+    } else {
+        self
+    }
+    val pos = centre.blockPosition()
+    val source = if (centre === self) "${fired.trigger}: here" else "${fired.trigger}: ${(centre as Player).gameProfile.name}"
+    val zone = Zone.sphere(
+        "marked-${source.hashCode()}", "Marked: $source", RulesService.dimension,
+        pos.x, pos.y, pos.z, action.radius, ZoneMode.AVOID, action.cost,
+    )
+    // In memory for a while, one per trigger and player: marks never pile up in the saved profile
+    marked.mark(source, zone, System.currentTimeMillis())
+    RulesService.rebuildField()
+}
+
+internal fun shouldDeferRuleAction(action: Action, deferActive: Boolean): Boolean =
+    deferActive && (action == Action.Leave || action == Action.StopTask)
+
+internal class DeferredActionTracker {
+    private data class Entry(val fired: Fired, val actions: List<Action>)
+
+    private val entries = LinkedHashMap<String, Entry>()
+
+    /** Records [action] for [fired]; returns `true` only on the first deferral for this trigger. */
+    fun record(action: Action, fired: Fired): Boolean {
+        val existing = entries[fired.trigger]
+        if (existing == null) {
+            entries[fired.trigger] = Entry(fired, listOf(action))
+            return true
+        }
+        if (action !in existing.actions) {
+            entries[fired.trigger] = existing.copy(actions = existing.actions + action)
+        }
+        return false
+    }
+
+    fun dropLeaves() {
+        val iterator = entries.entries.iterator()
+        while (iterator.hasNext()) {
+            val mapEntry = iterator.next()
+            val remaining = mapEntry.value.actions.filter { it != Action.Leave }
+            if (remaining.isEmpty()) {
+                iterator.remove()
+            } else {
+                mapEntry.setValue(mapEntry.value.copy(actions = remaining))
+            }
+        }
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+
+    fun drainReady(
+        activeTriggers: Set<String>,
+        deferActive: Boolean,
+        safeMode: Boolean,
+    ): List<Pair<Fired, Action>> {
+        if (entries.isEmpty()) return emptyList()
+        entries.keys.retainAll(activeTriggers)
+        if (entries.isEmpty() || deferActive) return emptyList()
+        val snapshot = entries.values.toList()
+        entries.clear()
+        val ready = ArrayList<Pair<Fired, Action>>()
+        for (entry in snapshot) {
+            for (action in entry.actions) {
+                if (action == Action.Leave && !safeMode) continue
+                ready += entry.fired to action
+            }
+        }
+        return ready
+    }
+}

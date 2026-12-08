@@ -45,6 +45,8 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.enchantment.Enchantments
 import net.minecraft.world.level.block.BedBlock
+import net.minecraft.world.level.block.Block
+import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.RespawnAnchorBlock
 import kotlin.math.acos
 import kotlin.math.sqrt
@@ -172,18 +174,10 @@ internal class RuleSnapshots {
             protection = armourPieces.sumOf { it.getEnchantment(Enchantments.PROTECTION) },
             bucketClutch = bucketClutch(),
             crashSpeed = crashSpeed(),
+            landingFallMultiplier = landingFallMultiplier(),
         )
         val forecast = nativeForecast.forecastFor(p, glidingOrDeploying(p)) ?: return base
-        return base.copy(
-            // A fall 4+ blocks old is followed along its curve; otherwise the straight-down scan stands
-            fallHeight = forecast.landingFallHeight ?: base.fallHeight,
-            waterBelow = if (forecast.landingFallHeight != null) forecast.landingInWater else base.waterBelow,
-            predictedLandingHazardDamage = forecast.landingDamage,
-            predictedLandingHazardLabel = forecast.landingLabel,
-            predictedTntDamage = forecast.timedTntDamage.sumOf { DeathPredictor.protectFromExplosion(it, base) },
-            predictedProjectileDamage = forecast.projectileHits * DeathPredictor.protectFromHit(DeathPredictor.PROJECTILE_HIT, base),
-            inFlightArrowOwnerNames = forecast.arrowOwnerNames,
-        )
+        return applyNativeForecast(base, forecast)
     }
 
     private fun inPlayerCombat(): Boolean {
@@ -213,9 +207,9 @@ internal class RuleSnapshots {
                 name = name,
                 friend = FriendManager.isFriend(other),
                 distance = distance,
-                armourTier = armourTier(other.getItemBySlot(EquipmentSlot.CHEST)),
-                holding = held(other.mainHandItem),
-                lookingAtMe = lookingAt(other, self),
+                armourTier = chestArmourTier(other.getItemBySlot(EquipmentSlot.CHEST)),
+                holding = heldItemKind(other.mainHandItem),
+                lookingAtMe = isLookingAt(other, self),
                 approachingSpeed = approach,
                 hitMeWithinMs = lastHitBy[name]?.let { now - it },
             )
@@ -255,38 +249,68 @@ internal class RuleSnapshots {
         }
         return result
     }
-
-    private fun percent(stack: ItemStack): Int? =
-        if (stack.isDamageableItem) (stack.maxDamage - stack.damageValue) * 100 / stack.maxDamage else null
-
-    private fun armourTier(chest: ItemStack): Int = chestArmourTier(chest)
-
-    private fun held(stack: ItemStack): Held = heldItemKind(stack)
-
-    private fun lookingAt(other: Player, target: Player): Boolean = isLookingAt(other, target)
-
-    /** Air blocks straight below the player's feet, up to [FALL_SCAN]; an unloaded chunk is not air (unknown) */
-    private fun airBelow(): Int {
-        val level = mc.level!!
-        val feet = mc.player!!.blockPosition()
-        if (!level.hasChunkAt(feet)) return 0
-        var depth = 0
-        while (depth < FALL_SCAN && level.getBlockState(feet.below(depth + 1)).isAir) depth++
-        return depth
-    }
-
-    private fun waterBelow(): Boolean {
-        val p = mc.player!!
-        val level = mc.level!!
-        var pos = p.blockPosition().below()
-        repeat(FALL_SCAN) {
-            val state = level.getBlockState(pos)
-            if (!state.isAir) return state.fluidState.isSource && state.block == net.minecraft.world.level.block.Blocks.WATER
-            pos = pos.below()
-        }
-        return false
-    }
 }
+
+private fun percent(stack: ItemStack): Int? =
+    if (stack.isDamageableItem) (stack.maxDamage - stack.damageValue) * 100 / stack.maxDamage else null
+
+private fun applyNativeForecast(base: SelfSnapshot, forecast: NativeThreatForecast.Forecast): SelfSnapshot = base.copy(
+    // A fall 4+ blocks old is followed along its curve; otherwise the straight-down scan stands
+    fallHeight = forecast.landingFallHeight ?: base.fallHeight,
+    waterBelow = if (forecast.landingFallHeight != null) forecast.landingInWater else base.waterBelow,
+    landingFallMultiplier = if (forecast.landingFallHeight != null) {
+        forecast.landingFallMultiplier
+    } else {
+        base.landingFallMultiplier
+    },
+    predictedLandingHazardDamage = forecast.landingDamage,
+    predictedLandingHazardLabel = forecast.landingLabel,
+    predictedTntDamage = forecast.timedTntDamage.sumOf { DeathPredictor.protectFromExplosion(it, base) },
+    predictedProjectileDamage = forecast.projectileHits * DeathPredictor.protectFromHit(DeathPredictor.PROJECTILE_HIT, base),
+    inFlightArrowOwnerNames = forecast.arrowOwnerNames,
+)
+
+/** Air blocks straight below the player's feet, up to [RuleSnapshots.FALL_SCAN]; an unloaded chunk is not air (unknown) */
+private fun airBelow(): Int {
+    val level = mc.level!!
+    val feet = mc.player!!.blockPosition()
+    if (!level.hasChunkAt(feet)) return 0
+    var depth = 0
+    while (depth < RuleSnapshots.FALL_SCAN && level.getBlockState(feet.below(depth + 1)).isAir) depth++
+    return depth
+}
+
+private fun waterBelow(): Boolean {
+    val p = mc.player!!
+    val level = mc.level!!
+    var pos = p.blockPosition().below()
+    repeat(RuleSnapshots.FALL_SCAN) {
+        val state = level.getBlockState(pos)
+        if (!state.isAir) return state.fluidState.isSource && state.block == Blocks.WATER
+        pos = pos.below()
+    }
+    return false
+}
+
+private fun landingFallMultiplier(): Double {
+    val p = mc.player!!
+    val level = mc.level!!
+    val feetMult = blockFallMultiplier(level.getBlockState(p.blockPosition()).block)
+    if (feetMult < DeathPredictor.FALL_MULT_DEFAULT) return feetMult
+    var pos = p.blockPosition().below()
+    repeat(RuleSnapshots.FALL_SCAN) {
+        val state = level.getBlockState(pos)
+        if (!state.isAir) return blockFallMultiplier(state.block)
+        pos = pos.below()
+    }
+    return DeathPredictor.FALL_MULT_DEFAULT
+}
+
+internal fun blockFallMultiplier(block: Block): Double = DeathPredictor.fallDamageMultiplier(
+    isSlime = block == Blocks.SLIME_BLOCK,
+    isHoneyOrHay = block == Blocks.HONEY_BLOCK || block == Blocks.HAY_BLOCK,
+    isBed = block is BedBlock,
+)
 
 /** Baritone is working, may break falls with a water bucket and has one in the hotbar */
 /** A glide about to end in terrain: the pilot's own judgement, or one second ahead at the current look */

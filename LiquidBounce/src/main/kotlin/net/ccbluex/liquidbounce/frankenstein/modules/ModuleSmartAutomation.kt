@@ -36,6 +36,7 @@ import net.ccbluex.liquidbounce.frankenstein.smart.automation.SmartFeature
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.nextPause
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.pauseAfterWorldChange
 import net.ccbluex.liquidbounce.frankenstein.smart.automation.shouldLandUpgradeFlight
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalSupervisor
 import net.ccbluex.liquidbounce.utils.client.mc
 
 /**
@@ -59,6 +60,11 @@ internal object ModuleSmartAutomation : ClientModule("SmartAutomation", ModuleCa
             // Switched off under the master, the visuals stop without their own onDisabled
             if (!on && ModuleSmartAutomation.enabled) {
                 ModuleSmartVisuals.resetState()
+            }
+        }
+        var survivalSupervisor by boolean("SurvivalSupervisor", true).onChanged { on ->
+            if (!on && ModuleSmartAutomation.enabled && !ModuleSurvivalSupervisor.enabled) {
+                SurvivalSupervisor.releaseAll()
             }
         }
     }
@@ -94,6 +100,11 @@ internal object ModuleSmartAutomation : ClientModule("SmartAutomation", ModuleCa
         set(value) {
             Features.smartVisuals = value
         }
+    var survivalSupervisor: Boolean
+        get() = Features.survivalSupervisor
+        set(value) {
+            Features.survivalSupervisor = value
+        }
 
     /** Set by the pause key; only meaningful while the module is enabled. */
     @Volatile
@@ -124,6 +135,10 @@ internal object ModuleSmartAutomation : ClientModule("SmartAutomation", ModuleCa
         // The visuals stop here too: drop hole boxes and card opacities they would show stale later
         if (!ModuleSmartVisuals.enabled) {
             ModuleSmartVisuals.resetState()
+        }
+        // Release survival leases/inputs when SurvivalSupervisor is not independently enabled
+        if (!ModuleSurvivalSupervisor.enabled) {
+            SurvivalSupervisor.releaseAll()
         }
     }
 

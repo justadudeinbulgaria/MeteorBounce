@@ -342,6 +342,7 @@ class McpPerceptionToolsTest {
                 "takeScreenshot",
                 "getTungstenStatus",
                 "getAntiCheatStatus",
+                "getSmartStatus",
                 "listModules",
                 "getModuleSettings",
                 "listWorlds",

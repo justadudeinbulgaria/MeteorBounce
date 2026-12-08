@@ -12,6 +12,7 @@
         engineFilter,
         gridSize,
         highlightModuleName,
+        jumpHighlightTarget,
         layoutSize,
         maxPanelZIndex,
         scaleFactor,
@@ -301,16 +302,32 @@
     }
 
     const unsubscribeHighlight = highlightModuleName.subscribe((name) => {
+        if (!name || $jumpHighlightTarget?.moduleName === name) return;
         const highlightModule = modules.find(
             (m) => m.name === name,
         );
         if (highlightModule) {
             panelConfig.zIndex = ++$maxPanelZIndex;
             panelConfig.expanded = true;
+            rowsBuilt = true;
+            fixPosition();
             savePanelConfig();
         }
     });
     onDestroy(unsubscribeHighlight);
+
+    const unsubscribeJumpHighlight = jumpHighlightTarget.subscribe((target) => {
+        if (!target) return;
+        const matchedModule = modules.find((m) => m.name === target.moduleName);
+        if (matchedModule) {
+            panelConfig.zIndex = ++$maxPanelZIndex;
+            panelConfig.expanded = true;
+            rowsBuilt = true;
+            fixPosition();
+            savePanelConfig();
+        }
+    });
+    onDestroy(unsubscribeJumpHighlight);
 
     listen("moduleToggle", (e: ModuleToggleEvent) => {
         const moduleName = e.moduleName;
@@ -399,8 +416,8 @@
             bind:this={modulesElement}
     >
         {#if rowsBuilt}
-            {#each modules as {name, enabled, description, aliases, engine: moduleEngine, isSmart, hasSettings} (name)}
-                <Module {name} {enabled} {description} {aliases} engine={moduleEngine} {isSmart} panelEngine={engine} hasSettings={hasSettings ?? true}/>
+            {#each modules as {name, category: moduleCategory, enabled, description, aliases, engine: moduleEngine, isSmart, hasSettings} (name)}
+                <Module {name} category={moduleCategory} {enabled} {description} {aliases} engine={moduleEngine} {isSmart} panelEngine={engine} hasSettings={hasSettings ?? true}/>
             {/each}
         {/if}
     </div>
@@ -510,6 +527,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     background-color: var(--clickgui-panel-body-background-color);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
     &.expanded {
       max-height: min(620px, var(--modules-max-height));

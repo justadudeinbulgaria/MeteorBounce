@@ -31,12 +31,18 @@ import baritone.api.utils.interfaces.IGoalRenderPos
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneProcess
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
-import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
+import net.ccbluex.liquidbounce.frankenstein.boat.BoatBaritoneBridge
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.minecraft.core.BlockPos
 import kotlin.math.abs
 import kotlin.math.min
+
+enum class InterceptedTargetMode {
+    STANDARD,
+    STATIONARY_INTERACTION,
+    COMPOSITE_PATH_TAIL,
+}
 
 data class InterceptedBaritoneTarget(
     val process: BaritoneProcess,
@@ -45,8 +51,14 @@ data class InterceptedBaritoneTarget(
     val y: Int,
     val z: Int,
     val radius: Int = 0,
-    val stationaryInteraction: Boolean = false,
-)
+    val mode: InterceptedTargetMode = InterceptedTargetMode.STANDARD,
+) {
+    val stationaryInteraction: Boolean
+        get() = mode == InterceptedTargetMode.STATIONARY_INTERACTION
+
+    val isCompositePathTail: Boolean
+        get() = mode == InterceptedTargetMode.COMPOSITE_PATH_TAIL
+}
 
 /**
  * Classloader-safe boundary between `IBaritone` (`libs/baritone-fabric.jar`) and `TungstenEngine`.
@@ -61,7 +73,8 @@ object TungstenBaritoneInterceptor {
     private const val MAX_CURSOR_LOOKAHEAD = 64
     private const val GOAL_HANDOFF_RADIUS = 0.62
     private const val GOAL_HANDOFF_VERT = 0.75
-    private const val MINING_GOAL_REACH_SQ = 2.2 * 2.2
+    internal const val MINING_GOAL_REACH_SQ = 3.8 * 3.8
+    private const val MAX_GOAL_NEAR_RADIUS_PROBE = 256
 
     @Volatile
     private var testStationaryOverride: Boolean? = null
@@ -70,7 +83,7 @@ object TungstenBaritoneInterceptor {
     fun isInterceptingInput(): Boolean {
         if (!BaritoneService.available || !TungstenNative.isAvailable) return false
         if (!runCatching { ModuleBaritone.TungstenSettings.enabled }.getOrDefault(false)) return false
-        if (ElytraPilot.active || BoatPilot.active) return false
+        if (ElytraPilot.active || BoatBaritoneBridge.isPilotControllingInput()) return false
         if (isStationaryInteraction()) return false
         if (TungstenEngine.isYieldingNoRouteFallback) return false
         return TungstenEngine.ownsGroundMovement
@@ -84,12 +97,12 @@ object TungstenBaritoneInterceptor {
 
     fun pollTarget(): InterceptedBaritoneTarget? {
         if (!BaritoneService.available) return null
-        if (ElytraPilot.active || BoatPilot.active) return null
+        if (ElytraPilot.active || BoatBaritoneBridge.isPilotControllingInput()) return null
         return runCatching { Api.pollTarget() }.getOrNull()
     }
 
     /**
-     * Reads Baritone's active GOTO goal even while a vehicle pilot ([BoatPilot] / [ElytraPilot]) is driving,
+     * Reads Baritone's active GOTO goal even while a vehicle pilot (`BoatPilot` / [ElytraPilot]) is driving,
      * so [TungstenEngine] can seamlessly complete the final mile on foot if Baritone drops its path during
      * boat dismount/collect.
      */
@@ -125,6 +138,37 @@ object TungstenBaritoneInterceptor {
     ): Boolean {
         if ((builderActive || farmActive) && !isPathing) return true
         return mineActive && (!isPathing || clickLeftForced || requestPauseActive || withinMiningGoalReach)
+    }
+
+    /** True when the block center at [pos] lies within realistic direct mining reach of [eyeX]/[eyeY]/[eyeZ]. */
+    internal fun isWithinMiningGoalReachSq(eyeX: Double, eyeY: Double, eyeZ: Double, pos: BlockPos): Boolean {
+        val dx = (pos.x + 0.5) - eyeX
+        val dy = (pos.y + 0.5) - eyeY
+        val dz = (pos.z + 0.5) - eyeZ
+        return dx * dx + dy * dy + dz * dz <= MINING_GOAL_REACH_SQ
+    }
+
+    /**
+     * Recovers the exact integer radius of a Baritone `GoalNear` without private field reflection
+     * by probing `isInGoalAtOffset(r)` via exponential + binary search.
+     */
+    internal fun resolveGoalNearRadius(
+        maxProbe: Int = MAX_GOAL_NEAR_RADIUS_PROBE,
+        isInGoalAtOffset: (Int) -> Boolean,
+    ): Int {
+        if (!isInGoalAtOffset(1)) return 0
+        var lo = 1
+        var hi = 2
+        while (hi < maxProbe && isInGoalAtOffset(hi)) {
+            lo = hi
+            hi = (hi * 2).coerceAtMost(maxProbe)
+        }
+        if (isInGoalAtOffset(hi)) return hi
+        while (lo + 1 < hi) {
+            val mid = (lo + hi) ushr 1
+            if (isInGoalAtOffset(mid)) lo = mid else hi = mid
+        }
+        return lo
     }
 
     /**
@@ -200,10 +244,7 @@ object TungstenBaritoneInterceptor {
             for (g in subGoals) {
                 val pos = (g as? IGoalRenderPos)?.goalPos
                 if (pos == null || level.getBlockState(pos).isAir) continue
-                val dx = (pos.x + 0.5) - eye.x
-                val dy = (pos.y + 0.5) - eye.y
-                val dz = (pos.z + 0.5) - eye.z
-                if (dx * dx + dy * dy + dz * dz <= MINING_GOAL_REACH_SQ) return true
+                if (isWithinMiningGoalReachSq(eye.x, eye.y, eye.z, pos)) return true
             }
             return false
         }
@@ -222,7 +263,7 @@ object TungstenBaritoneInterceptor {
                     x = p.x,
                     y = p.y,
                     z = p.z,
-                    stationaryInteraction = true,
+                    mode = InterceptedTargetMode.STATIONARY_INTERACTION,
                 )
             }
             val behavior = baritone.pathingBehavior
@@ -257,7 +298,7 @@ object TungstenBaritoneInterceptor {
                         x = gp.x,
                         y = gp.y,
                         z = gp.z,
-                        radius = 2,
+                        radius = resolveGoalNearRadius { offset -> goal.isInGoal(gp.x + offset, gp.y, gp.z) },
                     )
                 }
                 is IGoalRenderPos -> {
@@ -279,6 +320,7 @@ object TungstenBaritoneInterceptor {
                 x = pathEnd.x,
                 y = pathEnd.y,
                 z = pathEnd.z,
+                mode = InterceptedTargetMode.COMPOSITE_PATH_TAIL,
             )
         }
 

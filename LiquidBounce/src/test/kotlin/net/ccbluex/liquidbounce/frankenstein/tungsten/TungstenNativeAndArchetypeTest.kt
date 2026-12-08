@@ -239,7 +239,7 @@ class TungstenNativeAndArchetypeTest {
             repeat(4) {
                 bridge.tick(
                     MovementSensor(
-                        feetX = 2.78,
+                        feetX = 3.08,
                         feetY = 64.0,
                         feetZ = 0.5,
                         onGround = true,

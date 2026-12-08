@@ -33,30 +33,48 @@ Context::Context(int dimension, int maxHeight)
 
 Context::~Context() {
     for (auto& [key, chunk] : chunks_) std::free(chunk);
+    for (uint8_t* old : retired_) std::free(old);
+}
+
+void Context::retireBufferLocked(uint8_t* buf) {
+    if (!buf) return;
+    retired_.push_back(buf);
+    while (retired_.size() > MAX_RETIRED_BUFFERS) {
+        std::free(retired_.front());
+        retired_.pop_front();
+    }
 }
 
 uint8_t* Context::allocate(int32_t x, int32_t z) {
-    auto* chunk = static_cast<uint8_t*>(std::calloc(1, CHUNK_BYTES));
-    if (!chunk) return nullptr;
+    // Allocate and zero-initialize outside the write lock before publishing so concurrent
+    // find() readers never observe in-place mutation or ABA reuse of an older buffer.
+    auto* fresh = static_cast<uint8_t*>(std::calloc(1, CHUNK_BYTES));
+    if (!fresh) return nullptr;
     std::unique_lock lock(mutex_);
-    auto [it, inserted] = chunks_.try_emplace(chunkKey(x, z), chunk);
+    const int64_t key = chunkKey(x, z);
+    auto [it, inserted] = chunks_.try_emplace(key, fresh);
     if (!inserted) {
-        std::free(it->second);
-        it->second = chunk;
+        uint8_t* old = it->second;
+        it->second = fresh;
+        retireBufferLocked(old);
     }
-    return chunk;
+    return fresh;
 }
 
 bool Context::insert(int32_t x, int32_t z, const uint8_t* bytes) {
-    // Allocated before the lock so readers wait only for the copy
+    // Allocate and copy the full snapshot outside the write lock, then atomically swap the
+    // published pointer under unique_lock and retire any previous buffer read-only.
     auto* fresh = static_cast<uint8_t*>(std::malloc(CHUNK_BYTES));
     if (!fresh) return false;
+    std::memcpy(fresh, bytes, CHUNK_BYTES);
     std::unique_lock lock(mutex_);
-    auto [it, inserted] = chunks_.try_emplace(chunkKey(x, z), fresh);
-    // An existing chunk is overwritten in place, so addresses handed out earlier stay valid
-    std::memcpy(it->second, bytes, CHUNK_BYTES);
-    lock.unlock();
-    if (!inserted) std::free(fresh);
+    const int64_t key = chunkKey(x, z);
+    auto [it, inserted] = chunks_.try_emplace(key, fresh);
+    if (!inserted) {
+        uint8_t* old = it->second;
+        it->second = fresh;
+        retireBufferLocked(old);
+    }
     return true;
 }
 
@@ -103,7 +121,8 @@ void Context::cull(int32_t chunkX, int32_t chunkZ, int32_t maxDistanceBlocks) {
         const double dx = x * 16.0 + 8.0 - centreX;
         const double dz = z * 16.0 + 8.0 - centreZ;
         if (dx * dx + dz * dz > maxSq) {
-            std::free(it->second);
+            // Retire read-only into bounded FIFO deque rather than freeing immediately or recycling.
+            retireBufferLocked(it->second);
             it = chunks_.erase(it);
         } else {
             ++it;

@@ -6,6 +6,7 @@
     import Switch from "./common/Switch.svelte";
     import {setItem} from "../../../integration/persistent_storage";
     import {convertToSpacedString, spaceSeperatedNames} from "../../../theme/theme_config";
+    import {jumpHighlightTarget, shouldExpandGroupForJump} from "../clickgui_store";
 
     export let setting: ModuleSetting;
     export let path: string;
@@ -20,6 +21,10 @@
     let nestedSettings = cSetting.value.slice(1);
 
     let expanded = localStorage.getItem(thisPath) === "true";
+
+    $: if (!expanded && nestedSettings.length > 0 && shouldExpandGroupForJump($jumpHighlightTarget, thisPath)) {
+        expanded = true;
+    }
 
     $: setItem(thisPath, expanded.toString());
 

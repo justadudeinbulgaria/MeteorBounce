@@ -38,6 +38,8 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
+import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.kotlin.Minecraft
@@ -159,8 +161,31 @@ internal object McpBlueprintBuilder : EventListener {
 
     private val tickWaiters = ArrayList<TickWaiter>()
 
+    init {
+        ensureGoalMutualExclusionWired()
+    }
+
+    internal fun ensureGoalMutualExclusionWired() {
+        GoalTaskManager.isExternalBuildActive = { isActive() }
+        GoalTaskManager.cancelExternalBuild = { reason ->
+            if (OpSecHardenedLock.isLocked || reason.startsWith("Locked by OpSec", ignoreCase = true)) {
+                emergencyStop(reason)
+            } else {
+                cancel(reason)
+            }
+        }
+    }
+
+    internal fun isActive(): Boolean = synchronized(lock) {
+        activeBuild != null || activeMine != null
+    }
+
     @Suppress("unused")
     private val gameTickHandler = handler<GameTickEvent> {
+        if (OpSecHardenedLock.isLocked && hasActiveMcpWork()) {
+            emergencyStop(OpSecHardenedLock.lockReason() ?: McpOpSecTools.DEFAULT_HARDENED_LOCK_REASON)
+            return@handler
+        }
         tickPendingWaiters()
         if (enforceLivePolicyOnTick()) {
             return@handler
@@ -171,6 +196,12 @@ internal object McpBlueprintBuilder : EventListener {
     }
 
     internal fun enforceLivePolicyOnTick(): Boolean {
+        if (OpSecHardenedLock.isLocked) {
+            if (hasActiveMcpWork()) {
+                emergencyStop(OpSecHardenedLock.lockReason() ?: McpOpSecTools.DEFAULT_HARDENED_LOCK_REASON)
+            }
+            return true
+        }
         if (activeUseHold == null && activeMine == null && activeBuild == null) {
             return false
         }
@@ -283,7 +314,13 @@ internal object McpBlueprintBuilder : EventListener {
         originZ: Int,
         voxels: List<BlueprintVoxel>,
     ): BuildJobStatus {
+        if (OpSecHardenedLock.isLocked) {
+            error(OpSecHardenedLock.lockReason() ?: McpOpSecTools.DEFAULT_HARDENED_LOCK_REASON)
+        }
         validateBlueprint(voxels)
+        check(!GoalTaskManager.isRunning()) {
+            "Cannot start blueprint/mine job while GoalPlanner is active; cancelGoal first"
+        }
         val ordered = sortVoxelsBottomUp(voxels)
         val entries = ordered.mapTo(ArrayList(ordered.size)) { v ->
             BuildVoxelEntry(
@@ -313,8 +350,14 @@ internal object McpBlueprintBuilder : EventListener {
         autoTool: Boolean,
         maxTicks: Int,
     ): CompletableDeferred<Map<String, Any?>> {
+        if (OpSecHardenedLock.isLocked) {
+            error(OpSecHardenedLock.lockReason() ?: McpOpSecTools.DEFAULT_HARDENED_LOCK_REASON)
+        }
         require(maxTicks in 1..MAX_MINE_TICKS) {
             "maxTicks must be between 1 and $MAX_MINE_TICKS (got $maxTicks)"
+        }
+        check(!GoalTaskManager.isRunning()) {
+            "Cannot start blueprint/mine job while GoalPlanner is active; cancelGoal first"
         }
         val level = mc.level ?: error("Not in world")
         val player = mc.player ?: error("Not in world")
@@ -405,15 +448,17 @@ internal object McpBlueprintBuilder : EventListener {
         return statusAfter
     }
 
-    fun emergencyStop() {
+    fun emergencyStop(reason: String = "emergency_stop") {
+        GoalTaskManager.cancelIfMcpOwned(reason)
         val hadActiveJob = synchronized(lock) { activeBuild != null || activeMine != null }
         val shouldStopNav = hadActiveJob ||
             BaritoneService.status.owner == "mcp" ||
             McpToolCatalog.hasLastGoal()
-        cancelPendingTickWaiters()
+        val waiterReason = if (reason == "emergency_stop") "MCP emergency stop" else reason
+        cancelPendingTickWaiters(waiterReason)
         releaseActiveUseHold()
         releaseSneakHoldSafe()
-        cancelInternal("emergency_stop", allowStopNav = false)
+        cancelInternal(reason, allowStopNav = false)
         if (shouldStopNav) {
             stopActiveNavigation()
         }
@@ -436,14 +481,14 @@ internal object McpBlueprintBuilder : EventListener {
         }
     }
 
-    private fun cancelPendingTickWaiters() {
+    private fun cancelPendingTickWaiters(reason: String = "MCP emergency stop") {
         val pending = synchronized(lock) {
             val copy = tickWaiters.toList()
             tickWaiters.clear()
             copy
         }
         for (waiter in pending) {
-            waiter.deferred.completeExceptionally(IllegalStateException("MCP emergency stop"))
+            waiter.deferred.completeExceptionally(IllegalStateException(reason))
         }
     }
 

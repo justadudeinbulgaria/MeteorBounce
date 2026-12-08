@@ -20,6 +20,7 @@ package net.ccbluex.liquidbounce.frankenstein.tungsten
 
 import net.ccbluex.liquidbounce.event.EventListener
 import net.ccbluex.liquidbounce.event.events.GameTickEvent
+import net.ccbluex.liquidbounce.event.events.NotificationEvent
 import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.module.ModuleManager
@@ -30,6 +31,7 @@ import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RuleOverrides
 import net.ccbluex.liquidbounce.frankenstein.baritone.rules.RulesService
+import net.ccbluex.liquidbounce.frankenstein.boat.BoatBaritoneBridge
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatItems
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatPilot
 import net.ccbluex.liquidbounce.frankenstein.boat.BoatSurface
@@ -40,37 +42,49 @@ import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.FlightState
 import net.ccbluex.liquidbounce.frankenstein.elytra.V3
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleHoleSnap
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
+import net.ccbluex.liquidbounce.frankenstein.smart.ConflictMonitor
+import net.ccbluex.liquidbounce.frankenstein.smart.LeasePriority
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartContext
 import net.ccbluex.liquidbounce.frankenstein.smart.moduleBaseName
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalSupervisor
 import net.ccbluex.liquidbounce.utils.aiming.RotationManager
+import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.utils.client.mc
+import net.ccbluex.liquidbounce.utils.client.notification
 import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.player.LocalPlayer
 import net.minecraft.core.BlockPos
-import net.minecraft.core.Direction
 import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.Registries
 import net.minecraft.world.InteractionHand
+import net.minecraft.world.effect.MobEffectUtil
 import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.Pose
+import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.entity.vehicle.boat.AbstractBoat
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import net.minecraft.world.item.enchantment.Enchantments
+import net.minecraft.world.level.ClipContext
+import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.DoorBlock
 import net.minecraft.world.level.block.FenceGateBlock
+import net.minecraft.world.level.block.TrapDoorBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import net.minecraft.world.phys.BlockHitResult
+import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -106,7 +120,39 @@ internal object TungstenEngine : EventListener {
     private const val VERTICAL_STEP_ACTIVATE_HORIZ = 0.65
     private const val VERTICAL_STEP_ACTIVATE_VERT = 0.6
     private const val DOOR_OPEN_REACH_SQ = 2.6 * 2.6
-    private const val DOOR_OPEN_COOLDOWN_TICKS = 6
+    internal const val STANDALONE_NO_ROUTE_MAX_TICKS = 160
+    internal const val STANDALONE_STALL_MAX_TICKS = 200
+    private const val COMPOSITE_TAIL_JITTER_SQ = 4 * 4
+    internal const val AUTONOMY_LEASE_OWNER = "tungsten"
+    internal const val SURVIVAL_LEASE_OWNER = "tungsten:survival"
+    private const val LEASE_TTL_TICKS = 3
+    private const val SURVIVAL_SHORE_SCAN_RADIUS = 6
+    private const val SURVIVAL_SHORE_MIN_DY = -1
+    private const val SURVIVAL_SHORE_MAX_DY = 2
+    private const val LAVA_ESCAPE_PITCH_DEG = -12.0f
+    private const val WATER_SURFACE_PITCH_DEG = -45.0f
+    private val SURVIVAL_LEASE_RESOURCES = listOf(
+        ConflictMonitor.Resource.MOVEMENT,
+        ConflictMonitor.Resource.ROTATION,
+    )
+    private val BLOCK_STEP_LEASE_RESOURCES = listOf(
+        ConflictMonitor.Resource.MOVEMENT,
+        ConflictMonitor.Resource.ROTATION,
+        ConflictMonitor.Resource.HOTBAR,
+        ConflictMonitor.Resource.INTERACTION,
+    )
+    private val MPPI_FULL_LEASE_RESOURCES = listOf(
+        ConflictMonitor.Resource.MOVEMENT,
+        ConflictMonitor.Resource.ROTATION,
+    )
+    private val MPPI_MOVE_ONLY_LEASE_RESOURCES = listOf(
+        ConflictMonitor.Resource.MOVEMENT,
+    )
+
+    private val safeguard = TungstenLoopSafeguard()
+
+    @Volatile
+    private var lastSurvivalModeLabel: String? = null
 
     @Volatile
     var currentPlan: MacroPlanData? = null
@@ -151,7 +197,10 @@ internal object TungstenEngine : EventListener {
     private var vehicleHandoffTarget: InterceptedBaritoneTarget? = null
     private val initialBackoff = InitialPlanBackoff()
     private val planProgress = PlanProgress()
-    private val doorOpenCooldownUntil = HashMap<BlockPos, Int>()
+    private val placeCooldown = PlaceCooldownTracker()
+    internal val breakRefusals = BreakRefusalTable()
+    internal val openRefusals = OpenRefusalTable()
+    private var standaloneNoRouteTicks = 0
 
     /** The plan [activeStep] was built from; a completed step only advances that plan */
     private var stepPlan: MacroPlanData? = null
@@ -165,10 +214,20 @@ internal object TungstenEngine : EventListener {
     internal var lastCombatMode: CombatArbitrationMode = CombatArbitrationMode.NONE
         private set
 
+    /** Lock-independent check used by cancel/lock hooks so active plans are always torn down. */
+    internal val hasActiveTask: Boolean
+        get() = standaloneTarget != null ||
+            activeTarget != null ||
+            currentPlan != null ||
+            activeStep != null ||
+            BoatPilot.active ||
+            ElytraPilot.active
+
     /** True whenever an automation task (ground/parkour, BoatPilot, or ElytraPilot) is actively running. */
     val isActive: Boolean
         get() {
-            if (!runCatching { ModuleBaritone.enabled }.getOrDefault(false)) return false
+            if (OpSecHardenedLock.isLocked) return false
+            if (!runCatching { ModuleBaritone.running }.getOrDefault(false)) return false
             return ownsGroundMovement ||
                 activeTarget?.stationaryInteraction == true ||
                 BoatPilot.active ||
@@ -178,9 +237,10 @@ internal object TungstenEngine : EventListener {
     /** True while `TungstenEngine` owns ground/parkour/swim movement (excluding stationary build/farm clicks). */
     val ownsGroundMovement: Boolean
         get() {
+            if (OpSecHardenedLock.isLocked) return false
             if (!TungstenNative.isAvailable) return false
             if (!runCatching { ModuleBaritone.TungstenSettings.enabled }.getOrDefault(false)) return false
-            if (BoatPilot.active || ElytraPilot.active) return false
+            if (BoatBaritoneBridge.isPilotControllingInput() || ElytraPilot.active) return false
             val t = standaloneTarget ?: activeTarget ?: return false
             return !t.stationaryInteraction
         }
@@ -236,12 +296,156 @@ internal object TungstenEngine : EventListener {
         return RuleOverrides.resolveDesired("allowPlace", base).toBooleanStrictOrNull() ?: true
     }
 
+    internal fun isVanillaSprintEligible(foodLevel: Int, mayFly: Boolean, hasBlindness: Boolean): Boolean =
+        (foodLevel > 6 || mayFly) && !hasBlindness
+
     fun effectiveAllowSprint(): Boolean {
         val base = BaritoneService.getSetting("allowSprint") ?: "true"
-        return RuleOverrides.resolveDesired("allowSprint", base).toBooleanStrictOrNull() ?: true
+        val configured = RuleOverrides.resolveDesired("allowSprint", base).toBooleanStrictOrNull() ?: true
+        if (!configured || TungstenExecutor.isAntiCheatSettling()) return false
+        val player = mc.player ?: return true
+        return isVanillaSprintEligible(
+            foodLevel = player.foodData.foodLevel,
+            mayFly = player.abilities.mayfly,
+            hasBlindness = player.hasEffect(MobEffects.BLINDNESS),
+        )
+    }
+
+    internal fun shouldExpireStandaloneTarget(
+        hasStandaloneTarget: Boolean,
+        hasCurrentPlan: Boolean,
+        hasActiveStep: Boolean,
+        noRouteTicks: Int,
+        stalledTicks: Int,
+    ): Boolean {
+        if (!hasStandaloneTarget) return false
+        if (!hasCurrentPlan && !hasActiveStep && noRouteTicks >= STANDALONE_NO_ROUTE_MAX_TICKS) return true
+        return !hasActiveStep && stalledTicks >= STANDALONE_STALL_MAX_TICKS
+    }
+
+    internal fun shouldResetPlanForTargetChange(
+        prev: InterceptedBaritoneTarget?,
+        next: InterceptedBaritoneTarget?,
+        hasCurrentPlan: Boolean,
+    ): Boolean {
+        if (next == null || prev == null) return true
+        if (next.process != prev.process ||
+            next.kind != prev.kind ||
+            next.stationaryInteraction != prev.stationaryInteraction
+        ) {
+            return true
+        }
+        if (next.isCompositePathTail && prev.isCompositePathTail && hasCurrentPlan) {
+            val dx = next.x - prev.x
+            val dy = next.y - prev.y
+            val dz = next.z - prev.z
+            return dx * dx + dy * dy + dz * dz > COMPOSITE_TAIL_JITTER_SQ
+        }
+        return next.x != prev.x || next.y != prev.y || next.z != prev.z || next.radius != prev.radius
+    }
+
+    internal fun resolveMovementSpeedMultiplier(speedAmp: Int, slownessAmp: Int): Float {
+        val speedMul = if (speedAmp >= 0) 1.0f + 0.2f * (speedAmp + 1) else 1.0f
+        val slowMul = if (slownessAmp >= 0) (1.0f - 0.15f * (slownessAmp + 1)).coerceAtLeast(0.0f) else 1.0f
+        return speedMul * slowMul
+    }
+
+    internal fun resolveEffectiveSpeedAmp(speedAmp: Int, slownessAmp: Int): Int {
+        if (speedAmp < 0) return -1
+        if (slownessAmp < 0) return speedAmp
+        val net = resolveMovementSpeedMultiplier(speedAmp, slownessAmp).toDouble()
+        return if (net <= 1.05) -1 else ((net - 1.0) / 0.2 - 1.0).roundToInt().coerceAtLeast(0)
+    }
+
+    /**
+     * Native `PlayerPhysics.cpp` has no Slowness scalar in the 64-byte `PlayerSimState`; on dry ground
+     * under uncompensated Slowness (`mul < 0.90`), clearing the snapshot's initial sprint flag keeps
+     * predicted speed much closer to vanilla (`1.0x` vs `1.3x`) while preserving water swimming pose.
+     */
+    internal fun resolveEffectiveNativeSprint(
+        isSprinting: Boolean,
+        inWater: Boolean,
+        speedAmp: Int,
+        slownessAmp: Int,
+    ): Boolean = isSprinting && (inWater || resolveMovementSpeedMultiplier(speedAmp, slownessAmp) >= 0.90f)
+
+    internal fun resolveMppiPitchNoiseDeg(touchingWater: Boolean, swimming: Boolean): Float =
+        if (touchingWater || swimming) 4.0f else 0.0f
+
+    internal fun isClickRotationAligned(
+        curYaw: Float,
+        curPitch: Float,
+        serverYaw: Float,
+        serverPitch: Float,
+        targetYaw: Float,
+        targetPitch: Float,
+        checkServerRotation: Boolean,
+        maxErrDeg: Float = DEFAULT_AIM_TOLERANCE_DEG,
+    ): Boolean {
+        val curAligned = isAimAligned(
+            currentYaw = curYaw,
+            currentPitch = curPitch,
+            targetYaw = targetYaw,
+            targetPitch = targetPitch,
+            maxErrDeg = maxErrDeg,
+        )
+        if (!curAligned) return false
+        if (!checkServerRotation) return true
+        return isAimAligned(
+            currentYaw = serverYaw,
+            currentPitch = serverPitch,
+            targetYaw = targetYaw,
+            targetPitch = targetPitch,
+            maxErrDeg = maxErrDeg,
+        )
+    }
+
+    internal fun canSatisfyGoalWithSupport(onGround: Boolean, inWater: Boolean, onClimbable: Boolean): Boolean =
+        onGround || inWater || onClimbable
+
+    internal fun isExpectedActiveStepEdit(step: BlockMovementStep?, pos: BlockPos): Boolean = when (step) {
+        null -> false
+        is BlockMovementStep.TraverseBreakPlace -> pos == step.placeTarget || pos in step.toBreak
+        is BlockMovementStep.PillarUp ->
+            pos == step.src || pos == step.src.above(1) || pos == step.src.above(2) || pos in step.toBreak
+        is BlockMovementStep.DigDownward -> pos == step.dest
+    }
+
+    internal fun onWorldBlockChanged(
+        pos: BlockPos,
+        isNowAir: Boolean,
+        isOpenOpenable: Boolean = false,
+        canonicalOpenPos: BlockPos = pos,
+    ) {
+        if (isNowAir) {
+            breakRefusals.clearPos(pos)
+        }
+        if (isOpenOpenable) {
+            openRefusals.clearPos(canonicalOpenPos)
+        }
+        if (isExpectedActiveStepEdit(activeStep, pos)) return
+        if (GroundPlanPolicy.isBlockEditNearRoute(currentPlan, currentWaypointIndex, pos)) {
+            if (activeStep != null) {
+                runCatching { mc.gameMode?.stopDestroyBlock() }
+            }
+            currentPlan = null
+            activeStep = null
+            stepPlan = null
+            placeCooldown.reset()
+            lastReplanTick = -REPLAN_INTERVAL_TICKS
+            initialBackoff.reset()
+        }
+    }
+
+    internal fun setPlanForTest(plan: MacroPlanData?, waypointIndex: Int = 0, step: BlockMovementStep? = null) {
+        currentPlan = plan
+        currentWaypointIndex = waypointIndex
+        activeStep = step
+        stepPlan = if (step != null) plan else null
     }
 
     fun startStandaloneGoal(kind: MacroGoalKind, x: Int, y: Int, z: Int, radius: Int = 0) {
+        if (OpSecHardenedLock.isLocked) return
         standaloneTarget = InterceptedBaritoneTarget(
             process = BaritoneProcess.GOTO,
             kind = kind,
@@ -250,6 +454,7 @@ internal object TungstenEngine : EventListener {
             z = z,
             radius = radius,
         )
+        standaloneNoRouteTicks = 0
         currentPlan = null
         activeStep = null
         lastReplanTick = -REPLAN_INTERVAL_TICKS
@@ -258,18 +463,48 @@ internal object TungstenEngine : EventListener {
 
     fun stopStandalone() {
         standaloneTarget = null
+        standaloneNoRouteTicks = 0
         vehicleHandoffTarget = null
         if (activeTarget == null) {
             clearActivePlan()
         }
     }
 
+    internal fun cancel(reason: String = "cancelled") {
+        val hadWork = hasActiveTask
+        explicitStopTick = ticks
+        standaloneTarget = null
+        standaloneNoRouteTicks = 0
+        vehicleHandoffTarget = null
+        activeTarget = null
+        lastSurvivalModeLabel = null
+        clearActivePlan()
+        TungstenSurvivalBridge.isSurvivalSteeringActive = false
+        TungstenSurvivalBridge.clearDirective()
+        releaseTungstenLeases()
+        TungstenExecutor.publishIdleOrYield(
+            TickExecutionDecision(
+                shouldOverrideInputs = false,
+                controller = ActiveController.NONE,
+                lockYaw = false,
+                triggersRenderThrottle = false,
+            ),
+        )
+        runCatching { AutomationRenderThrottle.syncLiveState() }
+        if (hadWork) {
+            logger.info("[Tungsten] Cancelled active task ({})", reason)
+        }
+    }
+
     fun onBaritoneStopped() {
         explicitStopTick = ticks
         standaloneTarget = null
+        standaloneNoRouteTicks = 0
         vehicleHandoffTarget = null
         activeTarget = null
+        lastSurvivalModeLabel = null
         clearActivePlan()
+        ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)
         TungstenExecutor.publishIdleOrYield(
             TickExecutionDecision(
                 shouldOverrideInputs = false,
@@ -287,8 +522,10 @@ internal object TungstenEngine : EventListener {
      */
     fun onNewBaritoneTask() {
         standaloneTarget = null
+        standaloneNoRouteTicks = 0
         vehicleHandoffTarget = null
         activeTarget = null
+        lastSurvivalModeLabel = null
         clearActivePlan()
         lastReplanTick = -REPLAN_INTERVAL_TICKS
         explicitStopTick = -100
@@ -308,6 +545,7 @@ internal object TungstenEngine : EventListener {
         }
         activeStep = null
         currentPlan = null
+        placeCooldown.reset()
         lastReplanTick = -REPLAN_INTERVAL_TICKS
         initialBackoff.reset()
     }
@@ -321,9 +559,135 @@ internal object TungstenEngine : EventListener {
         return if (ctx != 0L) TungstenNative.telemetry(ctx) else NativeComputeTelemetry()
     }
 
+    fun safeguardSnapshot(): TungstenSafeguardSnapshot = safeguard.snapshot(currentClientTick())
+
+    private fun currentClientTick(): Long =
+        runCatching { mc.player?.tickCount?.toLong() }.getOrNull() ?: ticks.toLong()
+
+    private fun releaseTungstenLeases() {
+        runCatching {
+            ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)
+            ConflictMonitor.leases.releaseOwner(SURVIVAL_LEASE_OWNER)
+        }
+    }
+
+    internal fun checkExecutorWatchdog(
+        currentTick: Long = currentClientTick(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (!safeguard.isStale(currentTick, hasActiveOverride = TungstenExecutor.hasActiveSyntheticOutputs)) {
+            return false
+        }
+        emergencyFailSafeReset(
+            reason = "stale input watchdog",
+            currentTick = currentTick,
+            nowMs = nowMs,
+            fatal = false,
+        )
+        return true
+    }
+
+    internal fun emergencyFailSafeReset(
+        reason: String,
+        currentTick: Long = currentClientTick(),
+        nowMs: Long = System.currentTimeMillis(),
+        fatal: Boolean = false,
+    ) {
+        TungstenExecutor.publishIdleOrYield(
+            TickExecutionDecision(
+                shouldOverrideInputs = false,
+                controller = ActiveController.NONE,
+                lockYaw = false,
+                triggersRenderThrottle = false,
+            ),
+        )
+        runCatching { mc.gameMode?.stopDestroyBlock() }
+        releaseTungstenLeases()
+        activeStep = null
+        stepPlan = null
+        currentPlan = null
+        lastMppiDecision = null
+        lastSurvivalModeLabel = null
+        TungstenSurvivalBridge.clearDirective()
+        val newlyTripped = safeguard.onLoopFailure(
+            reason = reason,
+            currentTick = currentTick,
+            nowMs = nowMs,
+            fatal = fatal,
+        )
+        TungstenSurvivalBridge.isSafeguardTripped = safeguard.isTripped
+        logger.warn("[Tungsten] Fail-safe reset ({}): tripped={}", reason, safeguard.isTripped)
+        if (newlyTripped) {
+            runCatching {
+                notification(
+                    "Tungsten Safeguard",
+                    "Paused after loop failure ($reason); auto-recovering in 5s",
+                    NotificationEvent.Severity.ERROR,
+                )
+            }
+        }
+    }
+
+    internal fun finishTickIfHealthy(clientTick: Long, tripsBefore: Int) {
+        if (safeguard.snapshot(clientTick).totalTrips == tripsBefore) {
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+        }
+    }
+
+    internal fun tryAcquireSurvivalSteeringLease(reason: String, nowTick: Long? = null): Boolean {
+        val granted = ConflictMonitor.leases.acquireAll(
+            resources = SURVIVAL_LEASE_RESOURCES,
+            owner = SURVIVAL_LEASE_OWNER,
+            priority = LeasePriority.EMERGENCY_SURVIVAL,
+            reason = reason,
+            ttlTicks = LEASE_TTL_TICKS,
+            nowTick = nowTick,
+        )
+        if (!granted) {
+            TungstenSurvivalBridge.isSurvivalSteeringActive = false
+            lastSurvivalModeLabel = null
+            TungstenExecutor.publishIdleOrYield(
+                TickExecutionDecision(false, ActiveController.NONE, false, false),
+            )
+        }
+        return granted
+    }
+
+    internal fun recordHealthyTickForTest(tick: Long) {
+        safeguard.recordHealthyTick(tick)
+        TungstenSurvivalBridge.isSafeguardTripped = safeguard.isTripped
+    }
+
+    internal fun isFiniteControlOutput(
+        control: NativeControlInput,
+        baseYaw: Float,
+        basePitch: Float,
+        overrideAim: Pair<Float, Float>? = null,
+    ): Boolean {
+        val aimOk = overrideAim == null || (overrideAim.first.isFinite() && overrideAim.second.isFinite())
+        return baseYaw.isFinite() &&
+            basePitch.isFinite() &&
+            TungstenLoopSafeguard.isFiniteControl(control.yawDelta, control.pitchDelta) &&
+            aimOk
+    }
+
+    internal fun shouldYieldToVehiclePilot(
+        boatPilotControlling: Boolean,
+        elytraPilotActive: Boolean,
+        playerIsFallFlying: Boolean,
+        hasSurvivalDirective: Boolean,
+    ): Boolean = if (hasSurvivalDirective) {
+        elytraPilotActive && playerIsFallFlying
+    } else {
+        boatPilotControlling || elytraPilotActive
+    }
+
     fun activeModeLabel(): String = when {
+        TungstenExecutor.lastDecision.controller == ActiveController.SURVIVAL_CONTROLLER ->
+            lastSurvivalModeLabel ?: "SURVIVAL_MPPI"
         ElytraPilot.active -> "ELYTRA_MPPI"
-        BoatPilot.active -> "BOAT_MPPI"
+        BoatBaritoneBridge.isPilotControllingInput() -> "BOAT_MPPI"
         activeTarget?.stationaryInteraction == true -> "BARITONE_INTERACT"
         activeStep != null -> "BLOCK_MOVEMENT"
         ownsGroundMovement -> initialBackoff.statusLabel.takeIf { currentPlan == null } ?: "PLAYER_MPPI"
@@ -333,12 +697,19 @@ internal object TungstenEngine : EventListener {
 
     internal fun resetForTest() {
         standaloneTarget = null
+        standaloneNoRouteTicks = 0
         vehicleHandoffTarget = null
         activeTarget = null
         explicitStopTick = -100
         lastRulesRevision = Long.MIN_VALUE
-        doorOpenCooldownUntil.clear()
+        lastSurvivalModeLabel = null
+        breakRefusals.clear()
+        openRefusals.clear()
+        placeCooldown.reset()
         clearActivePlan()
+        safeguard.reset()
+        TungstenSurvivalBridge.reset()
+        releaseTungstenLeases()
         TungstenExecutor.publishIdleOrYield(
             TickExecutionDecision(
                 shouldOverrideInputs = false,
@@ -371,6 +742,7 @@ internal object TungstenEngine : EventListener {
         currentWaypointIndex = 0
         activeStep = null
         stepPlan = null
+        placeCooldown.reset()
         initialBackoff.reset()
         lastMppiDecision = null
         val ctx = TungstenWorldSync.nativeCtx
@@ -383,11 +755,18 @@ internal object TungstenEngine : EventListener {
     private val worldChangeHandler = handler<WorldChangeEvent> {
         lastSyncedChunkKey = Long.MIN_VALUE
         lastRulesRevision = Long.MIN_VALUE
-        doorOpenCooldownUntil.clear()
+        breakRefusals.clear()
+        openRefusals.clear()
+        placeCooldown.reset()
         standaloneTarget = null
+        standaloneNoRouteTicks = 0
         vehicleHandoffTarget = null
         activeTarget = null
+        lastSurvivalModeLabel = null
         clearActivePlan()
+        safeguard.reset()
+        TungstenSurvivalBridge.reset()
+        releaseTungstenLeases()
         TungstenExecutor.clearOutputs()
     }
 
@@ -396,28 +775,107 @@ internal object TungstenEngine : EventListener {
         priority = (EventPriorityConvention.FIRST_PRIORITY + 10).toShort(),
     ) {
         if (mc.isPaused) return@handler
+        val clientTick = currentClientTick()
+        try {
+            runTickHandlerBody(clientTick)
+        } catch (t: Throwable) {
+            val fatal = t is LinkageError || t is VirtualMachineError
+            val reason = "${t.javaClass.simpleName}: ${t.message ?: "unexpected error"}"
+            emergencyFailSafeReset(reason = reason, currentTick = clientTick, fatal = fatal)
+            if (t is VirtualMachineError) throw t
+        }
+    }
+
+    private fun runTickHandlerBody(clientTick: Long) {
         ticks++
         val player = mc.player
         val level = mc.level
-        if (player == null || level == null || player.isDeadOrDying || !ModuleBaritone.running) {
+        if (player == null || level == null || player.isDeadOrDying) {
             activeTarget = null
             clearActivePlan()
+            TungstenSurvivalBridge.isSurvivalSteeringActive = false
+            releaseTungstenLeases()
             TungstenExecutor.publishIdleOrYield(
                 TickExecutionDecision(false, ActiveController.NONE, false, false),
             )
-            return@handler
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
         }
-        if (!ModuleBaritone.TungstenSettings.enabled || !TungstenNative.isAvailable) {
+
+        if (OpSecHardenedLock.isLocked) {
             activeTarget = null
+            standaloneTarget = null
+            vehicleHandoffTarget = null
             clearActivePlan()
+            TungstenSurvivalBridge.isSurvivalSteeringActive = false
+            TungstenSurvivalBridge.clearDirective()
+            releaseTungstenLeases()
             TungstenExecutor.publishIdleOrYield(
                 TickExecutionDecision(false, ActiveController.NONE, false, false),
             )
-            return@handler
+            return
+        }
+
+        if (!safeguard.canAttemptTick(clientTick)) {
+            TungstenSurvivalBridge.isSafeguardTripped = true
+            TungstenSurvivalBridge.isSurvivalSteeringActive = false
+            TungstenExecutor.publishIdleOrYield(
+                TickExecutionDecision(false, ActiveController.NONE, false, false),
+            )
+            return
+        }
+
+        if (!TungstenLoopSafeguard.isFiniteKinematics(
+                x = player.x,
+                y = player.y,
+                z = player.z,
+                vx = player.deltaMovement.x,
+                vy = player.deltaMovement.y,
+                vz = player.deltaMovement.z,
+                yaw = player.yRot,
+                pitch = player.xRot,
+            )
+        ) {
+            emergencyFailSafeReset(reason = "non-finite player kinematics", currentTick = clientTick)
+            return
+        }
+
+        val survivalDirective = TungstenSurvivalBridge.activeDirective
+        val isEating = isPlayerEatingFood(player) && !CruiseController.suppressesEatPause
+        if (survivalDirective != null) {
+            handleSurvivalDirectiveTick(
+                level = level,
+                player = player,
+                directive = survivalDirective,
+                isEating = isEating,
+                clientTick = clientTick,
+            )
+            return
+        }
+
+        TungstenSurvivalBridge.isSurvivalSteeringActive = false
+        lastSurvivalModeLabel = null
+        ConflictMonitor.leases.releaseOwner(SURVIVAL_LEASE_OWNER)
+
+        if (!ModuleBaritone.running || !ModuleBaritone.TungstenSettings.enabled || !TungstenNative.isAvailable) {
+            activeTarget = null
+            clearActivePlan()
+            ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)
+            TungstenExecutor.publishIdleOrYield(
+                TickExecutionDecision(false, ActiveController.NONE, false, false),
+            )
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
         }
 
         val ctx = TungstenWorldSync.ensureContextForLevel(level)
-        if (ctx == 0L) return@handler
+        if (ctx == 0L) {
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
+        }
 
         val chunkX = player.blockX shr 4
         val chunkZ = player.blockZ shr 4
@@ -440,18 +898,34 @@ internal object TungstenEngine : EventListener {
                 TungstenWorldSync.syncImmediateNeighborhood(level, chunkX, chunkZ, radiusChunks = 2)
                 invalidatePlanForDanger()
             }
+            val profileChanged = TungstenWorldSync.archetypes.syncMiningProfile(buildMiningToolProfile(level, player))
+            if (profileChanged) {
+                TungstenWorldSync.handleArchetypeRebuildIfNeeded(level, ctx)
+                invalidatePlanForDanger()
+            }
+            val expiredRefusals = breakRefusals.drainExpired()
+            if (expiredRefusals.isNotEmpty()) {
+                TungstenWorldSync.restoreBlocksFromLevel(level, ctx, expiredRefusals)
+            }
         }
 
         TungstenWorldSync.syncLiveDangerAndProjectiles(level)
         updateRateTelemetry(ctx)
 
         // Vehicle pilots push their own inputs while calling stepBoatMppi / stepElytraMppi on this shared ctx
-        if (BoatPilot.active || ElytraPilot.active) {
+        if (shouldYieldToVehiclePilot(
+                boatPilotControlling = BoatBaritoneBridge.isPilotControllingInput(),
+                elytraPilotActive = ElytraPilot.active,
+                playerIsFallFlying = player.isFallFlying,
+                hasSurvivalDirective = false,
+            )
+        ) {
             TungstenBaritoneInterceptor.peekUnderlyingGotoTarget()?.let {
                 vehicleHandoffTarget = it
             }
             activeTarget = null
             activeStep = null
+            ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)
             TungstenExecutor.publishIdleOrYield(
                 TickExecutionDecision(
                     shouldOverrideInputs = false,
@@ -460,7 +934,9 @@ internal object TungstenEngine : EventListener {
                     triggersRenderThrottle = true,
                 ),
             )
-            return@handler
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
         }
 
         var polled = standaloneTarget
@@ -496,32 +972,35 @@ internal object TungstenEngine : EventListener {
         if (polled != activeTarget) {
             val prev = activeTarget
             activeTarget = polled
-            if (polled == null || prev == null || polled.x != prev.x || polled.y != prev.y || polled.z != prev.z || polled.kind != prev.kind) {
+            if (shouldResetPlanForTargetChange(prev, polled, currentPlan != null)) {
                 currentPlan = null
                 currentWaypointIndex = 0
                 activeStep = null
+                stepPlan = null
                 initialBackoff.reset()
             }
         }
 
         if (polled != null && !polled.stationaryInteraction &&
             (polled.process == BaritoneProcess.GOTO || standaloneTarget != null) &&
-            (player.onGround() || player.isInWater) &&
+            canSatisfyGoalWithSupport(player.onGround(), player.isInWater, player.onClimbable()) &&
             isGoalSatisfied(polled, player)
         ) {
             standaloneTarget = null
+            standaloneNoRouteTicks = 0
             activeTarget = null
             clearActivePlan()
+            ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)
             TungstenBaritoneInterceptor.completeGotoGoal()
             TungstenExecutor.publishIdleOrYield(
                 TickExecutionDecision(false, ActiveController.NONE, false, false),
             )
-            return@handler
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
         }
 
         val activeCombatModules = collectActiveCombatModules()
-        // While cruise has the trip, eating does not stop it
-        val isEating = isPlayerEatingFood(player) && !CruiseController.suppressesEatPause
         val combatMode = classifyCombatArbitration(activeCombatModules, isEating)
         lastCombatMode = combatMode
         val incomingArrow = TungstenWorldSync.activeProjectileCount > 0
@@ -533,7 +1012,33 @@ internal object TungstenEngine : EventListener {
 
         if (taskActive && !stationaryBuild && combatMode != CombatArbitrationMode.FULL_PAUSE && !BaritonePauseArbiter.isPaused) {
             maintainMacroPlan(ctx, level, player, polled)
-            advanceWaypointsAndStep(ctx, player)
+            advanceWaypointsAndStep(ctx, level, player)
+        }
+
+        if (standaloneTarget != null && currentPlan == null && activeStep == null && initialBackoff.failures > 0) {
+            standaloneNoRouteTicks++
+        } else if (standaloneTarget == null || currentPlan != null || activeStep != null) {
+            standaloneNoRouteTicks = 0
+        }
+        if (shouldExpireStandaloneTarget(
+                hasStandaloneTarget = standaloneTarget != null,
+                hasCurrentPlan = currentPlan != null,
+                hasActiveStep = activeStep != null,
+                noRouteTicks = standaloneNoRouteTicks,
+                stalledTicks = planProgress.stalledTicks(ticks),
+            )
+        ) {
+            standaloneTarget = null
+            standaloneNoRouteTicks = 0
+            activeTarget = null
+            clearActivePlan()
+            ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)
+            TungstenExecutor.publishIdleOrYield(
+                TickExecutionDecision(false, ActiveController.NONE, false, false),
+            )
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
         }
 
         val decision = TungstenExecutor.evaluateTickDecision(
@@ -544,31 +1049,741 @@ internal object TungstenEngine : EventListener {
             baritoneStationaryInteraction = stationaryBuild,
             combatMode = combatMode,
             arbiterPaused = BaritonePauseArbiter.isPaused,
+            yieldingNoRouteFallback = isYieldingNoRouteFallback,
+            survivalDirectiveActive = false,
+            pauseOwnedOnlyBySurvival = false,
+            safeguardTripped = safeguard.isTripped,
+            isEating = isEating,
         )
 
         if (!decision.shouldOverrideInputs) {
+            ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)
             TungstenExecutor.publishIdleOrYield(decision)
-            return@handler
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
         }
 
-        when (decision.controller) {
-            ActiveController.BLOCK_MOVEMENT_CONTROLLER -> executeBlockMovementTick(level, player, decision)
-            ActiveController.MPPI_CONTROLLER -> {
-                if (activeTarget != null && !stationaryBuild) {
-                    tryAutoOpenDoorOrGate(level, player)
-                }
-                executeGroundMppiTick(ctx, level, player, activeTarget, activeTarget != null, decision)
+        val leaseResources = when {
+            decision.controller == ActiveController.BLOCK_MOVEMENT_CONTROLLER -> BLOCK_STEP_LEASE_RESOURCES
+            decision.lockYaw -> MPPI_MOVE_ONLY_LEASE_RESOURCES
+            else -> MPPI_FULL_LEASE_RESOURCES
+        }
+        val leaseGranted = ConflictMonitor.leases.acquireAll(
+            resources = leaseResources,
+            owner = AUTONOMY_LEASE_OWNER,
+            priority = LeasePriority.AUTONOMOUS_ACTION,
+            reason = decision.controller.name,
+            ttlTicks = LEASE_TTL_TICKS,
+        )
+        if (!leaseGranted) {
+            if (activeStep != null) {
+                runCatching { mc.gameMode?.stopDestroyBlock() }
             }
-            ActiveController.NONE, ActiveController.YIELD_TO_BARITONE_INTERACTION -> {
+            TungstenExecutor.publishIdleOrYield(decision.copy(shouldOverrideInputs = false))
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
+        }
+        if (decision.lockYaw) {
+            ConflictMonitor.leases.release(ConflictMonitor.Resource.ROTATION, AUTONOMY_LEASE_OWNER)
+        }
+        if (decision.controller != ActiveController.BLOCK_MOVEMENT_CONTROLLER) {
+            ConflictMonitor.leases.release(ConflictMonitor.Resource.HOTBAR, AUTONOMY_LEASE_OWNER)
+            ConflictMonitor.leases.release(ConflictMonitor.Resource.INTERACTION, AUTONOMY_LEASE_OWNER)
+        }
+
+        val tripsBefore = safeguard.snapshot(clientTick).totalTrips
+        when (decision.controller) {
+            ActiveController.BLOCK_MOVEMENT_CONTROLLER -> executeBlockMovementTick(level, player, decision, clientTick)
+            ActiveController.MPPI_CONTROLLER -> {
+                val doorAim = if (activeTarget != null && !stationaryBuild) {
+                    tryAutoOpenDoorOrGate(level, player, decision.lockYaw)
+                } else {
+                    null
+                }
+                executeGroundMppiTick(
+                    ctx = ctx,
+                    level = level,
+                    player = player,
+                    target = activeTarget,
+                    taskActive = activeTarget != null,
+                    decision = decision,
+                    clientTick = clientTick,
+                    doorAimOverride = doorAim,
+                )
+            }
+            ActiveController.SURVIVAL_CONTROLLER,
+            ActiveController.NONE,
+            ActiveController.YIELD_TO_BARITONE_INTERACTION,
+            -> {
                 TungstenExecutor.publishIdleOrYield(decision)
             }
         }
+        finishTickIfHealthy(clientTick, tripsBefore)
+    }
+
+    private fun handleSurvivalDirectiveTick(
+        level: ClientLevel,
+        player: LocalPlayer,
+        directive: SurvivalDirective,
+        isEating: Boolean,
+        clientTick: Long,
+    ) {
+        if (shouldYieldToVehiclePilot(
+                boatPilotControlling = BoatBaritoneBridge.isPilotControllingInput(),
+                elytraPilotActive = ElytraPilot.active,
+                playerIsFallFlying = player.isFallFlying,
+                hasSurvivalDirective = true,
+            )
+        ) {
+            TungstenSurvivalBridge.isSurvivalSteeringActive = false
+            lastSurvivalModeLabel = null
+            ConflictMonitor.leases.releaseOwner(SURVIVAL_LEASE_OWNER)
+            TungstenExecutor.publishIdleOrYield(
+                TickExecutionDecision(false, ActiveController.NONE, false, false),
+            )
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
+        }
+
+        if (!TungstenNative.isAvailable) {
+            TungstenSurvivalBridge.isSurvivalSteeringActive = false
+            lastSurvivalModeLabel = null
+            TungstenExecutor.publishIdleOrYield(
+                TickExecutionDecision(false, ActiveController.NONE, false, false),
+            )
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
+        }
+
+        val ctx = TungstenWorldSync.ensureContextForLevel(level)
+        if (ctx == 0L) {
+            TungstenSurvivalBridge.isSurvivalSteeringActive = false
+            lastSurvivalModeLabel = null
+            TungstenExecutor.publishIdleOrYield(
+                TickExecutionDecision(false, ActiveController.NONE, false, false),
+            )
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
+        }
+
+        val pauseOnlySurvival = SurvivalSupervisor.isPauseOwnedOnlyBySurvival(
+            BaritonePauseArbiter.holds.map { it.owner },
+        )
+        val decision = TungstenExecutor.evaluateTickDecision(
+            automationTaskActive = activeTarget != null,
+            idleProjectileDodge = false,
+            incomingProjectileThreat = false,
+            hasBlockMovementStep = false,
+            baritoneStationaryInteraction = false,
+            combatMode = CombatArbitrationMode.NONE,
+            arbiterPaused = BaritonePauseArbiter.isPaused,
+            yieldingNoRouteFallback = false,
+            survivalDirectiveActive = true,
+            pauseOwnedOnlyBySurvival = pauseOnlySurvival,
+            safeguardTripped = safeguard.isTripped,
+            isEating = isEating,
+        )
+        if (!decision.shouldOverrideInputs || decision.controller != ActiveController.SURVIVAL_CONTROLLER) {
+            TungstenSurvivalBridge.isSurvivalSteeringActive = false
+            lastSurvivalModeLabel = null
+            ConflictMonitor.leases.releaseOwner(SURVIVAL_LEASE_OWNER)
+            TungstenExecutor.publishIdleOrYield(decision)
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
+        }
+
+        if (activeStep != null) {
+            runCatching { mc.gameMode?.stopDestroyBlock() }
+            activeStep = null
+            stepPlan = null
+        }
+
+        val tripsBefore = safeguard.snapshot(clientTick).totalTrips
+        executeSurvivalTick(
+            ctx = ctx,
+            level = level,
+            player = player,
+            directive = directive,
+            decision = decision,
+            clientTick = clientTick,
+        )
+        finishTickIfHealthy(clientTick, tripsBefore)
+    }
+
+    private fun executeSurvivalTick(
+        ctx: Long,
+        level: ClientLevel,
+        player: LocalPlayer,
+        directive: SurvivalDirective,
+        decision: TickExecutionDecision,
+        clientTick: Long,
+    ) {
+        val chunkX = player.blockX shr 4
+        val chunkZ = player.blockZ shr 4
+        val chunkKey = (chunkX.toLong() shl 32) or (chunkZ.toLong() and 0xFFFFFFFFL)
+        if (chunkKey != lastSyncedChunkKey || !TungstenWorldSync.isChunkMirrored(chunkX, chunkZ)) {
+            lastSyncedChunkKey = chunkKey
+            TungstenWorldSync.syncImmediateNeighborhood(level, chunkX, chunkZ, radiusChunks = 2)
+        }
+        TungstenWorldSync.syncLiveDangerAndProjectiles(level)
+        updateRateTelemetry(ctx)
+
+        if (!tryAcquireSurvivalSteeringLease(reason = directive.javaClass.simpleName)) {
+            return
+        }
+
+        val baseYaw = RotationManager.movementYaw
+        val basePitch = RotationManager.currentRotation?.pitch ?: player.xRot
+        val lookupProps: (BlockPos) -> VoxelArchetypeProfile = { pos ->
+            TungstenWorldSync.archetypes.propsOf(level.getBlockState(pos))
+        }
+
+        when {
+            directive is SurvivalDirective.EscapeLava ||
+                (directive is SurvivalDirective.RetreatFrom && player.isInLava) -> {
+                val shore = findNearestDryShore(
+                    playerX = player.x,
+                    playerY = player.y,
+                    playerZ = player.z,
+                    lookupProps = lookupProps,
+                )
+                val (control, aim) = buildLavaEscapeControl(
+                    playerX = player.x,
+                    playerZ = player.z,
+                    currentYaw = baseYaw,
+                    shore = shore,
+                    inLava = player.isInLava,
+                    allowSprint = effectiveAllowSprint(),
+                )
+                publishValidatedSurvivalStep(
+                    decision = decision,
+                    control = control,
+                    baseYaw = baseYaw,
+                    basePitch = basePitch,
+                    inWater = false,
+                    overrideAim = aim,
+                    clientTick = clientTick,
+                    modeLabel = "SURVIVAL_SHORE_ESCAPE",
+                )
+            }
+            directive is SurvivalDirective.RetreatFrom -> {
+                executeSurvivalRetreatTick(
+                    ctx = ctx,
+                    level = level,
+                    player = player,
+                    directive = directive,
+                    decision = decision,
+                    baseYaw = baseYaw,
+                    basePitch = basePitch,
+                    lookupProps = lookupProps,
+                    clientTick = clientTick,
+                )
+            }
+            directive is SurvivalDirective.SurfaceWater -> {
+                executeSurvivalSurfaceTick(
+                    ctx = ctx,
+                    level = level,
+                    player = player,
+                    decision = decision,
+                    baseYaw = baseYaw,
+                    basePitch = basePitch,
+                    lookupProps = lookupProps,
+                    clientTick = clientTick,
+                )
+            }
+        }
+    }
+
+    private fun executeSurvivalRetreatTick(
+        ctx: Long,
+        level: ClientLevel,
+        player: LocalPlayer,
+        directive: SurvivalDirective.RetreatFrom,
+        decision: TickExecutionDecision,
+        baseYaw: Float,
+        basePitch: Float,
+        lookupProps: (BlockPos) -> VoxelArchetypeProfile,
+        clientTick: Long,
+    ) {
+        val goal = selectRetreatWaypoint(
+            playerX = player.x,
+            playerY = player.y,
+            playerZ = player.z,
+            threatX = directive.threatX,
+            threatZ = directive.threatZ,
+            safeDist = directive.safeDist,
+            lookupProps = lookupProps,
+        )
+        val allowSprint = effectiveAllowSprint()
+        val snap = snapshotPlayer(level, player, baseYaw, basePitch)
+        val slice = computeBudgetProvider()
+        val midX = ((player.x + goal.x) * 0.5).toFloat()
+        val midY = ((player.y + goal.y) * 0.5).toFloat()
+        val midZ = ((player.z + goal.z) * 0.5).toFloat()
+        val corridor = floatArrayOf(
+            player.x.toFloat(), player.y.toFloat(), player.z.toFloat(),
+            midX, midY, midZ,
+            goal.x.toFloat(), goal.y.toFloat(), goal.z.toFloat(),
+        )
+        val cfg = MppiRolloutConfig(
+            mode = TungstenRolloutMode.PLAYER,
+            numSamples = slice.mppiSamples.coerceAtMost(512),
+            horizonTicks = slice.horizonTicks.coerceAtMost(20),
+            pitchNoiseDeg = resolveMppiPitchNoiseDeg(snap.touchingWater, snap.swimming),
+            gcdStepDeg = TungstenExecutor.currentGcdStepDeg(),
+            minSafeY = level.minY.toFloat(),
+            allowGpu = slice.allowGpuDispatch,
+            lockYaw = false,
+            allowJump = true,
+            allowSprint = allowSprint,
+        )
+        val mppi = TungstenNative.stepMppi(
+            ctx = ctx,
+            state = snap,
+            corridorXYZ = corridor,
+            config = cfg,
+            exportFan = ModuleBaritone.TungstenSettings.exportRolloutFan,
+        )
+        rolloutsInWindow += cfg.numSamples
+        lastMppiDecision = mppi
+
+        if (mppi != null && !mppi.allUnsafe && !mppi.action.sneak &&
+            isFiniteControlOutput(mppi.action, baseYaw, basePitch)
+        ) {
+            publishValidatedSurvivalStep(
+                decision = decision,
+                control = mppi.action,
+                baseYaw = baseYaw,
+                basePitch = basePitch,
+                inWater = snap.touchingWater,
+                overrideAim = null,
+                clientTick = clientTick,
+            )
+            return
+        }
+        val (fallbackCtrl, fallbackAim) = buildDirectRetreatControl(
+            playerX = player.x,
+            playerZ = player.z,
+            goalX = goal.x,
+            goalZ = goal.z,
+            currentYaw = baseYaw,
+            inWater = player.isInWater,
+            horizontalCollision = player.horizontalCollision,
+            allowSprint = allowSprint,
+        )
+        publishValidatedSurvivalStep(
+            decision = decision,
+            control = fallbackCtrl,
+            baseYaw = baseYaw,
+            basePitch = basePitch,
+            inWater = player.isInWater,
+            overrideAim = fallbackAim,
+            clientTick = clientTick,
+        )
+    }
+
+    private fun executeSurvivalSurfaceTick(
+        ctx: Long,
+        level: ClientLevel,
+        player: LocalPlayer,
+        decision: TickExecutionDecision,
+        baseYaw: Float,
+        basePitch: Float,
+        lookupProps: (BlockPos) -> VoxelArchetypeProfile,
+        clientTick: Long,
+    ) {
+        val surface = findNearestAirSurface(
+            playerX = player.x,
+            playerY = player.y,
+            playerZ = player.z,
+            lookupProps = lookupProps,
+        )
+        val targetX = (surface?.x?.plus(0.5)) ?: player.x
+        val targetY = (surface?.y?.toDouble()) ?: (player.y + 8.0)
+        val targetZ = (surface?.z?.plus(0.5)) ?: player.z
+        val snap = snapshotPlayer(level, player, baseYaw, basePitch)
+        val slice = computeBudgetProvider()
+        val corridor = floatArrayOf(
+            player.x.toFloat(), player.y.toFloat(), player.z.toFloat(),
+            targetX.toFloat(), targetY.toFloat(), targetZ.toFloat(),
+        )
+        val cfg = MppiRolloutConfig(
+            mode = TungstenRolloutMode.PLAYER,
+            numSamples = slice.mppiSamples.coerceAtMost(512),
+            horizonTicks = slice.horizonTicks.coerceAtMost(20),
+            pitchNoiseDeg = 4.0f,
+            gcdStepDeg = TungstenExecutor.currentGcdStepDeg(),
+            minSafeY = level.minY.toFloat(),
+            allowGpu = slice.allowGpuDispatch,
+            lockYaw = false,
+            allowJump = true,
+            allowSprint = false,
+        )
+        val mppi = TungstenNative.stepMppi(
+            ctx = ctx,
+            state = snap,
+            corridorXYZ = corridor,
+            config = cfg,
+            exportFan = ModuleBaritone.TungstenSettings.exportRolloutFan,
+        )
+        rolloutsInWindow += cfg.numSamples
+        lastMppiDecision = mppi
+
+        if (mppi != null && !mppi.allUnsafe && mppi.action.jump && !mppi.action.sneak &&
+            isFiniteControlOutput(mppi.action, baseYaw, basePitch)
+        ) {
+            publishValidatedSurvivalStep(
+                decision = decision,
+                control = mppi.action,
+                baseYaw = baseYaw,
+                basePitch = basePitch,
+                inWater = true,
+                overrideAim = null,
+                clientTick = clientTick,
+            )
+            return
+        }
+        val (fallbackCtrl, fallbackAim) = buildSurfaceWaterFallbackControl(
+            playerX = player.x,
+            playerZ = player.z,
+            currentYaw = baseYaw,
+            surfaceTarget = surface,
+        )
+        publishValidatedSurvivalStep(
+            decision = decision,
+            control = fallbackCtrl,
+            baseYaw = baseYaw,
+            basePitch = basePitch,
+            inWater = true,
+            overrideAim = fallbackAim,
+            clientTick = clientTick,
+        )
+    }
+
+    internal fun publishValidatedSurvivalStep(
+        decision: TickExecutionDecision,
+        control: NativeControlInput,
+        baseYaw: Float,
+        basePitch: Float,
+        inWater: Boolean,
+        overrideAim: Pair<Float, Float>?,
+        clientTick: Long,
+        modeLabel: String = "SURVIVAL_MPPI",
+    ) {
+        if (!isFiniteControlOutput(control, baseYaw, basePitch, overrideAim)) {
+            emergencyFailSafeReset(reason = "non-finite survival control output", currentTick = clientTick)
+            return
+        }
+        TungstenExecutor.publishMppiStep(
+            decision = decision,
+            control = control,
+            baseYaw = baseYaw,
+            basePitch = basePitch,
+            inWater = inWater,
+            overrideAim = overrideAim,
+        )
+        lastSurvivalModeLabel = modeLabel
+        TungstenSurvivalBridge.isSurvivalSteeringActive = true
+    }
+
+    internal fun findNearestDryShore(
+        playerX: Double,
+        playerY: Double,
+        playerZ: Double,
+        lookupProps: (BlockPos) -> VoxelArchetypeProfile,
+        radiusXZ: Int = SURVIVAL_SHORE_SCAN_RADIUS,
+        minDy: Int = SURVIVAL_SHORE_MIN_DY,
+        maxDy: Int = SURVIVAL_SHORE_MAX_DY,
+    ): BlockPos? {
+        val px = floor(playerX).toInt()
+        val feetY = GroundPlanPolicy.plannerFeetY(playerY)
+        val pz = floor(playerZ).toInt()
+        var best: BlockPos? = null
+        var bestScore = Double.MAX_VALUE
+        for (dy in minDy..maxDy) {
+            for (dx in -radiusXZ..radiusXZ) {
+                for (dz in -radiusXZ..radiusXZ) {
+                    val pos = BlockPos(px + dx, feetY + dy, pz + dz)
+                    if (!isDryStandableShore(pos, lookupProps)) continue
+                    val ddx = (pos.x + 0.5) - playerX
+                    val ddy = pos.y - playerY
+                    val ddz = (pos.z + 0.5) - playerZ
+                    val climbPenalty = if (dy >= 2) 2.5 else 0.0
+                    val score = ddx * ddx + ddz * ddz + ddy * ddy * 1.5 + climbPenalty
+                    if (score < bestScore) {
+                        bestScore = score
+                        best = pos
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    private fun isDryStandableShore(
+        pos: BlockPos,
+        lookupProps: (BlockPos) -> VoxelArchetypeProfile,
+    ): Boolean {
+        val unsafeFloorMask = VoxelFlags.HAZARD_LETHAL or
+            VoxelFlags.LAVA or
+            VoxelFlags.FIRE or
+            VoxelFlags.CACTUS or
+            VoxelFlags.MAGMA or
+            VoxelFlags.POWDER_SNOW
+        val below = lookupProps(pos.below())
+        if (!hasCollisionSupport(below) || (below.flags and unsafeFloorMask) != 0) return false
+        val unsafeBodyMask = unsafeFloorMask or VoxelFlags.COBWEB or VoxelFlags.BERRY_BUSH
+        val feet = lookupProps(pos)
+        val head = lookupProps(pos.above())
+        val feetPassable = feet.shapeKind == VoxelShapeKind.EMPTY ||
+            feet.shapeKind == VoxelShapeKind.CARPET ||
+            feet.shapeKind == VoxelShapeKind.TRAPDOOR_OPEN ||
+            feet.shapeKind == VoxelShapeKind.LADDER
+        val headPassable = head.shapeKind == VoxelShapeKind.EMPTY ||
+            head.shapeKind == VoxelShapeKind.TRAPDOOR_OPEN ||
+            head.shapeKind == VoxelShapeKind.LADDER
+        return feetPassable &&
+            headPassable &&
+            (feet.flags and unsafeBodyMask) == 0 &&
+            (head.flags and unsafeBodyMask) == 0
+    }
+
+    internal fun buildLavaEscapeControl(
+        playerX: Double,
+        playerZ: Double,
+        currentYaw: Float,
+        shore: BlockPos?,
+        inLava: Boolean,
+        allowSprint: Boolean = true,
+    ): Pair<NativeControlInput, Pair<Float, Float>> {
+        val targetYaw = if (shore != null) {
+            val dx = (shore.x + 0.5) - playerX
+            val dz = (shore.z + 0.5) - playerZ
+            if (hypot(dx, dz) > 0.05) Math.toDegrees(atan2(-dx, dz)).toFloat() else currentYaw
+        } else {
+            currentYaw
+        }
+        val targetPitch = if (inLava) LAVA_ESCAPE_PITCH_DEG else 0.0f
+        val control = NativeControlInput(
+            forward = 1,
+            strafe = 0,
+            jump = true,
+            sneak = false,
+            sprint = !inLava && allowSprint,
+            paddleLeft = false,
+            paddleRight = false,
+            boost = false,
+            yawDelta = 0.0f,
+            pitchDelta = 0.0f,
+        )
+        return control to (targetYaw to targetPitch)
+    }
+
+    internal fun selectRetreatWaypoint(
+        playerX: Double,
+        playerY: Double,
+        playerZ: Double,
+        threatX: Double,
+        threatZ: Double,
+        safeDist: Double,
+        lookupProps: (BlockPos) -> VoxelArchetypeProfile,
+    ): Vec3 {
+        val awayX = playerX - threatX
+        val awayZ = playerZ - threatZ
+        val baseAngle = if (hypot(awayX, awayZ) > 0.05) atan2(awayZ, awayX) else 0.0
+        val targetDist = maxOf(safeDist + 2.5, 9.5).coerceAtMost(12.0)
+        val feetY = GroundPlanPolicy.plannerFeetY(playerY)
+        val candidateOffsetsDeg = doubleArrayOf(0.0, 30.0, -30.0, 60.0, -60.0)
+        var bestAngle = baseAngle
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (offsetDeg in candidateOffsetsDeg) {
+            val angle = baseAngle + Math.toRadians(offsetDeg)
+            val dirX = cos(angle)
+            val dirZ = sin(angle)
+            val clearance = traceHorizontalClearance(
+                startX = playerX,
+                feetY = feetY,
+                startZ = playerZ,
+                dirX = dirX,
+                dirZ = dirZ,
+                maxSteps = targetDist.roundToInt(),
+                lookupProps = lookupProps,
+            )
+            // Small tie-breaker favoring straight away from threat (offsetDeg == 0)
+            val score = clearance - abs(offsetDeg) * 0.005
+            if (score > bestScore) {
+                bestScore = score
+                bestAngle = angle
+            }
+        }
+        return Vec3(
+            playerX + cos(bestAngle) * targetDist,
+            playerY,
+            playerZ + sin(bestAngle) * targetDist,
+        )
+    }
+
+    private fun traceHorizontalClearance(
+        startX: Double,
+        feetY: Int,
+        startZ: Double,
+        dirX: Double,
+        dirZ: Double,
+        maxSteps: Int,
+        lookupProps: (BlockPos) -> VoxelArchetypeProfile,
+    ): Double {
+        val lethalMask = VoxelFlags.LAVA or VoxelFlags.HAZARD_LETHAL or VoxelFlags.POWDER_SNOW
+        var clear = 0.0
+        for (step in 1..maxSteps) {
+            val bx = floor(startX + dirX * step).toInt()
+            val bz = floor(startZ + dirZ * step).toInt()
+            val feet = lookupProps(BlockPos(bx, feetY, bz))
+            val head = lookupProps(BlockPos(bx, feetY + 1, bz))
+            val below = lookupProps(BlockPos(bx, feetY - 1, bz))
+            val blocked = (feet.shapeKind != VoxelShapeKind.EMPTY && feet.shapeKind != VoxelShapeKind.CARPET) ||
+                head.shapeKind != VoxelShapeKind.EMPTY
+            val hazardous = (feet.flags and lethalMask) != 0 ||
+                (head.flags and lethalMask) != 0 ||
+                (below.flags and lethalMask) != 0
+            if (blocked || hazardous) break
+            clear += 1.0
+        }
+        return clear
+    }
+
+    internal fun buildDirectRetreatControl(
+        playerX: Double,
+        playerZ: Double,
+        goalX: Double,
+        goalZ: Double,
+        currentYaw: Float,
+        inWater: Boolean,
+        horizontalCollision: Boolean,
+        allowSprint: Boolean,
+    ): Pair<NativeControlInput, Pair<Float, Float>> {
+        val dx = goalX - playerX
+        val dz = goalZ - playerZ
+        val yaw = if (hypot(dx, dz) > 0.05) Math.toDegrees(atan2(-dx, dz)).toFloat() else currentYaw
+        val control = NativeControlInput(
+            forward = 1,
+            strafe = 0,
+            jump = horizontalCollision || inWater,
+            sneak = false,
+            sprint = allowSprint && !inWater,
+            paddleLeft = false,
+            paddleRight = false,
+            boost = false,
+            yawDelta = 0.0f,
+            pitchDelta = 0.0f,
+        )
+        return control to (yaw to 0.0f)
+    }
+
+    internal fun findNearestAirSurface(
+        playerX: Double,
+        playerY: Double,
+        playerZ: Double,
+        lookupProps: (BlockPos) -> VoxelArchetypeProfile,
+        radiusXZ: Int = 5,
+        maxAbove: Int = 12,
+    ): BlockPos? {
+        val px = floor(playerX).toInt()
+        val feetY = GroundPlanPolicy.plannerFeetY(playerY)
+        val pz = floor(playerZ).toInt()
+        var best: BlockPos? = null
+        var bestScore = Double.MAX_VALUE
+        for (dx in -radiusXZ..radiusXZ) {
+            for (dz in -radiusXZ..radiusXZ) {
+                val airPos = scanColumnForAirSurface(
+                    bx = px + dx,
+                    feetY = feetY,
+                    bz = pz + dz,
+                    maxAbove = maxAbove,
+                    lookupProps = lookupProps,
+                ) ?: continue
+                val score = (dx * dx + dz * dz).toDouble() + (airPos.y - feetY) * 0.5
+                if (score < bestScore) {
+                    bestScore = score
+                    best = airPos
+                }
+            }
+        }
+        return best
+    }
+
+    private fun scanColumnForAirSurface(
+        bx: Int,
+        feetY: Int,
+        bz: Int,
+        maxAbove: Int,
+        lookupProps: (BlockPos) -> VoxelArchetypeProfile,
+    ): BlockPos? {
+        val fluidOrHazard = VoxelFlags.WATER or VoxelFlags.LAVA or VoxelFlags.HAZARD_LETHAL
+        for (dy in 1..maxAbove) {
+            val pos = BlockPos(bx, feetY + dy, bz)
+            val props = lookupProps(pos)
+            if (props.shapeKind != VoxelShapeKind.EMPTY) return null
+            if ((props.flags and fluidOrHazard) == 0) return pos
+        }
+        return null
+    }
+
+    internal fun buildSurfaceWaterFallbackControl(
+        playerX: Double,
+        playerZ: Double,
+        currentYaw: Float,
+        surfaceTarget: BlockPos?,
+    ): Pair<NativeControlInput, Pair<Float, Float>> {
+        var forward = 0
+        var targetYaw = currentYaw
+        if (surfaceTarget != null) {
+            val dx = (surfaceTarget.x + 0.5) - playerX
+            val dz = (surfaceTarget.z + 0.5) - playerZ
+            if (hypot(dx, dz) > 0.6) {
+                forward = 1
+                targetYaw = Math.toDegrees(atan2(-dx, dz)).toFloat()
+            }
+        }
+        val control = NativeControlInput(
+            forward = forward,
+            strafe = 0,
+            jump = true,
+            sneak = false,
+            sprint = false,
+            paddleLeft = false,
+            paddleRight = false,
+            boost = false,
+            yawDelta = 0.0f,
+            pitchDelta = 0.0f,
+        )
+        return control to (targetYaw to WATER_SURFACE_PITCH_DEG)
+    }
+
+    internal fun resolveBoatStatus(
+        isUnderWater: Boolean,
+        isInWater: Boolean,
+        onGround: Boolean,
+        surface: BoatSurface,
+    ): Int = when {
+        isUnderWater -> TungstenAbi.BOAT_STATUS_UNDER_WATER
+        isInWater || surface == BoatSurface.WATER_SOURCE || surface == BoatSurface.WATER_FLOWING ->
+            TungstenAbi.BOAT_STATUS_IN_WATER
+        onGround || surface == BoatSurface.ICE || surface == BoatSurface.BLUE_ICE ->
+            TungstenAbi.BOAT_STATUS_ON_LAND
+        else -> TungstenAbi.BOAT_STATUS_AUTO
     }
 
     private fun executeBlockMovementTick(
         level: ClientLevel,
         player: LocalPlayer,
         decision: TickExecutionDecision,
+        clientTick: Long,
     ) {
         val step = activeStep
         if (step == null) {
@@ -586,6 +1801,8 @@ internal object TungstenEngine : EventListener {
             segmentLethal = isSegmentLethal(level, step.src, step.dest, pendingSupport),
             lookupProps = { pos -> TungstenWorldSync.archetypes.propsOf(level.getBlockState(pos)) },
             hasThrowaway = hasThrowaway,
+            inWater = player.isInWater,
+            onClimbable = player.onClimbable(),
         )
         val cmd = step.tick(sensor)
         when (cmd.status) {
@@ -609,6 +1826,12 @@ internal object TungstenEngine : EventListener {
                 }
                 val baseYaw = if (decision.lockYaw) player.yRot else RotationManager.movementYaw
                 val basePitch = if (decision.lockYaw) player.xRot else (RotationManager.currentRotation?.pitch ?: player.xRot)
+                val aimedYawOk = aimedCmd.targetYaw?.isFinite() ?: true
+                val aimedPitchOk = aimedCmd.targetPitch?.isFinite() ?: true
+                if (!baseYaw.isFinite() || !basePitch.isFinite() || !aimedYawOk || !aimedPitchOk) {
+                    emergencyFailSafeReset(reason = "non-finite block step aim", currentTick = clientTick)
+                    return
+                }
                 TungstenExecutor.publishBlockMovementStep(decision, aimedCmd, baseYaw, basePitch)
             }
             MovementStepStatus.COMPLETED -> {
@@ -646,53 +1869,48 @@ internal object TungstenEngine : EventListener {
         val curRot = RotationManager.currentRotation
         val curYaw = curRot?.yaw ?: player.yRot
         val curPitch = curRot?.pitch ?: player.xRot
-        val eye = player.eyePosition
+        val serverRot = RotationManager.serverRotation
+        val checkServerRot = curRot != null || TungstenExecutor.isAntiCheatAdaptEnabled()
+        val isSettling = TungstenExecutor.isAntiCheatSettling()
 
         cmd.breakTarget?.let { target ->
-            selectBestToolFor(player, level.getBlockState(target))
-            val tx = target.x + 0.5
-            val ty = target.y + 0.5
-            val tz = target.z + 0.5
-            val (yaw, pitch) = lookAnglesTo(player = player, tx = tx, ty = ty, tz = tz, fallbackYaw = curYaw)
-            val aimYaw = cmd.targetYaw ?: yaw
-            val aimPitch = cmd.targetPitch ?: pitch
-            val distSq = eye.distanceToSqr(tx, ty, tz)
-            if (distSq <= MAX_INTERACT_REACH * MAX_INTERACT_REACH &&
-                isAimAligned(curYaw, curPitch, aimYaw, aimPitch)
-            ) {
-                val face = faceToward(eye.x - tx, eye.y - ty, eye.z - tz)
-                mc.gameMode?.continueDestroyBlock(target, face)
-                player.swing(InteractionHand.MAIN_HAND)
-            }
-            return projectMoveCommand(player, cmd.copy(targetYaw = aimYaw, targetPitch = aimPitch), lockYaw)
+            return handleBreakTarget(
+                level = level,
+                player = player,
+                step = step,
+                cmd = cmd,
+                target = target,
+                curYaw = curYaw,
+                curPitch = curPitch,
+                serverYaw = serverRot.yaw,
+                serverPitch = serverRot.pitch,
+                checkServerRot = checkServerRot,
+                isSettling = isSettling,
+                lockYaw = lockYaw,
+            )
         }
         mc.gameMode?.stopDestroyBlock()
 
         cmd.placeTarget?.let { target ->
-            if (!selectThrowawayHotbar(player)) {
-                // M2: abort cleanly for immediate replan instead of poisoning PlaceRefusalTable
-                return cmd.copy(status = MovementStepStatus.ABORTED_REPLAN, placeTarget = null)
-            }
-            val support = findSupportFace(level, target, player, step)
-            if (support != null) {
-                val (yaw, pitch) = lookAnglesTo(
-                    player = player,
-                    tx = support.hitVec.x,
-                    ty = support.hitVec.y,
-                    tz = support.hitVec.z,
-                    fallbackYaw = curYaw,
-                )
-                val aimYaw = cmd.targetYaw ?: yaw
-                val aimPitch = cmd.targetPitch ?: pitch
-                if (isAimAligned(curYaw, curPitch, aimYaw, aimPitch)) {
-                    val hit = BlockHitResult(support.hitVec, support.face, support.supportPos, false)
-                    mc.gameMode?.useItemOn(player, InteractionHand.MAIN_HAND, hit)
-                    player.swing(InteractionHand.MAIN_HAND)
-                } else {
-                    step.onPlaceDeferred()
-                }
-                return projectMoveCommand(player, cmd.copy(targetYaw = aimYaw, targetPitch = aimPitch), lockYaw)
-            }
+            handlePlaceTarget(
+                level = level,
+                player = player,
+                step = step,
+                cmd = cmd,
+                target = target,
+                curYaw = curYaw,
+                curPitch = curPitch,
+                serverYaw = serverRot.yaw,
+                serverPitch = serverRot.pitch,
+                checkServerRot = checkServerRot,
+                isSettling = isSettling,
+                lockYaw = lockYaw,
+            )?.let { return it }
+        }
+
+        val doorAim = tryAutoOpenDoorOrGate(level, player, lockYaw)
+        if (doorAim != null) {
+            return projectMoveCommand(player, cmd.copy(targetYaw = doorAim.first, targetPitch = doorAim.second), lockYaw)
         }
 
         val aimX = cmd.moveToX ?: (step.dest.x + 0.5)
@@ -702,6 +1920,250 @@ internal object TungstenEngine : EventListener {
         val walkYaw = if (hypot(dx, dz) > 0.05) Math.toDegrees(atan2(-dx, dz)).toFloat() else curYaw
         val aimYaw = cmd.targetYaw ?: walkYaw
         return projectMoveCommand(player, cmd.copy(targetYaw = aimYaw), lockYaw)
+    }
+
+    private fun handleBreakTarget(
+        level: ClientLevel,
+        player: LocalPlayer,
+        step: BlockMovementStep,
+        cmd: BlockMovementCommand,
+        target: BlockPos,
+        curYaw: Float,
+        curPitch: Float,
+        serverYaw: Float,
+        serverPitch: Float,
+        checkServerRot: Boolean,
+        isSettling: Boolean,
+        lockYaw: Boolean,
+    ): BlockMovementCommand {
+        val state = level.getBlockState(target)
+        if (isClosedHandOpenable(state)) {
+            val openCmd = handleClosedOpenableBreakTarget(
+                level = level,
+                player = player,
+                step = step,
+                cmd = cmd,
+                target = target,
+                state = state,
+                curYaw = curYaw,
+                curPitch = curPitch,
+                serverYaw = serverYaw,
+                serverPitch = serverPitch,
+                checkServerRot = checkServerRot,
+                isSettling = isSettling,
+                lockYaw = lockYaw,
+            )
+            if (openCmd != null) return openCmd
+        }
+        if (state.getDestroySpeed(level, target) < 0f) {
+            refuseBreakBlock(TungstenWorldSync.nativeCtx, target, BlockMovementStep.BREAK_REFUSAL_MS)
+            return cmd.copy(status = MovementStepStatus.ABORTED_REPLAN, breakTarget = null)
+        }
+        selectBestToolFor(level, player, state)
+        val aimPoint = blockOutlineCenter(level, target, state)
+        val (yaw, pitch) = lookAnglesTo(
+            player = player,
+            tx = aimPoint.x,
+            ty = aimPoint.y,
+            tz = aimPoint.z,
+            fallbackYaw = curYaw,
+        )
+        val aimYaw = cmd.targetYaw ?: yaw
+        val aimPitch = cmd.targetPitch ?: pitch
+        val distSq = player.eyePosition.distanceToSqr(aimPoint)
+        val aligned = !isSettling &&
+            distSq <= MAX_INTERACT_REACH * MAX_INTERACT_REACH &&
+            isClickRotationAligned(
+                curYaw = curYaw,
+                curPitch = curPitch,
+                serverYaw = serverYaw,
+                serverPitch = serverPitch,
+                targetYaw = aimYaw,
+                targetPitch = aimPitch,
+                checkServerRotation = checkServerRot,
+            )
+        val hit = if (aligned) {
+            raycastBlock(level = level, player = player, yaw = curYaw, pitch = curPitch, maxReach = MAX_INTERACT_REACH)
+        } else {
+            null
+        }
+        if (hit != null && hit.type == HitResult.Type.BLOCK && hit.blockPos == target) {
+            mc.gameMode?.continueDestroyBlock(target, hit.direction)
+            player.swing(InteractionHand.MAIN_HAND)
+        } else {
+            if (isSettling) mc.gameMode?.stopDestroyBlock()
+            step.onBreakDeferred()
+        }
+        return projectMoveCommand(player, cmd.copy(targetYaw = aimYaw, targetPitch = aimPitch), lockYaw)
+    }
+
+    internal fun shouldDeferOpenWhileSneaking(isShiftKeyDown: Boolean): Boolean = isShiftKeyDown
+
+    private fun handleClosedOpenableBreakTarget(
+        level: ClientLevel,
+        player: LocalPlayer,
+        step: BlockMovementStep,
+        cmd: BlockMovementCommand,
+        target: BlockPos,
+        state: BlockState,
+        curYaw: Float,
+        curPitch: Float,
+        serverYaw: Float,
+        serverPitch: Float,
+        checkServerRot: Boolean,
+        isSettling: Boolean,
+        lockYaw: Boolean,
+    ): BlockMovementCommand? {
+        val canonical = canonicalDoorPos(target, state)
+        if (!openRefusals.isRefused(canonical) && !lockYaw) {
+            step.onBreakDeferred()
+            mc.gameMode?.stopDestroyBlock()
+            if (shouldDeferOpenWhileSneaking(player.isShiftKeyDown)) {
+                val aimPoint = blockOutlineCenter(level, target, state)
+                val (aimYaw, aimPitch) = lookAnglesTo(
+                    player = player,
+                    tx = aimPoint.x,
+                    ty = aimPoint.y,
+                    tz = aimPoint.z,
+                    fallbackYaw = curYaw,
+                )
+                return projectMoveCommand(
+                    player,
+                    cmd.copy(sneak = false, targetYaw = aimYaw, targetPitch = aimPitch),
+                    lockYaw,
+                )
+            }
+            val aim = interactOpenableTarget(
+                level = level,
+                player = player,
+                pos = target,
+                canonical = canonical,
+                state = state,
+                curYaw = curYaw,
+                curPitch = curPitch,
+                serverYaw = serverYaw,
+                serverPitch = serverPitch,
+                checkServerRot = checkServerRot,
+                isSettling = isSettling,
+            )
+            if (openRefusals.isRefused(canonical) && !effectiveAllowBreak()) {
+                refuseBreakBlock(TungstenWorldSync.nativeCtx, target, BlockMovementStep.BREAK_REFUSAL_MS)
+                return cmd.copy(status = MovementStepStatus.ABORTED_REPLAN, breakTarget = null)
+            }
+            val aimed = if (aim != null) {
+                cmd.copy(sneak = false, targetYaw = aim.first, targetPitch = aim.second)
+            } else {
+                cmd.copy(sneak = false)
+            }
+            return projectMoveCommand(player, aimed, lockYaw)
+        }
+        if (openRefusals.isRefused(canonical) && !effectiveAllowBreak()) {
+            refuseBreakBlock(TungstenWorldSync.nativeCtx, target, BlockMovementStep.BREAK_REFUSAL_MS)
+            return cmd.copy(status = MovementStepStatus.ABORTED_REPLAN, breakTarget = null)
+        }
+        return null
+    }
+
+    private fun handlePlaceTarget(
+        level: ClientLevel,
+        player: LocalPlayer,
+        step: BlockMovementStep,
+        cmd: BlockMovementCommand,
+        target: BlockPos,
+        curYaw: Float,
+        curPitch: Float,
+        serverYaw: Float,
+        serverPitch: Float,
+        checkServerRot: Boolean,
+        isSettling: Boolean,
+        lockYaw: Boolean,
+    ): BlockMovementCommand? {
+        if (!selectThrowawayHotbar(player)) {
+            // M2: abort cleanly for immediate replan instead of poisoning PlaceRefusalTable
+            return cmd.copy(status = MovementStepStatus.ABORTED_REPLAN, placeTarget = null)
+        }
+        val support = findSupportFace(level, target, player, step)
+        if (support == null) {
+            step.onPlaceDeferred()
+            return null
+        }
+        val (yaw, pitch) = lookAnglesTo(
+            player = player,
+            tx = support.hitVec.x,
+            ty = support.hitVec.y,
+            tz = support.hitVec.z,
+            fallbackYaw = curYaw,
+        )
+        val aimYaw = cmd.targetYaw ?: yaw
+        val aimPitch = cmd.targetPitch ?: pitch
+        val canClick = !isSettling &&
+            !placeCooldown.isCoolingDown(ticks) &&
+            isClickRotationAligned(
+                curYaw = curYaw,
+                curPitch = curPitch,
+                serverYaw = serverYaw,
+                serverPitch = serverPitch,
+                targetYaw = aimYaw,
+                targetPitch = aimPitch,
+                checkServerRotation = checkServerRot,
+            )
+        val hit = if (canClick) {
+            raycastBlock(level = level, player = player, yaw = curYaw, pitch = curPitch, maxReach = MAX_INTERACT_REACH)
+        } else {
+            null
+        }
+        if (hit != null &&
+            hit.type == HitResult.Type.BLOCK &&
+            hit.blockPos == support.supportPos &&
+            hit.direction == support.face
+        ) {
+            val placeHit = BlockHitResult(hit.location, support.face, support.supportPos, false)
+            mc.gameMode?.useItemOn(player, InteractionHand.MAIN_HAND, placeHit)
+            player.swing(InteractionHand.MAIN_HAND)
+            placeCooldown.recordPlacement(ticks)
+        } else {
+            step.onPlaceDeferred()
+        }
+        return projectMoveCommand(player, cmd.copy(targetYaw = aimYaw, targetPitch = aimPitch), lockYaw)
+    }
+
+    private fun blockOutlineCenter(level: ClientLevel, pos: BlockPos, state: BlockState): Vec3 {
+        val shape = runCatching { state.getShape(level, pos) }.getOrNull()
+        if (shape == null || shape.isEmpty) {
+            return Vec3(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
+        }
+        val b = shape.bounds()
+        return Vec3(
+            pos.x + (b.minX + b.maxX) * 0.5,
+            pos.y + (b.minY + b.maxY) * 0.5,
+            pos.z + (b.minZ + b.maxZ) * 0.5,
+        )
+    }
+
+    private fun raycastBlock(
+        level: ClientLevel,
+        player: LocalPlayer,
+        yaw: Float,
+        pitch: Float,
+        maxReach: Double,
+    ): BlockHitResult {
+        val eye = player.eyePosition
+        val look = Vec3.directionFromRotation(pitch, yaw)
+        val end = eye.add(look.scale(maxReach))
+        return level.clip(
+            ClipContext(
+                eye,
+                end,
+                ClipContext.Block.OUTLINE,
+                ClipContext.Fluid.NONE,
+                player,
+            ),
+        )
+    }
+
+    private fun refuseBreakBlock(ctx: Long, pos: BlockPos, durationMs: Long) {
+        breakRefusals.refuseForMs(pos, durationMs)
+        TungstenWorldSync.applyBreakRefusal(ctx, pos)
     }
 
     private fun projectMoveCommand(
@@ -723,6 +2185,8 @@ internal object TungstenEngine : EventListener {
         target: InterceptedBaritoneTarget?,
         taskActive: Boolean,
         decision: TickExecutionDecision,
+        clientTick: Long,
+        doorAimOverride: Pair<Float, Float>? = null,
     ) {
         val slice = computeBudgetProvider()
         val corridor = if (taskActive && target != null) {
@@ -742,7 +2206,7 @@ internal object TungstenEngine : EventListener {
             mode = TungstenRolloutMode.PLAYER,
             numSamples = slice.mppiSamples,
             horizonTicks = slice.horizonTicks,
-            pitchNoiseDeg = if (snap.swimming) 4.0f else 0.0f,
+            pitchNoiseDeg = resolveMppiPitchNoiseDeg(snap.touchingWater, snap.swimming),
             gcdStepDeg = TungstenExecutor.currentGcdStepDeg(),
             minSafeY = level.minY.toFloat(),
             allowGpu = slice.allowGpuDispatch,
@@ -760,7 +2224,18 @@ internal object TungstenEngine : EventListener {
         rolloutsInWindow += cfg.numSamples
         lastMppiDecision = mppi
         if (mppi != null) {
-            TungstenExecutor.publishMppiStep(decision, mppi.action, baseYaw, basePitch)
+            if (!isFiniteControlOutput(mppi.action, baseYaw, basePitch, doorAimOverride)) {
+                emergencyFailSafeReset(reason = "non-finite MPPI control output", currentTick = clientTick)
+                return
+            }
+            TungstenExecutor.publishMppiStep(
+                decision = decision,
+                control = mppi.action,
+                baseYaw = baseYaw,
+                basePitch = basePitch,
+                inWater = snap.touchingWater,
+                overrideAim = doorAimOverride,
+            )
         } else {
             TungstenExecutor.publishIdleOrYield(decision.copy(shouldOverrideInputs = false))
         }
@@ -783,6 +2258,12 @@ internal object TungstenEngine : EventListener {
             BoatSurface.BLUE_ICE -> 2
             BoatSurface.LAND -> 3
         }
+        val boatStatus = resolveBoatStatus(
+            isUnderWater = boat.isUnderWater,
+            isInWater = boat.isInWater,
+            onGround = boat.onGround(),
+            surface = surface,
+        )
         val state = BoatPhysicsSnapshot(
             x = boat.x.toFloat(),
             y = boat.y.toFloat(),
@@ -793,6 +2274,8 @@ internal object TungstenEngine : EventListener {
             yaw = boat.yRot,
             deltaRot = yawVel,
             surface = surfId,
+            boatStatus = boatStatus,
+            oldBoatStatus = boatStatus,
         )
         val startIdx = nearestBoatWaypointIndex(boat.x, boat.z, waypoints)
         val count = minOf(waypoints.size - startIdx, CORRIDOR_WAYPOINT_LIMIT)
@@ -934,7 +2417,7 @@ internal object TungstenEngine : EventListener {
             currentWaypointIndex = findClosestWaypoint(computed.waypoints, player)
         } else if (isInitialPlan) {
             initialBackoff.recordFailure(ticks)
-        } else if (computed == null && view.stalledTicks >= GroundPlanPolicy.STALL_TICKS * 2) {
+        } else if (GroundPlanPolicy.shouldDropStalledPlan(plan, computed, view.stalledTicks)) {
             // Kept plan has been stalled for >= 3s and native replan found no route: drop it so Baritone can recover
             currentPlan = null
             activeStep = null
@@ -971,6 +2454,9 @@ internal object TungstenEngine : EventListener {
         throwawayCount: Int,
     ): MacroPlanRequest {
         val border = level.worldBorder
+        val rawSpeedAmp = player.getEffect(MobEffects.SPEED)?.amplifier ?: -1
+        val slownessAmp = player.getEffect(MobEffects.SLOWNESS)?.amplifier ?: -1
+        val parkourSpeedOk = resolveMovementSpeedMultiplier(rawSpeedAmp, slownessAmp) >= 0.95f
         return MacroPlanRequest(
             startX = player.blockX,
             startY = GroundPlanPolicy.plannerFeetY(player.y),
@@ -990,7 +2476,7 @@ internal object TungstenEngine : EventListener {
             worldBorderMaxZ = floor(border.maxZ).toInt(),
             allowBreak = effectiveAllowBreak(),
             allowPlace = effectiveAllowPlace(),
-            allowParkour = effectiveAllowParkour(),
+            allowParkour = effectiveAllowParkour() && parkourSpeedOk,
             allowSprint = effectiveAllowSprint(),
             hasThrowaway = throwawayCount > 0,
             throwawayCount = throwawayCount,
@@ -1026,7 +2512,7 @@ internal object TungstenEngine : EventListener {
         return horiz <= VERTICAL_STEP_ACTIVATE_HORIZ && dy <= VERTICAL_STEP_ACTIVATE_VERT
     }
 
-    private fun advanceWaypointsAndStep(ctx: Long, player: LocalPlayer) {
+    private fun advanceWaypointsAndStep(ctx: Long, level: ClientLevel, player: LocalPlayer) {
         val plan = currentPlan ?: return
         val wps = plan.waypoints
         if (wps.isEmpty()) return
@@ -1043,8 +2529,12 @@ internal object TungstenEngine : EventListener {
         }
 
         val st = standaloneTarget
-        if (st != null && (player.onGround() || player.isInWater) && isGoalSatisfied(st, player)) {
+        if (st != null &&
+            canSatisfyGoalWithSupport(player.onGround(), player.isInWater, player.onClimbable()) &&
+            isGoalSatisfied(st, player)
+        ) {
             standaloneTarget = null
+            standaloneNoRouteTicks = 0
             activeTarget = null
             clearActivePlan()
             TungstenBaritoneInterceptor.completeGotoGoal()
@@ -1066,32 +2556,116 @@ internal object TungstenEngine : EventListener {
             if (horizToStep > 2.2) return
         }
 
-        val refuseCb: (BlockPos, Long) -> Unit = { pos, durMs ->
+        val stepBreakPositions = collectStepBreakPositions(nextWp, srcPos, destPos)
+        val (totalBreakTicks, maxSingleBreakTicks) = estimateStepBreakTicks(level, player, stepBreakPositions)
+        val maxStepTicks = computeStepTimeoutTicks(totalBreakTicks, hasPlace = nextWp.placePos != null)
+        val maxBreakPerBlock = computeBlockBreakLimitTicks(maxSingleBreakTicks)
+        val refusePlaceCb: (BlockPos, Long) -> Unit = { pos, durMs ->
             TungstenNative.refusePlace(ctx, pos.x, pos.y, pos.z, durMs)
         }
+        val refuseBreakCb: (BlockPos, Long) -> Unit = { pos, durMs ->
+            refuseBreakBlock(ctx, pos, durMs)
+        }
+        val breakRefusedCheck: (BlockPos) -> Boolean = { pos -> breakRefusals.isRefused(pos) }
 
         activeStep = when (nextWp.moveKind) {
             MacroMoveType.PILLAR -> BlockMovementStep.PillarUp(
                 src = srcPos,
                 dest = destPos,
                 toBreak = nextWp.toBreak,
-                onRefusePlace = refuseCb,
+                onRefusePlace = refusePlaceCb,
+                maxStepTicks = maxStepTicks,
+                maxBreakTicksPerBlock = maxBreakPerBlock,
+                isBreakRefused = breakRefusedCheck,
+                onRefuseBreak = refuseBreakCb,
             )
             MacroMoveType.DOWNWARD -> BlockMovementStep.DigDownward(
                 src = srcPos,
                 dest = destPos,
+                maxStepTicks = maxStepTicks,
+                maxBreakTicksPerBlock = maxBreakPerBlock,
+                isBreakRefused = breakRefusedCheck,
+                onRefuseBreak = refuseBreakCb,
             )
             else -> BlockMovementStep.TraverseBreakPlace(
                 src = srcPos,
                 dest = destPos,
                 toBreak = nextWp.toBreak,
                 placeTarget = nextWp.placePos,
-                onRefusePlace = refuseCb,
+                onRefusePlace = refusePlaceCb,
+                maxStepTicks = maxStepTicks,
+                maxBreakTicksPerBlock = maxBreakPerBlock,
+                isBreakRefused = breakRefusedCheck,
+                onRefuseBreak = refuseBreakCb,
             )
         }
         stepPlan = plan
         TungstenNative.resetMppi(ctx)
     }
+
+    private fun collectStepBreakPositions(
+        wp: PlannedMacroWaypoint,
+        srcPos: BlockPos,
+        destPos: BlockPos,
+    ): List<BlockPos> = when (wp.moveKind) {
+        MacroMoveType.PILLAR -> wp.toBreak + listOf(srcPos, srcPos.above(1), srcPos.above(2))
+        MacroMoveType.DOWNWARD -> wp.toBreak + destPos
+        else -> wp.toBreak
+    }
+
+    private fun estimateStepBreakTicks(
+        level: ClientLevel,
+        player: LocalPlayer,
+        positions: List<BlockPos>,
+    ): Pair<Float, Float> {
+        if (positions.isEmpty()) return 0f to 0f
+        val profile = buildMiningToolProfile(level, player)
+        val helmet = player.getItemBySlot(EquipmentSlot.HEAD)
+        val hasAquaAffinity = enchantmentLevel(level, helmet, Enchantments.AQUA_AFFINITY) > 0
+        val inWaterPenalty = player.isUnderWater && !hasAquaAffinity
+        var total = 0f
+        var maxSingle = 0f
+        for (pos in positions) {
+            val state = level.getBlockState(pos)
+            if (state.isAir) continue
+            val t = estimateBestBreakTicksForProfile(
+                state = state,
+                profile = profile,
+                inWaterWithoutAquaAffinity = inWaterPenalty,
+                offGround = false,
+            )
+            if (t.isFinite()) {
+                total += t
+                if (t > maxSingle) maxSingle = t
+            }
+        }
+        return total to maxSingle
+    }
+
+    private fun buildMiningToolProfile(level: ClientLevel, player: LocalPlayer): MiningToolProfile {
+        val tools = HashSet<MiningToolEntry>(4)
+        for (slot in 0..8) {
+            val stack = player.inventory.getItem(slot)
+            if (stack.isEmpty) continue
+            if (stack.get(DataComponents.TOOL) != null) {
+                val eff = enchantmentLevel(level, stack, Enchantments.EFFICIENCY)
+                tools.add(MiningToolEntry(stack.item, eff))
+            }
+        }
+        val hasteAmp = if (MobEffectUtil.hasDigSpeed(player)) MobEffectUtil.getDigSpeedAmplification(player) else -1
+        val fatigueAmp = player.getEffect(MobEffects.MINING_FATIGUE)?.amplifier ?: -1
+        return MiningToolProfile(tools = tools, hasteAmp = hasteAmp, miningFatigueAmp = fatigueAmp)
+    }
+
+    private fun enchantmentLevel(
+        level: ClientLevel,
+        stack: net.minecraft.world.item.ItemStack,
+        key: net.minecraft.resources.ResourceKey<net.minecraft.world.item.enchantment.Enchantment>,
+    ): Int = runCatching {
+        val reg = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+        val holder = reg.getOrThrow(key)
+        EnchantmentHelper.getItemEnchantmentLevel(holder, stack)
+    }.getOrDefault(0)
 
     private fun isSegmentLethal(
         level: ClientLevel,
@@ -1222,40 +2796,47 @@ internal object TungstenEngine : EventListener {
         return yaw to pitch
     }
 
-    private fun faceToward(dx: Double, dy: Double, dz: Double): Direction {
-        val ax = abs(dx)
-        val ay = abs(dy)
-        val az = abs(dz)
-        return when {
-            ay >= ax && ay >= az -> if (dy >= 0.0) Direction.UP else Direction.DOWN
-            ax >= az -> if (dx >= 0.0) Direction.EAST else Direction.WEST
-            else -> if (dz >= 0.0) Direction.SOUTH else Direction.NORTH
-        }
-    }
-
     private fun findSupportFace(
         level: ClientLevel,
         target: BlockPos,
         player: LocalPlayer,
         step: BlockMovementStep,
-    ): SupportFaceCandidate? = selectSupportFace(
-        target = target,
-        eye = player.eyePosition,
-        preferredSupportPos = step.src.below(),
-        preferTopFace = step is BlockMovementStep.PillarUp,
-        canPlaceAgainst = { pos ->
-            val props = TungstenWorldSync.archetypes.propsOf(level.getBlockState(pos))
-            props.shapeKind != VoxelShapeKind.EMPTY &&
-                (props.flags and VoxelFlags.CAN_PLACE_AGAINST) != 0 &&
-                (props.flags and (VoxelFlags.WATER or VoxelFlags.LAVA)) == 0
-        },
-    )
+    ): SupportFaceCandidate? {
+        val eye = player.eyePosition
+        return selectSupportFace(
+            target = target,
+            eye = eye,
+            preferredSupportPos = step.src.below(),
+            preferTopFace = step is BlockMovementStep.PillarUp,
+            canPlaceAgainst = { pos ->
+                val props = TungstenWorldSync.archetypes.propsOf(level.getBlockState(pos))
+                props.shapeKind != VoxelShapeKind.EMPTY &&
+                    (props.flags and VoxelFlags.CAN_PLACE_AGAINST) != 0 &&
+                    (props.flags and (VoxelFlags.WATER or VoxelFlags.LAVA)) == 0
+            },
+            hasLineOfSight = { hitVec, neighbor, face ->
+                val clip = level.clip(ClipContext(eye, hitVec, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
+                clip.type == HitResult.Type.BLOCK && clip.blockPos == neighbor && clip.direction == face
+            },
+        )
+    }
 
     internal fun isClosedHandOpenable(state: BlockState): Boolean {
         val block = state.block
         return when (block) {
             is DoorBlock -> !state.getValue(DoorBlock.OPEN) && block.type().canOpenByHand()
             is FenceGateBlock -> !state.getValue(FenceGateBlock.OPEN)
+            is TrapDoorBlock -> !state.getValue(TrapDoorBlock.OPEN) && block !== Blocks.IRON_TRAPDOOR
+            else -> false
+        }
+    }
+
+    internal fun isOpenHandOpenable(state: BlockState): Boolean {
+        val block = state.block
+        return when (block) {
+            is DoorBlock -> state.getValue(DoorBlock.OPEN) && block.type().canOpenByHand()
+            is FenceGateBlock -> state.getValue(FenceGateBlock.OPEN)
+            is TrapDoorBlock -> state.getValue(TrapDoorBlock.OPEN) && block !== Blocks.IRON_TRAPDOOR
             else -> false
         }
     }
@@ -1270,8 +2851,37 @@ internal object TungstenEngine : EventListener {
     internal fun shouldOpenDoorWithCooldown(cooldownUntilTick: Int?, currentTick: Int): Boolean =
         cooldownUntilTick == null || currentTick >= cooldownUntilTick
 
-    private fun tryAutoOpenDoorOrGate(level: ClientLevel, player: LocalPlayer) {
-        if (player.isShiftKeyDown) return
+    internal fun shouldAttemptDoorAutoOpen(lockYaw: Boolean, isSettling: Boolean, isShiftKeyDown: Boolean): Boolean =
+        !lockYaw && !isSettling && !isShiftKeyDown
+
+    private fun isVisibleClosedOpenable(
+        level: ClientLevel,
+        player: LocalPlayer,
+        eye: Vec3,
+        pos: BlockPos,
+        state: BlockState,
+    ): BlockPos? {
+        if (isOpenHandOpenable(state)) {
+            openRefusals.clearPos(canonicalDoorPos(pos, state))
+            return null
+        }
+        if (!isClosedHandOpenable(state)) return null
+        val canonical = canonicalDoorPos(pos, state)
+        if (openRefusals.isRefused(canonical)) return null
+        val aimPoint = blockOutlineCenter(level, pos, state)
+        if (eye.distanceToSqr(aimPoint) > DOOR_OPEN_REACH_SQ) return null
+        val losHit = level.clip(ClipContext(eye, aimPoint, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
+        val hitsDoor = losHit.type == HitResult.Type.BLOCK && (losHit.blockPos == pos || losHit.blockPos == canonical)
+        return if (hitsDoor) canonical else null
+    }
+
+    private fun tryAutoOpenDoorOrGate(
+        level: ClientLevel,
+        player: LocalPlayer,
+        lockYaw: Boolean,
+    ): Pair<Float, Float>? {
+        val isSettling = TungstenExecutor.isAntiCheatSettling()
+        if (!shouldAttemptDoorAutoOpen(lockYaw, isSettling, player.isShiftKeyDown)) return null
         val candidates = ArrayList<BlockPos>(12)
         val wps = currentPlan?.waypoints
         if (!wps.isNullOrEmpty()) {
@@ -1295,37 +2905,118 @@ internal object TungstenEngine : EventListener {
             candidates.add(BlockPos(bx, feetY + 1, bz))
         }
 
+        val curRot = RotationManager.currentRotation
+        val curYaw = curRot?.yaw ?: player.yRot
+        val curPitch = curRot?.pitch ?: player.xRot
+        val serverRot = RotationManager.serverRotation
+        val checkServerRot = curRot != null || TungstenExecutor.isAntiCheatAdaptEnabled()
         val eye = player.eyePosition
+
         for (pos in candidates) {
             val state = level.getBlockState(pos)
-            if (!isClosedHandOpenable(state)) continue
-            val canonical = canonicalDoorPos(pos, state)
-            val cx = canonical.x + 0.5
-            val cy = canonical.y + 0.5
-            val cz = canonical.z + 0.5
-            if (shouldOpenDoorWithCooldown(doorOpenCooldownUntil[canonical], ticks) &&
-                eye.distanceToSqr(cx, cy, cz) <= DOOR_OPEN_REACH_SQ
-            ) {
-                if (doorOpenCooldownUntil.size > 32) {
-                    doorOpenCooldownUntil.entries.removeIf { it.value <= ticks }
-                }
-                doorOpenCooldownUntil[canonical] = ticks + DOOR_OPEN_COOLDOWN_TICKS
-                val face = faceToward(eye.x - cx, eye.y - cy, eye.z - cz)
-                val hitVec = Vec3(cx + face.stepX * 0.5, cy + face.stepY * 0.5, cz + face.stepZ * 0.5)
-                mc.gameMode?.useItemOn(player, InteractionHand.MAIN_HAND, BlockHitResult(hitVec, face, canonical, false))
+            val canonical = isVisibleClosedOpenable(
+                level = level,
+                player = player,
+                eye = eye,
+                pos = pos,
+                state = state,
+            ) ?: continue
+            return interactOpenableTarget(
+                level = level,
+                player = player,
+                pos = pos,
+                canonical = canonical,
+                state = state,
+                curYaw = curYaw,
+                curPitch = curPitch,
+                serverYaw = serverRot.yaw,
+                serverPitch = serverRot.pitch,
+                checkServerRot = checkServerRot,
+                isSettling = false,
+            )
+        }
+        return null
+    }
+
+    private fun interactOpenableTarget(
+        level: ClientLevel,
+        player: LocalPlayer,
+        pos: BlockPos,
+        canonical: BlockPos,
+        state: BlockState,
+        curYaw: Float,
+        curPitch: Float,
+        serverYaw: Float,
+        serverPitch: Float,
+        checkServerRot: Boolean,
+        isSettling: Boolean,
+    ): Pair<Float, Float>? {
+        val eye = player.eyePosition
+        val aimPoint = blockOutlineCenter(level, pos, state)
+        val (aimYaw, aimPitch) = lookAnglesTo(
+            player = player,
+            tx = aimPoint.x,
+            ty = aimPoint.y,
+            tz = aimPoint.z,
+            fallbackYaw = curYaw,
+        )
+        if (isSettling || eye.distanceToSqr(aimPoint) > MAX_INTERACT_REACH * MAX_INTERACT_REACH) {
+            return aimYaw to aimPitch
+        }
+        val aligned = isClickRotationAligned(
+            curYaw = curYaw,
+            curPitch = curPitch,
+            serverYaw = serverYaw,
+            serverPitch = serverPitch,
+            targetYaw = aimYaw,
+            targetPitch = aimPitch,
+            checkServerRotation = checkServerRot,
+        )
+        if (!aligned) {
+            return aimYaw to aimPitch
+        }
+        val hit = raycastBlock(
+            level = level,
+            player = player,
+            yaw = curYaw,
+            pitch = curPitch,
+            maxReach = MAX_INTERACT_REACH,
+        )
+        if (hit.type != HitResult.Type.BLOCK || (hit.blockPos != pos && hit.blockPos != canonical)) {
+            return aimYaw to aimPitch
+        }
+        when (openRefusals.recordAttempt(canonical, ticks)) {
+            OpenAttemptOutcome.CLICK_ALLOWED -> {
+                val clickHit = BlockHitResult(hit.location, hit.direction, hit.blockPos, false)
+                mc.gameMode?.useItemOn(player, InteractionHand.MAIN_HAND, clickHit)
                 player.swing(InteractionHand.MAIN_HAND)
-                return
+                return aimYaw to aimPitch
+            }
+            OpenAttemptOutcome.ON_COOLDOWN -> return aimYaw to aimPitch
+            OpenAttemptOutcome.REFUSED -> {
+                invalidatePlanForDanger()
+                return null
             }
         }
     }
 
-    private fun selectBestToolFor(player: LocalPlayer, state: BlockState) {
+    private fun selectBestToolFor(level: ClientLevel, player: LocalPlayer, state: BlockState) {
+        val hardness = state.getDestroySpeed(level, BlockPos.ZERO)
+        val requiresCorrect = state.requiresCorrectToolForDrops()
         var bestSlot = player.inventory.selectedSlot
-        var bestSpeed = player.inventory.getItem(bestSlot).getDestroySpeed(state)
+        var bestTicks = Float.POSITIVE_INFINITY
         for (slot in 0..8) {
-            val sp = player.inventory.getItem(slot).getDestroySpeed(state)
-            if (sp > bestSpeed) {
-                bestSpeed = sp
+            val stack = player.inventory.getItem(slot)
+            val eff = enchantmentLevel(level, stack, Enchantments.EFFICIENCY)
+            val est = estimateVanillaBreakTicks(
+                hardness = if (hardness > 0f) hardness else 1.0f,
+                requiresCorrectTool = requiresCorrect,
+                toolSpeed = stack.getDestroySpeed(state),
+                isCorrectTool = stack.isCorrectToolForDrops(state),
+                efficiencyLevel = eff,
+            )
+            if (est < bestTicks) {
+                bestTicks = est
                 bestSlot = slot
             }
         }
@@ -1416,14 +3107,24 @@ internal object TungstenEngine : EventListener {
         effectiveYaw: Float,
         effectivePitch: Float,
     ): PlayerPhysicsSnapshot {
-        val speedAmp = player.getEffect(MobEffects.SPEED)?.amplifier ?: -1
+        val rawSpeedAmp = player.getEffect(MobEffects.SPEED)?.amplifier ?: -1
+        val slownessAmp = player.getEffect(MobEffects.SLOWNESS)?.amplifier ?: -1
         val jumpAmp = player.getEffect(MobEffects.JUMP_BOOST)?.amplifier ?: -1
         val boots = player.getItemBySlot(EquipmentSlot.FEET)
-        val depthStrider = runCatching {
-            val reg = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
-            val holder = reg.getOrThrow(Enchantments.DEPTH_STRIDER)
-            EnchantmentHelper.getItemEnchantmentLevel(holder, boots)
-        }.getOrDefault(0)
+        val leggings = player.getItemBySlot(EquipmentSlot.LEGS)
+        val depthStrider = enchantmentLevel(level, boots, Enchantments.DEPTH_STRIDER)
+        val soulSpeedFromEnchant = enchantmentLevel(level, boots, Enchantments.SOUL_SPEED)
+        val soulSpeed = if (soulSpeedFromEnchant > 0) {
+            soulSpeedFromEnchant.coerceIn(0, 3)
+        } else {
+            (player.getAttributeValue(Attributes.MOVEMENT_EFFICIENCY) * 3.0).roundToInt().coerceIn(0, 3)
+        }
+        val swiftSneakFromEnchant = enchantmentLevel(level, leggings, Enchantments.SWIFT_SNEAK)
+        val swiftSneak = if (swiftSneakFromEnchant > 0) {
+            swiftSneakFromEnchant.coerceIn(0, 3)
+        } else {
+            ((player.getAttributeValue(Attributes.SNEAKING_SPEED) - 0.3) / 0.15).roundToInt().coerceIn(0, 3)
+        }
         val poseId = when {
             player.hasPose(Pose.SWIMMING) -> 2
             player.hasPose(Pose.CROUCHING) -> 1
@@ -1445,11 +3146,12 @@ internal object TungstenEngine : EventListener {
             touchingWater = player.isInWater,
             submergedWater = player.isUnderWater,
             swimming = player.isSwimming,
+            touchedLava = player.isInLava,
             horizCollision = player.horizontalCollision,
             pose = poseId,
-            jumpCooldown = 0,
+            jumpCooldown = player.noJumpDelay.coerceIn(0, 255),
             hurtTicks = player.hurtTime,
-            speedAmp = speedAmp,
+            speedAmp = rawSpeedAmp,
             jumpBoostAmp = jumpAmp,
             depthStrider = depthStrider,
             hasLeatherBoots = boots.`is`(Items.LEATHER_BOOTS),
@@ -1457,6 +3159,13 @@ internal object TungstenEngine : EventListener {
             slowFalling = player.hasEffect(MobEffects.SLOW_FALLING),
             gliding = player.isFallFlying,
             levitationAmp = player.getEffect(MobEffects.LEVITATION)?.amplifier ?: -1,
+            eyeHeight = player.eyeHeight,
+            slownessAmp = slownessAmp,
+            swiftSneak = swiftSneak,
+            dolphinsGrace = player.hasEffect(MobEffects.DOLPHINS_GRACE),
+            usingItem = player.isUsingItem,
+            stuckFlags = WorldScenePacker.stuckFlagsOf(player),
+            soulSpeed = soulSpeed,
         )
     }
 
@@ -1499,6 +3208,19 @@ internal object TungstenEngine : EventListener {
             vx = player.deltaMovement.x,
             vz = player.deltaMovement.z,
         )
+
+    internal fun isGoalReached(
+        target: InterceptedBaritoneTarget,
+        px: Double,
+        py: Double,
+        pz: Double,
+        vx: Double,
+        vz: Double,
+        onGround: Boolean,
+        inWater: Boolean,
+        onClimbable: Boolean,
+    ): Boolean = canSatisfyGoalWithSupport(onGround, inWater, onClimbable) &&
+        isGoalSatisfiedAt(target = target, px = px, py = py, pz = pz, vx = vx, vz = vz)
 
     internal fun isGoalSatisfiedAt(
         target: InterceptedBaritoneTarget,

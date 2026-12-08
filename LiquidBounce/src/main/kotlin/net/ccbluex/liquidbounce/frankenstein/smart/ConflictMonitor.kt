@@ -62,7 +62,8 @@ object ConflictMonitor : EventListener {
         ROTATION("Rotation", "both try to aim, so rotations jitter"),
         HOTBAR("Hotbar", "both switch the held slot, so it flickers between items"),
         MOVEMENT("Movement", "both change velocity, so speeds stack unpredictably"),
-        TIMER("Timer", "both change the game tick rate")
+        TIMER("Timer", "both change the game tick rate"),
+        INTERACTION("Interaction", "both interact or use items at the same time")
     }
 
     data class Conflict(val resource: Resource, val modules: List<String>)
@@ -81,6 +82,9 @@ object ConflictMonitor : EventListener {
 
     /** Setting name of the Smart Automation pause key, which is scanned along with the module binds. */
     private const val PAUSE_BIND_NAME = "PauseAutomation"
+
+    /** Short-lived priority leases preventing modules from fighting over shared resources. */
+    val leases = ResourceLeaseArbiter()
 
     @Volatile
     var conflicts: List<Conflict> = emptyList()
@@ -109,8 +113,11 @@ object ConflictMonitor : EventListener {
     private var activeClaimants: Map<Resource, List<ClientModule>> = emptyMap()
 
     @Suppress("unused")
-    private val toggleHandler = handler<ModuleToggleEvent> {
+    private val toggleHandler = handler<ModuleToggleEvent> { event ->
         dirty = true
+        if (!event.enabled) {
+            leases.releaseOwner(event.moduleName)
+        }
     }
 
     /** Baritone starting or stopping changes whether movement modules conflict with it */
@@ -136,6 +143,16 @@ object ConflictMonitor : EventListener {
     private val worldChangeHandler = handler<WorldChangeEvent> {
         // Meteor binds can change through its own .bind command, which fires no event
         keybindsDirty = true
+        leases.clearAll()
+    }
+
+    /**
+     * Advances the lease tick and prunes expired leases BEFORE pilots, Tungsten, SmartContext,
+     * and SurvivalSupervisor run on this tick so `ttlTicks = 1` leases survive through input events.
+     */
+    @Suppress("unused")
+    private val leaseTickHandler = handler<GameTickEvent>(priority = 1100) {
+        leases.advanceTick()
     }
 
     @Suppress("unused")
@@ -296,7 +313,8 @@ internal val RESOURCE_CLAIMS: Map<ConflictMonitor.Resource, Set<String>> = mapOf
         "speed", "fly", "flight", "longjump", "elytrafly", "strafe", "bhop", "bunnyhop", "boatfly",
         "jetpack", "glide", "holesnap"
     ),
-    ConflictMonitor.Resource.TIMER to setOf("timer", "tickbase", "tickshift")
+    ConflictMonitor.Resource.TIMER to setOf("timer", "tickbase", "tickshift"),
+    ConflictMonitor.Resource.INTERACTION to emptySet()
 )
 
 private const val BARITONE = "Baritone"

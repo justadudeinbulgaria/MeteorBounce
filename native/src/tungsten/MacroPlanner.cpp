@@ -18,6 +18,7 @@ constexpr int32_t MAX_JUMP_GAP = 3;
 constexpr int32_t MAX_ASCEND_JUMP_GAP = 2;
 constexpr int32_t MAX_SOUL_SAND_JUMP_GAP = 1;
 constexpr int32_t MAX_SLIME_DROP = 12;    // FastPlanner.java:118
+constexpr int32_t MAX_WATER_BUCKET_DROP = 20; // Baritone maxFallHeightBucket default
 
 constexpr int32_t CARDINALS[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 constexpr int32_t DIAGONALS[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
@@ -35,10 +36,21 @@ struct PlanNode {
     uint8_t toBreakCount{0};
     uint8_t toPlaceCount{0};
     uint8_t closed{0};
+    uint8_t branchHasEdits{0}; // 1 if this node or any ancestor broke or placed a block
+    uint8_t crawling{0};       // 1 if standing in a 1-block-tall swim/crawl posture
     int32_t placed{0}; // throwaway blocks placed along the parent chain up to and including this node
     int32_t breakPos[3][3]{};
     int32_t placePos[3]{};
 };
+
+// State key for MacroPlanner closed/open map: 26 bits X, 26 bits Z, 11 bits biased Y (-512..1535), 1 bit crawling posture.
+inline uint64_t packPlanStateKey(int32_t x, int32_t y, int32_t z, bool crawling) noexcept {
+    const uint64_t yBiased = static_cast<uint64_t>(y + 512) & 0x7FFULL;
+    return ((static_cast<uint64_t>(x) & 0x3FFFFFFULL) << 38) |
+           ((static_cast<uint64_t>(z) & 0x3FFFFFFULL) << 12) |
+           (yBiased << 1) |
+           (crawling ? 1ULL : 0ULL);
+}
 
 // Open-addressing power-of-two hash table mapping packed 64-bit BlockPos -> node pool index (1-based; 0 = empty)
 class FlatNodeMap {
@@ -241,15 +253,37 @@ struct EdgeAction {
     }
 };
 
-// Check if an ancestor along the branch (up to 6 steps back) already placed a block at (px, py, pz)
-inline bool branchPlacedAt(const std::vector<PlanNode>& pool, int32_t fromIdx, int32_t px, int32_t py, int32_t pz) noexcept {
+// Check the most recent edit to (px, py, pz) along the current search branch (O(1) fast skip when
+// branchHasEdits == 0; otherwise walks up to 256 edited ancestors and halts once branchHasEdits == 0).
+// Returns +1 if most recently placed, -1 if most recently broken, 0 if untouched in this branch.
+inline int branchBlockState(const std::vector<PlanNode>& pool, int32_t fromIdx, int32_t px, int32_t py, int32_t pz) noexcept {
+    if (fromIdx < 0 || pool[fromIdx].branchHasEdits == 0u) return 0;
     int32_t cur = fromIdx;
-    for (int depth = 0; depth < 6 && cur >= 0; ++depth) {
+    for (int depth = 0; depth < 256 && cur >= 0; ++depth) {
         const PlanNode& n = pool[cur];
+        if (n.branchHasEdits == 0u) break;
+        // A node breaks first, then places (e.g. G82 carpet clear + pillar place), so check place before break.
         if (n.toPlaceCount > 0 && n.placePos[0] == px && n.placePos[1] == py && n.placePos[2] == pz) {
-            return true;
+            return +1;
+        }
+        for (uint8_t i = 0; i < n.toBreakCount; ++i) {
+            if (n.breakPos[i][0] == px && n.breakPos[i][1] == py && n.breakPos[i][2] == pz) {
+                return -1;
+            }
         }
         cur = n.parentIdx;
+    }
+    return 0;
+}
+
+inline bool branchPlacedAt(const std::vector<PlanNode>& pool, int32_t fromIdx, int32_t px, int32_t py, int32_t pz) noexcept {
+    return branchBlockState(pool, fromIdx, px, py, pz) > 0;
+}
+
+inline bool pendingBreaksAt(const EdgeAction* act, int32_t px, int32_t py, int32_t pz) noexcept {
+    if (act == nullptr) return false;
+    for (uint8_t i = 0; i < act->toBreakCount; ++i) {
+        if (act->breakPos[i][0] == px && act->breakPos[i][1] == py && act->breakPos[i][2] == pz) return true;
     }
     return false;
 }
@@ -264,7 +298,8 @@ inline bool canPlaceAt(
     int32_t fromIdx,
     int32_t px, int32_t py, int32_t pz,
     bool alreadyCleared,
-    int64_t nowMs
+    int64_t nowMs,
+    const EdgeAction* pendingAct = nullptr
 ) noexcept {
     if (!cfg.allowPlace || !cfg.hasThrowaway) return false;
     // Per-branch throwaway budget. Nodes stay position-keyed: only open nodes are re-parented and closed ones
@@ -280,17 +315,25 @@ inline bool canPlaceAt(
     if (refusals.isRefused(px, py, pz, nowMs)) return false;
 
     if (!alreadyCleared) {
-        const VoxelPhysicsProps cur = w.getProps(px, py, pz);
-        const bool isAir = (static_cast<VoxelShapeType>(cur.shapeType) == VoxelShapeType::EMPTY) &&
-                           ((cur.flags & VF_POWDER_SNOW) == 0u);
-        if (!isAir && (cur.flags & VF_REPLACEABLE) == 0u) return false;
+        const int targetBranch = branchBlockState(pool, fromIdx, px, py, pz);
+        if (targetBranch > 0) return false; // already placed solid block here in this branch
+        if (targetBranch == 0) {
+            const VoxelPhysicsProps cur = w.getProps(px, py, pz);
+            const bool isAir = (static_cast<VoxelShapeType>(cur.shapeType) == VoxelShapeType::EMPTY) &&
+                               ((cur.flags & VF_POWDER_SNOW) == 0u);
+            if (!isAir && (cur.flags & VF_REPLACEABLE) == 0u) return false;
+        }
     }
 
-    // Require at least one adjacent solid face to click against (or previously placed block in branch)
+    // Require at least one adjacent solid face to click against (or previously placed block in branch),
+    // never clicking against a block that was already broken earlier in this search branch or pending step.
     static constexpr int32_t DIRS[6][3] = {{0,-1,0},{0,1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}};
     for (const auto& d : DIRS) {
         const int32_t ax = px + d[0], ay = py + d[1], az = pz + d[2];
-        if (branchPlacedAt(pool, fromIdx, ax, ay, az)) return true;
+        if (pendingBreaksAt(pendingAct, ax, ay, az)) continue;
+        const int adjState = branchBlockState(pool, fromIdx, ax, ay, az);
+        if (adjState > 0) return true;
+        if (adjState < 0) continue; // broken earlier in this search branch -> now air!
         const VoxelPhysicsProps ap = w.getProps(ax, ay, az);
         if ((ap.flags & VF_CAN_PLACE_AGAINST) != 0u ||
             static_cast<VoxelShapeType>(ap.shapeType) == VoxelShapeType::FULL_CUBE) {
@@ -331,21 +374,32 @@ inline double diagonalLandCost(const VoxelPhysicsProps& srcFloor, const VoxelPhy
 }
 
 // Compute cost of clearing cell (bx, by, bz) so body can pass through it; returns -1.0 if impossible.
+// Consults branchBlockState so blocks broken earlier in the branch are already clear and blocks placed
+// earlier in the branch are never silently treated as air.
 inline double passageBreakCost(
     const WorldMirror& w,
     const MacroPlanSettings& cfg,
+    const std::vector<PlanNode>& pool,
+    int32_t fromIdx,
     int32_t bx, int32_t by, int32_t bz,
     EdgeAction& act
 ) noexcept {
+    const int bState = branchBlockState(pool, fromIdx, bx, by, bz);
+    if (bState < 0) return 0.0;  // already broken earlier in this branch
+    if (bState > 0) return -1.0; // placed earlier in this branch -> solid obstacle, do not walk through it
     const VoxelPhysicsProps p = w.getProps(bx, by, bz);
     if (isHazardAt(w, bx, by, bz, cfg.canSwimLava)) return -1.0;
     if (!blocksBodyPassage(p)) return 0.0;
     if (!canBreakBlock(w, bx, by, bz, cfg.allowBreak)) return -1.0;
     // Refuse mining if a falling block (sand/gravel) sits directly above head cell (Baritone MovementTraverse)
-    const VoxelPhysicsProps above = w.getProps(bx, by + 1, bz);
-    if ((above.flags & VF_LAVA) != 0u) return -1.0;
-    double extra = ((above.flags & VF_FALLING_BLOCK) != 0u) ? static_cast<double>(above.breakTicks) : 0.0;
-    if (!std::isfinite(extra)) return -1.0;
+    const int aboveState = branchBlockState(pool, fromIdx, bx, by + 1, bz);
+    double extra = 0.0;
+    if (aboveState == 0) {
+        const VoxelPhysicsProps above = w.getProps(bx, by + 1, bz);
+        if ((above.flags & VF_LAVA) != 0u) return -1.0;
+        extra = ((above.flags & VF_FALLING_BLOCK) != 0u) ? static_cast<double>(above.breakTicks) : 0.0;
+        if (!std::isfinite(extra)) return -1.0;
+    }
     act.addBreak(bx, by, bz);
     return (static_cast<double>(p.breakTicks) + extra) * static_cast<double>(cfg.breakCostMultiplier);
 }
@@ -449,7 +503,8 @@ MacroPlanResult planMacroRoute(
     open.reserve(2048);
 
     PlanNode startNode{};
-    startNode.packedPos = PlaceRefusalTable::packBlockPos(sx, sy, sz);
+    startNode.crawling = blocksBodyPassage(world.getProps(sx, sy + 1, sz)) ? 1u : 0u;
+    startNode.packedPos = packPlanStateKey(sx, sy, sz, startNode.crawling != 0u);
     startNode.x = sx;
     startNode.y = sy;
     startNode.z = sz;
@@ -463,7 +518,10 @@ MacroPlanResult planMacroRoute(
     PartialTracker partial;
     partial.reset(0, startNode.hUnits);
 
-    auto relax = [&](int32_t fromIdx, int32_t nx, int32_t ny, int32_t nz, double stepTicks, const EdgeAction& act) {
+    auto relax = [&](int32_t fromIdx, int32_t nx, int32_t ny, int32_t nz, double stepTicks,
+                     const EdgeAction& act, bool crawlingDest = false) {
+        if (nx < cfg.worldBorderMinX || nx > cfg.worldBorderMaxX ||
+            nz < cfg.worldBorderMinZ || nz > cfg.worldBorderMaxZ) return;
         if (ny < world.minY() + 1 || ny >= world.minY() + world.height() - 1) return;
         const double dangerMult = danger.costFactor(nx, ny, nz);
         if (dangerMult >= DANGER_FORBID) return;
@@ -475,7 +533,8 @@ MacroPlanResult planMacroRoute(
         const double candG = pool[fromIdx].g + penalty;
         if (candG >= ActionCosts::COST_INF) return;
 
-        const uint64_t key = PlaceRefusalTable::packBlockPos(nx, ny, nz);
+        const uint64_t key = packPlanStateKey(nx, ny, nz, crawlingDest);
+        const uint8_t hasEdits = (pool[fromIdx].branchHasEdits != 0u || act.toBreakCount > 0u || act.toPlaceCount > 0u) ? 1u : 0u;
         int32_t idx = nodeMap.find(key);
         if (idx < 0) {
             PlanNode nn{};
@@ -489,6 +548,8 @@ MacroPlanResult planMacroRoute(
             nn.needsPhysics = act.needsPhysics;
             nn.toBreakCount = act.toBreakCount;
             nn.toPlaceCount = act.toPlaceCount;
+            nn.branchHasEdits = hasEdits;
+            nn.crawling = crawlingDest ? 1u : 0u;
             nn.placed = pool[fromIdx].placed + act.toPlaceCount;
             for (int b = 0; b < 3; ++b)
                 for (int c = 0; c < 3; ++c)
@@ -509,6 +570,8 @@ MacroPlanResult planMacroRoute(
             nn.needsPhysics = act.needsPhysics;
             nn.toBreakCount = act.toBreakCount;
             nn.toPlaceCount = act.toPlaceCount;
+            nn.branchHasEdits = hasEdits;
+            nn.crawling = crawlingDest ? 1u : 0u;
             nn.placed = pool[fromIdx].placed + act.toPlaceCount;
             for (int b = 0; b < 3; ++b)
                 for (int c = 0; c < 3; ++c)
@@ -563,16 +626,18 @@ MacroPlanResult planMacroRoute(
             const int32_t nz = cz + dz;
             if (!chunkLoadedAt(nx, nz)) continue;
 
-            // 1a. Same-Y Traverse / Mine-Through / Swim / Boat / Bridge
+            // 1a. Same-Y Traverse / Mine-Through / Swim / Boat / Bridge / 1-block Crawl-Swim
             {
-                EdgeAction act{};
-                const double cHead = passageBreakCost(world, cfg, nx, cy + 1, nz, act);
-                const double cFeet = (cHead >= 0.0) ? passageBreakCost(world, cfg, nx, cy, nz, act) : -1.0;
-                if (cHead >= 0.0 && cFeet >= 0.0) {
-                    const VoxelPhysicsProps floorP = world.getProps(nx, cy - 1, nz);
-                    const VoxelPhysicsProps feetP  = world.getProps(nx, cy, nz);
-                    const bool floorPlacedInBranch = branchPlacedAt(pool, curIdx, nx, cy - 1, nz);
+                const VoxelPhysicsProps floorP = world.getProps(nx, cy - 1, nz);
+                const VoxelPhysicsProps feetP  = world.getProps(nx, cy, nz);
+                const VoxelPhysicsProps headP  = world.getProps(nx, cy + 1, nz);
+                const int floorBranch = branchBlockState(pool, curIdx, nx, cy - 1, nz);
+                const bool floorSolid = (floorBranch > 0) || (floorBranch == 0 && canStandOnFloor(floorP));
 
+                EdgeAction act{};
+                const double cHead = passageBreakCost(world, cfg, pool, curIdx, nx, cy + 1, nz, act);
+                const double cFeet = (cHead >= 0.0) ? passageBreakCost(world, cfg, pool, curIdx, nx, cy, nz, act) : -1.0;
+                if (cHead >= 0.0 && cFeet >= 0.0) {
                     if ((feetP.flags & VF_WATER) != 0u || (floorP.flags & VF_WATER) != 0u) {
                         if (!lethalColumn(world, nx, cy, nz, cfg.canSwimLava)) {
                             act.kind = cfg.hasBoat ? MacroMoveKind::BOAT_CORRIDOR : MacroMoveKind::SWIM_DIVE;
@@ -582,11 +647,11 @@ MacroPlanResult planMacroRoute(
                                 : ActionCosts::WALK_ONE_IN_WATER_COST;
                             relax(curIdx, nx, cy, nz, moveTicks + cHead + cFeet, act);
                         }
-                    } else if (floorPlacedInBranch || canStandOnFloor(floorP)) {
+                    } else if (floorSolid) {
                         double moveTicks = (act.toBreakCount > 0) ? ActionCosts::WALK_ONE_BLOCK_COST : baseStepCost;
-                        if ((floorP.flags & VF_SOUL_SAND) != 0u) {
+                        if (floorBranch == 0 && (floorP.flags & VF_SOUL_SAND) != 0u) {
                             moveTicks = ActionCosts::WALK_ONE_OVER_SOUL_SAND_COST;
-                        } else if (cfg.hasBoat && floorP.slipperiness >= 0.95f && act.toBreakCount == 0) {
+                        } else if (cfg.hasBoat && floorBranch == 0 && floorP.slipperiness >= 0.95f && act.toBreakCount == 0) {
                             act.kind = MacroMoveKind::BOAT_CORRIDOR;
                             act.needsPhysics = 1;
                             moveTicks = ActionCosts::BOAT_ICE_ONE_BLOCK_COST;
@@ -596,7 +661,7 @@ MacroPlanResult planMacroRoute(
                                !isHazardAt(world, nx, cy, nz, cfg.canSwimLava) &&
                                !isHazardAt(world, nx, cy + 1, nz, cfg.canSwimLava) &&
                                !isHazardAt(world, nx, cy - 1, nz, cfg.canSwimLava) &&
-                               canPlaceAt(world, refusals, cfg, pool, curIdx, nx, cy - 1, nz, false, nowMs)) {
+                               canPlaceAt(world, refusals, cfg, pool, curIdx, nx, cy - 1, nz, false, nowMs, &act)) {
                         // Sneak-backplace bridge across air/lava/void gap (ActionCosts.SNEAK_ONE_BLOCK_COST = 15.385);
                         // only feet/head/target-placement cell must be hazard-free since the bridge seals lava below.
                         act.kind = MacroMoveKind::TRAVERSE;
@@ -607,17 +672,53 @@ MacroPlanResult planMacroRoute(
                         relax(curIdx, nx, cy, nz, bridgeCost, act);
                     }
                 }
+
+                // 1-block-tall swim/crawl passage (pose height 0.6m fits under a solid ceiling at cy + 1
+                // when entering from water or already crawling under a 1-block ceiling).
+                // Consults branchBlockState so placed blocks are never treated as air, and uses crawlingDest=true
+                // so a 1-block crawl arrival never shadows a standing arrival at (nx, cy, nz).
+                const int destHeadBranch = branchBlockState(pool, curIdx, nx, cy + 1, nz);
+                const int destFeetBranch = branchBlockState(pool, curIdx, nx, cy, nz);
+                const bool destHeadSolid = (destHeadBranch > 0) || (destHeadBranch == 0 && blocksBodyPassage(headP));
+                const bool destFeetClear = (destFeetBranch < 0) || (destFeetBranch == 0 && !blocksBodyPassage(feetP));
+                if (destHeadSolid && !isHazardAt(world, nx, cy, nz, cfg.canSwimLava) && destFeetClear) {
+                    const VoxelPhysicsProps curFeetP = world.getProps(cx, cy, cz);
+                    const VoxelPhysicsProps curHeadP = world.getProps(cx, cy + 1, cz);
+                    const int curHeadBranch = branchBlockState(pool, curIdx, cx, cy + 1, cz);
+                    const int curFeetBranch = branchBlockState(pool, curIdx, cx, cy, cz);
+                    const bool curHeadSolid = (curHeadBranch > 0) || (curHeadBranch == 0 && blocksBodyPassage(curHeadP));
+                    const bool canSwimOrCrawl =
+                        (pool[curIdx].crawling != 0u) ||
+                        (curFeetBranch == 0 && (curFeetP.flags & VF_WATER) != 0u) ||
+                        curHeadSolid;
+                    if (canSwimOrCrawl) {
+                        if (destFeetBranch == 0 && (feetP.flags & VF_WATER) != 0u) {
+                            if (!isHazardAt(world, nx, cy - 1, nz, cfg.canSwimLava)) {
+                                EdgeAction crawlAct{};
+                                crawlAct.kind = MacroMoveKind::SWIM_DIVE;
+                                crawlAct.needsPhysics = 1;
+                                relax(curIdx, nx, cy, nz, ActionCosts::WALK_ONE_IN_WATER_COST * 1.15, crawlAct, true);
+                            }
+                        } else if (floorSolid && !isHazardAt(world, nx, cy - 1, nz, cfg.canSwimLava)) {
+                            EdgeAction crawlAct{};
+                            crawlAct.kind = MacroMoveKind::SWIM_DIVE;
+                            crawlAct.needsPhysics = 1;
+                            relax(curIdx, nx, cy, nz, ActionCosts::SNEAK_ONE_BLOCK_COST, crawlAct, true);
+                        }
+                    }
+                }
             }
 
             // 1b. Ascend (+1 Y step-jump onto solid block at (nx, cy, nz))
-            {
+            if (pool[curIdx].crawling == 0u) {
                 const VoxelPhysicsProps stepBlock = world.getProps(nx, cy, nz);
-                if (canAscendOntoFloor(stepBlock)) {
+                const int stepBranch = branchBlockState(pool, curIdx, nx, cy, nz);
+                if (stepBranch > 0 || (stepBranch == 0 && canAscendOntoFloor(stepBlock))) {
                     EdgeAction act{};
                     act.kind = MacroMoveKind::ASCEND;
-                    const double cAboveSrc  = passageBreakCost(world, cfg, cx, cy + 2, cz, act);
-                    const double cDestHead  = (cAboveSrc >= 0.0) ? passageBreakCost(world, cfg, nx, cy + 2, nz, act) : -1.0;
-                    const double cDestFeet  = (cDestHead >= 0.0) ? passageBreakCost(world, cfg, nx, cy + 1, nz, act) : -1.0;
+                    const double cAboveSrc  = passageBreakCost(world, cfg, pool, curIdx, cx, cy + 2, cz, act);
+                    const double cDestHead  = (cAboveSrc >= 0.0) ? passageBreakCost(world, cfg, pool, curIdx, nx, cy + 2, nz, act) : -1.0;
+                    const double cDestFeet  = (cDestHead >= 0.0) ? passageBreakCost(world, cfg, pool, curIdx, nx, cy + 1, nz, act) : -1.0;
                     if (cAboveSrc >= 0.0 && cDestHead >= 0.0 && cDestFeet >= 0.0) {
                         const double cost = ActionCosts::WALK_ONE_BLOCK_COST + jumpCost + cAboveSrc + cDestHead + cDestFeet;
                         relax(curIdx, nx, cy + 1, nz, cost, act);
@@ -625,12 +726,16 @@ MacroPlanResult planMacroRoute(
                 }
             }
 
-            // 1c. Descend / Fall / Slime Bounce (-1 .. -maxDrop)
+            // 1c. Descend / Break-on-Descend / Fall / Slime Bounce / MLG Water-Bucket Drop (-1 .. -maxDrop)
             {
-                EdgeAction checkClear{};
-                if (passageBreakCost(world, cfg, nx, cy + 1, nz, checkClear) == 0.0 &&
-                    passageBreakCost(world, cfg, nx, cy, nz, checkClear) == 0.0) {
-                    const int32_t maxDrop = std::max(cfg.maxFallNoWater, MAX_SLIME_DROP);
+                EdgeAction topClear{};
+                const double cTopHead = passageBreakCost(world, cfg, pool, curIdx, nx, cy + 1, nz, topClear);
+                const double cTopFeet = (cTopHead >= 0.0) ? passageBreakCost(world, cfg, pool, curIdx, nx, cy, nz, topClear) : -1.0;
+                if (cTopHead >= 0.0 && cTopFeet >= 0.0) {
+                    const double topBreakCost = cTopHead + cTopFeet;
+                    const bool canWaterMlg = cfg.hasWaterBucket && cfg.allowPlace;
+                    const int32_t maxDrop = std::max(
+                        cfg.maxFallNoWater, canWaterMlg ? MAX_WATER_BUCKET_DROP : MAX_SLIME_DROP);
                     for (int32_t drop = 1; drop <= maxDrop; ++drop) {
                         const int32_t landFeetY = cy - drop;
                         if (landFeetY < world.minY() + 1) break;
@@ -638,30 +743,75 @@ MacroPlanResult planMacroRoute(
                         const VoxelPhysicsProps shaftP = world.getProps(nx, landFeetY, nz);
                         if ((shaftP.flags & VF_POWDER_SNOW) != 0u) break;
 
-                        if ((shaftP.flags & VF_WATER) != 0u) {
-                            EdgeAction act{};
+                        const int shaftBranch = branchBlockState(pool, curIdx, nx, landFeetY, nz);
+                        const bool shaftBlocked = (shaftBranch > 0) || (shaftBranch == 0 && blocksBodyPassage(shaftP));
+
+                        if (!shaftBlocked && (shaftP.flags & VF_WATER) != 0u) {
+                            EdgeAction act = topClear;
                             act.kind = MacroMoveKind::DESCEND_FALL;
                             act.needsPhysics = 1;
                             const double cost = ActionCosts::WALK_OFF_BLOCK_COST +
                                 ActionCosts::distanceToTicks(static_cast<double>(drop)) +
-                                ActionCosts::CENTER_AFTER_FALL_COST;
+                                ActionCosts::CENTER_AFTER_FALL_COST + topBreakCost;
                             relax(curIdx, nx, landFeetY, nz, cost, act);
                             break;
                         }
-                        if (blocksBodyPassage(shaftP)) break; // hit solid before landing
 
                         const VoxelPhysicsProps belowShaft = world.getProps(nx, landFeetY - 1, nz);
-                        if ((belowShaft.flags & (VF_LAVA | VF_HAZARD_LETHAL | VF_POWDER_SNOW)) != 0u) break;
+                        const int belowBranch = branchBlockState(pool, curIdx, nx, landFeetY - 1, nz);
+                        const bool belowSolid = (belowBranch > 0) || (belowBranch == 0 && canStandOnFloor(belowShaft));
+                        const bool belowUnsafe = (belowBranch == 0) &&
+                            ((belowShaft.flags & (VF_LAVA | VF_HAZARD_LETHAL | VF_POWDER_SNOW)) != 0u);
 
-                        if (canStandOnFloor(belowShaft)) {
-                            const bool isSlime = (belowShaft.flags & VF_SLIME) != 0u;
-                            if (drop <= cfg.maxFallNoWater || isSlime) {
-                                EdgeAction act{};
-                                act.kind = isSlime && drop > 3 ? MacroMoveKind::SLIME_BOUNCE : MacroMoveKind::DESCEND_FALL;
-                                act.needsPhysics = (drop > 1 || isSlime) ? 1 : 0;
-                                const double cost = ActionCosts::WALK_OFF_BLOCK_COST +
+                        if (shaftBlocked) {
+                            // Safe 1-block staircase break-on-descend (Baritone MovementDescend)
+                            if (drop == 1 && shaftBranch == 0 && !belowUnsafe && belowSolid) {
+                                EdgeAction digAct = topClear;
+                                const double cFoot = passageBreakCost(world, cfg, pool, curIdx, nx, landFeetY, nz, digAct);
+                                if (cFoot >= 0.0) {
+                                    digAct.kind = MacroMoveKind::DESCEND_FALL;
+                                    digAct.needsPhysics = 0;
+                                    const double cost = ActionCosts::WALK_OFF_BLOCK_COST +
+                                        ActionCosts::distanceToTicks(1.0) +
+                                        ActionCosts::CENTER_AFTER_FALL_COST + topBreakCost + cFoot;
+                                    relax(curIdx, nx, landFeetY, nz, cost, digAct);
+                                }
+                            }
+                            break; // hit solid before landing
+                        }
+
+                        if (belowUnsafe) break;
+
+                        if (belowSolid) {
+                            const bool isSlime = (belowBranch == 0) && ((belowShaft.flags & VF_SLIME) != 0u);
+                            // MLG waterlog guard: require a full placeable cube below (slabs/stairs waterlog
+                            // instead of placing water at landFeetY) and a replaceable/empty landing cell.
+                            const bool canClickBelow = (belowBranch > 0) ||
+                                (belowBranch == 0 &&
+                                 static_cast<VoxelShapeType>(belowShaft.shapeType) == VoxelShapeType::FULL_CUBE &&
+                                 (belowShaft.flags & VF_CAN_PLACE_AGAINST) != 0u);
+                            const bool landingEmptyForWater =
+                                (shaftBranch < 0) ||
+                                (shaftBranch == 0 &&
+                                 static_cast<VoxelShapeType>(shaftP.shapeType) == VoxelShapeType::EMPTY &&
+                                 (shaftP.flags & (VF_LAVA | VF_HAZARD_LETHAL)) == 0u &&
+                                 ((shaftP.flags & VF_REPLACEABLE) != 0u || shaftP.flags == 0u));
+                            const bool validMlg = canWaterMlg && drop <= MAX_WATER_BUCKET_DROP &&
+                                canClickBelow && landingEmptyForWater &&
+                                !refusals.isRefused(nx, landFeetY, nz, nowMs) &&
+                                nx >= cfg.worldBorderMinX && nx <= cfg.worldBorderMaxX &&
+                                nz >= cfg.worldBorderMinZ && nz <= cfg.worldBorderMaxZ;
+                            if (drop <= cfg.maxFallNoWater || isSlime || validMlg) {
+                                EdgeAction act = topClear;
+                                const bool usedMlg = (drop > cfg.maxFallNoWater && !isSlime && validMlg);
+                                act.kind = (isSlime && drop > 3) ? MacroMoveKind::SLIME_BOUNCE : MacroMoveKind::DESCEND_FALL;
+                                act.needsPhysics = (drop > 1 || isSlime || usedMlg) ? 1 : 0;
+                                double cost = ActionCosts::WALK_OFF_BLOCK_COST +
                                     ActionCosts::distanceToTicks(static_cast<double>(drop)) +
-                                    ActionCosts::CENTER_AFTER_FALL_COST;
+                                    ActionCosts::CENTER_AFTER_FALL_COST + topBreakCost;
+                                if (usedMlg) {
+                                    cost += ActionCosts::PLACE_ONE_BLOCK_COST * static_cast<double>(cfg.placeCostMultiplier);
+                                }
                                 relax(curIdx, nx, landFeetY, nz, cost, act);
                             }
                             break;
@@ -672,7 +822,7 @@ MacroPlanResult planMacroRoute(
 
             // 1d. Parkour 1..3 air-block jump (flat) or 1..2 (+1Y): Baritone MovementParkour's limits and distance
             // costs, but the jump surcharge is Tungsten's ActionCosts::JUMP_PENALTY (6.5), not Baritone's jumpPenalty (2)
-            if (cfg.allowParkour && cfg.allowSprint) {
+            if (cfg.allowParkour && cfg.allowSprint && pool[curIdx].crawling == 0u) {
                 const VoxelPhysicsProps srcFloor = world.getProps(cx, cy - 1, cz);
                 const bool hasTakeoff = branchPlacedAt(pool, curIdx, cx, cy - 1, cz) || canStandOnFloor(srcFloor);
                 const bool headJumpClear = !blocksBodyPassage(world.getProps(cx, cy + 2, cz)) &&
@@ -753,18 +903,24 @@ MacroPlanResult planMacroRoute(
                 !chunkLoadedAt(cx + dx, cz) ||
                 !chunkLoadedAt(cx, cz + dz)) continue;
 
-            if (blocksBodyPassage(world.getProps(nx, cy, nz)) ||
-                blocksBodyPassage(world.getProps(nx, cy + 1, nz))) continue;
+            auto cellBlockedBranch = [&](int32_t bx, int32_t by, int32_t bz) noexcept -> bool {
+                const int bs = branchBlockState(pool, curIdx, bx, by, bz);
+                if (bs > 0) return true;
+                if (bs < 0) return false;
+                return blocksBodyPassage(world.getProps(bx, by, bz));
+            };
+            if (cellBlockedBranch(nx, cy, nz) || cellBlockedBranch(nx, cy + 1, nz)) continue;
+            const int destFloorBranch = branchBlockState(pool, curIdx, nx, cy - 1, nz);
             const VoxelPhysicsProps destFloor = world.getProps(nx, cy - 1, nz);
-            if (!canStandOnFloor(destFloor)) continue;
+            if (!(destFloorBranch > 0 || (destFloorBranch == 0 && canStandOnFloor(destFloor)))) continue;
             if (lethalColumn(world, nx, cy, nz, cfg.canSwimLava)) continue;
 
             // Both corner columns must be open & non-lethal (RouteHazards.java:24, 185-188)
-            const bool corner1Open = !blocksBodyPassage(world.getProps(cx + dx, cy, cz)) &&
-                                     !blocksBodyPassage(world.getProps(cx + dx, cy + 1, cz)) &&
+            const bool corner1Open = !cellBlockedBranch(cx + dx, cy, cz) &&
+                                     !cellBlockedBranch(cx + dx, cy + 1, cz) &&
                                      !lethalColumn(world, cx + dx, cy, cz, cfg.canSwimLava);
-            const bool corner2Open = !blocksBodyPassage(world.getProps(cx, cy, cz + dz)) &&
-                                     !blocksBodyPassage(world.getProps(cx, cy + 1, cz + dz)) &&
+            const bool corner2Open = !cellBlockedBranch(cx, cy, cz + dz) &&
+                                     !cellBlockedBranch(cx, cy + 1, cz + dz) &&
                                      !lethalColumn(world, cx, cy, cz + dz, cfg.canSwimLava);
             if (!corner1Open || !corner2Open) continue;
 
@@ -780,7 +936,7 @@ MacroPlanResult planMacroRoute(
         }
 
         // 3. PILLAR / LADDER UP (+1Y in same column — enforces G82 thin-carpet clear & stance gate, FastPlanner.java:1678-1770)
-        if (curChunkLoaded) {
+        if (curChunkLoaded && pool[curIdx].crawling == 0u) {
             const VoxelPhysicsProps curFeetP = world.getProps(cx, cy, cz);
             const VoxelPhysicsProps above1P  = world.getProps(cx, cy + 1, cz);
             const VoxelPhysicsProps above2P  = world.getProps(cx, cy + 2, cz);
@@ -841,17 +997,17 @@ MacroPlanResult planMacroRoute(
 
                     // Head+1 cell at (cx, cy + 2, cz) must also be clear or mined
                     if (feetClearOk && blocksBodyPassage(above2P)) {
-                        const double head2Break = passageBreakCost(world, cfg, cx, cy + 2, cz, act);
+                        const double head2Break = passageBreakCost(world, cfg, pool, curIdx, cx, cy + 2, cz, act);
                         if (head2Break < 0.0) feetClearOk = false;
                         else clearTicks += head2Break;
                     }
                     if (feetClearOk && blocksBodyPassage(above1P)) {
-                        const double head1Break = passageBreakCost(world, cfg, cx, cy + 1, cz, act);
+                        const double head1Break = passageBreakCost(world, cfg, pool, curIdx, cx, cy + 1, cz, act);
                         if (head1Break < 0.0) feetClearOk = false;
                         else clearTicks += head1Break;
                     }
 
-                    if (feetClearOk && canPlaceAt(world, refusals, cfg, pool, curIdx, cx, cy, cz, clearedFeet, nowMs)) {
+                    if (feetClearOk && canPlaceAt(world, refusals, cfg, pool, curIdx, cx, cy, cz, clearedFeet, nowMs, &act)) {
                         act.setPlace(cx, cy, cz);
                         const double cost = jumpCost +
                             ActionCosts::PLACE_ONE_BLOCK_COST * static_cast<double>(cfg.placeCostMultiplier) +

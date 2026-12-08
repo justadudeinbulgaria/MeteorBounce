@@ -56,14 +56,16 @@ struct GpuWorldUniformsHost {
     uint32_t sceneFluidCellCount;
     uint32_t scenePushEntityCount;
     uint32_t sceneProjectileCount;
+    uint32_t sceneExplosiveCount;
     float borderMinX;
     float borderMaxX;
     float borderMinZ;
     float borderMaxZ;
+    uint32_t padUni[3];
 
     float refXYZ[64][4];
 };
-static_assert(offsetof(GpuWorldUniformsHost, refXYZ) == 176, "GpuWorldUniformsHost must match GpuWorldUniforms MSL layout");
+static_assert(offsetof(GpuWorldUniformsHost, refXYZ) == 192, "GpuWorldUniformsHost must match GpuWorldUniforms MSL layout");
 
 struct GpuDangerZoneHost {
     int32_t minX, minY, minZ;
@@ -110,6 +112,7 @@ struct TungstenMetalBackend::MetalImpl {
     id<MTLBuffer> bufSceneFluidCells{nil};
     id<MTLBuffer> bufScenePushEntities{nil};
     id<MTLBuffer> bufSceneProjs{nil};
+    id<MTLBuffer> bufSceneExplosives{nil};
 
     id<MTLBuffer> ensureSharedBuffer(id<MTLBuffer> __strong &slot, size_t minBytes) {
         const size_t reqBytes = std::max<size_t>(minBytes, 64u);
@@ -233,6 +236,7 @@ bool TungstenMetalBackend::evaluateBatch(
             uni.sceneFluidCellCount = scenePod->fluidCellCount;
             uni.scenePushEntityCount = scenePod->pushEntityCount;
             uni.sceneProjectileCount = scenePod->projectileCount;
+            uni.sceneExplosiveCount = scenePod->explosiveCount;
             uni.borderMinX = static_cast<float>(scenePod->borderMinX);
             uni.borderMaxX = static_cast<float>(scenePod->borderMaxX);
             uni.borderMinZ = static_cast<float>(scenePod->borderMinZ);
@@ -365,6 +369,7 @@ bool TungstenMetalBackend::evaluateBatch(
         const uint32_t scFlCnt   = scenePod ? scenePod->fluidCellCount : 0u;
         const uint32_t scPushCnt = scenePod ? scenePod->pushEntityCount : 0u;
         const uint32_t scProjCnt = scenePod ? scenePod->projectileCount : 0u;
+        const uint32_t scExpCnt  = scenePod ? scenePod->explosiveCount  : 0u;
 
         id<MTLBuffer> bScCols = impl_->ensureSharedBuffer(
             impl_->bufSceneColliders, std::max<size_t>(1u, scColCnt) * sizeof(SceneColliderBox));
@@ -385,6 +390,11 @@ bool TungstenMetalBackend::evaluateBatch(
             impl_->bufSceneProjs, std::max<size_t>(1u, scProjCnt) * sizeof(PrecomputedProjectilePath));
         if (scProjCnt > 0) {
             std::memcpy([bScProj contents], scenePod->projectiles, scProjCnt * sizeof(PrecomputedProjectilePath));
+        }
+        id<MTLBuffer> bScExp = impl_->ensureSharedBuffer(
+            impl_->bufSceneExplosives, std::max<size_t>(1u, scExpCnt) * sizeof(SceneExplosive));
+        if (scExpCnt > 0) {
+            std::memcpy([bScExp contents], scenePod->explosives, scExpCnt * sizeof(SceneExplosive));
         }
 
         // 7. Encode & dispatch on Unified Memory
@@ -409,6 +419,7 @@ bool TungstenMetalBackend::evaluateBatch(
         [enc setBuffer:bScFluid offset:0 atIndex:15];
         [enc setBuffer:bScPush  offset:0 atIndex:16];
         [enc setBuffer:bScProj  offset:0 atIndex:17];
+        [enc setBuffer:bScExp   offset:0 atIndex:18];
 
         if (!activeSlabBufs.empty()) {
             [enc useResources:activeSlabBufs.data()

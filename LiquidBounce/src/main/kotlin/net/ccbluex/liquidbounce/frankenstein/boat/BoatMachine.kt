@@ -42,6 +42,7 @@ data class BoatCandidate(
     val occupied: Boolean
 )
 
+@Suppress("LongParameterList")
 data class BoatMachineInputs(
     val posX: Double,
     val posY: Double,
@@ -58,9 +59,12 @@ data class BoatMachineInputs(
     val stopRequested: Boolean,
     val paused: Boolean,
     val config: BoatConfig,
-    val inventoryBoatCount: Int = if (hasBoatInInventory) 1 else 0
+    val inventoryBoatCount: Int = if (hasBoatInInventory) 1 else 0,
+    val speedBlocksPerTick: Double = 0.0,
+    val stoppingDistanceBlocks: Double = 0.0,
 )
 
+@Suppress("LongParameterList")
 data class BoatMachineStep(
     val phase: BoatPhase,
     val targetBoatId: Int? = null,
@@ -69,18 +73,30 @@ data class BoatMachineStep(
     val attackBoatId: Int? = null,
     val dismount: Boolean = false,
     val yieldToBaritoneWalk: Boolean = true,
-    val timedOut: Boolean = false
+    val timedOut: Boolean = false,
+    val brakeForDismount: Boolean = false,
 )
 
+@Suppress("TooManyFunctions")
 class BoatMachine {
 
     companion object {
         internal const val MOUNT_REACH = 3.2
         internal const val MAX_VERTICAL_REACH = 2.5
+        internal const val MAX_COLLECT_REACH = 8.0
         private const val MAX_COLLECT_TICKS = 40
         internal const val PLACE_TIMEOUT_TICKS = 40
         internal const val MOUNT_TIMEOUT_TICKS = 40
         internal const val BREAK_TIMEOUT_TICKS = 60
+        internal const val STEAL_WALK_STALL_TICKS = 60
+        internal const val STEAL_WALK_TIMEOUT_TICKS = 200
+        private const val STEAL_WALK_PROGRESS_EPS = 0.5
+        internal const val RIDE_STALL_TICKS = 80
+        internal const val RIDE_STALL_PROGRESS_DIST = 1.0
+        internal const val SAFE_DISMOUNT_SPEED_BPT = 0.35
+        internal const val DISMOUNT_BRAKE_TIMEOUT_TICKS = 60
+        internal const val DISMOUNT_EXIT_TIMEOUT_TICKS = 40
+        internal const val BRAKE_MARGIN_BLOCKS = 3.0
     }
 
     var phase: BoatPhase = BoatPhase.IDLE
@@ -88,6 +104,13 @@ class BoatMachine {
             if (field != value) {
                 field = value
                 phaseTicks = 0
+                stealBestDist = Double.POSITIVE_INFINITY
+                stealStallTicks = 0
+                rideAnchorX = Double.NaN
+                rideAnchorZ = Double.NaN
+                rideStallTicks = 0
+                dismountBrakeTicks = 0
+                dismountExitTicks = 0
             }
         }
     var targetBoatId: Int? = null
@@ -97,6 +120,15 @@ class BoatMachine {
     var phaseTicks: Int = 0
         private set
 
+    private var stealBestDist: Double = Double.POSITIVE_INFINITY
+    private var stealStallTicks: Int = 0
+    private var rideAnchorX: Double = Double.NaN
+    private var rideAnchorZ: Double = Double.NaN
+    private var rideStallTicks: Int = 0
+    private var dismountBrakeTicks: Int = 0
+    private var dismountExitTicks: Int = 0
+    private var pendingTimeoutSignal: Boolean = false
+
     fun reset() {
         phase = BoatPhase.IDLE
         targetBoatId = null
@@ -104,6 +136,14 @@ class BoatMachine {
         inventoryBoatsAtBreak = 0
         collectTicks = 0
         phaseTicks = 0
+        stealBestDist = Double.POSITIVE_INFINITY
+        stealStallTicks = 0
+        rideAnchorX = Double.NaN
+        rideAnchorZ = Double.NaN
+        rideStallTicks = 0
+        dismountBrakeTicks = 0
+        dismountExitTicks = 0
+        pendingTimeoutSignal = false
     }
 
     fun step(inputs: BoatMachineInputs): BoatMachineStep {
@@ -209,6 +249,7 @@ class BoatMachine {
         return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true)
     }
 
+    @Suppress("ReturnCount")
     private fun stepStealWalk(inputs: BoatMachineInputs): BoatMachineStep {
         if (inputs.inBoat) {
             phase = BoatPhase.RIDE
@@ -227,6 +268,10 @@ class BoatMachine {
             phase = BoatPhase.MOUNT
             return BoatMachineStep(BoatPhase.MOUNT, targetBoatId = candidate.id, yieldToBaritoneWalk = false)
         }
+        if (isStealWalkTimedOut(candidate, inputs)) {
+            reset()
+            return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true, timedOut = true)
+        }
         val walkPt = PathPoint(floor(candidate.x).toInt(), floor(candidate.y).toInt(), floor(candidate.z).toInt())
         return BoatMachineStep(
             phase = BoatPhase.STEAL_WALK,
@@ -234,6 +279,18 @@ class BoatMachine {
             walkTarget = walkPt,
             yieldToBaritoneWalk = true
         )
+    }
+
+    private fun isStealWalkTimedOut(candidate: BoatCandidate, inputs: BoatMachineInputs): Boolean {
+        val dist = hypot(candidate.x - inputs.posX, candidate.z - inputs.posZ)
+        if (dist + STEAL_WALK_PROGRESS_EPS < stealBestDist) {
+            stealBestDist = dist
+            stealStallTicks = 0
+        } else {
+            stealStallTicks++
+        }
+        phaseTicks++
+        return stealStallTicks >= STEAL_WALK_STALL_TICKS || phaseTicks >= STEAL_WALK_TIMEOUT_TICKS
     }
 
     private fun stepPlace(inputs: BoatMachineInputs): BoatMachineStep {
@@ -282,6 +339,7 @@ class BoatMachine {
         return stepIdle(inputs)
     }
 
+    @Suppress("ReturnCount")
     private fun stepRide(inputs: BoatMachineInputs): BoatMachineStep {
         if (!inputs.inBoat) {
             val remount = findBestStealableBoat(inputs, MOUNT_REACH)
@@ -300,14 +358,37 @@ class BoatMachine {
         val span = inputs.activeSpan
         if (span == null || reachedSpanEnd(inputs.posX, inputs.posZ, span)) {
             phase = BoatPhase.DISMOUNT
-            return BoatMachineStep(
-                phase = BoatPhase.DISMOUNT,
-                targetBoatId = targetBoatId,
-                dismount = true,
-                yieldToBaritoneWalk = false
-            )
+            return stepDismount(inputs)
         }
-        return BoatMachineStep(BoatPhase.RIDE, targetBoatId = targetBoatId, yieldToBaritoneWalk = false)
+        if (isRideStalled(inputs.posX, inputs.posZ)) {
+            pendingTimeoutSignal = true
+            phase = BoatPhase.DISMOUNT
+            return stepDismount(inputs)
+        }
+        val earlyBrake = shouldBrakeEarlyForSpanEnd(
+            posX = inputs.posX,
+            posZ = inputs.posZ,
+            span = span,
+            speedBlocksPerTick = inputs.speedBlocksPerTick,
+            stoppingDistanceBlocks = inputs.stoppingDistanceBlocks,
+        )
+        return BoatMachineStep(
+            phase = BoatPhase.RIDE,
+            targetBoatId = targetBoatId,
+            yieldToBaritoneWalk = false,
+            brakeForDismount = earlyBrake,
+        )
+    }
+
+    private fun isRideStalled(posX: Double, posZ: Double): Boolean {
+        if (rideAnchorX.isNaN() || hypot(posX - rideAnchorX, posZ - rideAnchorZ) >= RIDE_STALL_PROGRESS_DIST) {
+            rideAnchorX = posX
+            rideAnchorZ = posZ
+            rideStallTicks = 0
+            return false
+        }
+        rideStallTicks++
+        return rideStallTicks >= RIDE_STALL_TICKS
     }
 
     private fun stepDismount(inputs: BoatMachineInputs): BoatMachineStep {
@@ -315,20 +396,42 @@ class BoatMachine {
             lastBoatPos = inputs.targetBoatPos
         }
         if (inputs.inBoat) {
-            inventoryBoatsAtBreak = inputs.inventoryBoatCount
-            return BoatMachineStep(
-                phase = BoatPhase.DISMOUNT,
-                targetBoatId = targetBoatId,
-                dismount = true,
-                yieldToBaritoneWalk = false
-            )
+            return stepDismountInBoat(inputs)
         }
         if (!inputs.config.autoBreakCollect) {
+            val wasTimedOut = pendingTimeoutSignal
             reset()
-            return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true)
+            return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true, timedOut = wasTimedOut)
         }
         phase = BoatPhase.BREAK
         return stepBreak(inputs)
+    }
+
+    private fun stepDismountInBoat(inputs: BoatMachineInputs): BoatMachineStep {
+        inventoryBoatsAtBreak = inputs.inventoryBoatCount
+        val speed = if (inputs.speedBlocksPerTick.isFinite()) inputs.speedBlocksPerTick else 0.0
+        if (speed > SAFE_DISMOUNT_SPEED_BPT && dismountBrakeTicks < DISMOUNT_BRAKE_TIMEOUT_TICKS) {
+            dismountBrakeTicks++
+            return BoatMachineStep(
+                phase = BoatPhase.DISMOUNT,
+                targetBoatId = targetBoatId,
+                dismount = false,
+                yieldToBaritoneWalk = false,
+                brakeForDismount = true,
+            )
+        }
+        dismountExitTicks++
+        if (dismountExitTicks >= DISMOUNT_EXIT_TIMEOUT_TICKS) {
+            reset()
+            return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true, timedOut = true)
+        }
+        return BoatMachineStep(
+            phase = BoatPhase.DISMOUNT,
+            targetBoatId = targetBoatId,
+            dismount = true,
+            yieldToBaritoneWalk = false,
+            brakeForDismount = false,
+        )
     }
 
     private fun stepBreak(inputs: BoatMachineInputs): BoatMachineStep {
@@ -352,7 +455,7 @@ class BoatMachine {
         }
         val dropTarget = inputs.droppedBoatPos ?: lastBoatPos
         val pickedUpNewBoat = inputs.inventoryBoatCount > inventoryBoatsAtBreak && inputs.droppedBoatPos == null
-        if (!inputs.creativeMode && dropTarget != null && !pickedUpNewBoat) {
+        if (!inputs.creativeMode && dropTarget != null && !pickedUpNewBoat && withinCollectReach(dropTarget, inputs)) {
             phase = BoatPhase.COLLECT
             collectTicks = 0
             return BoatMachineStep(
@@ -361,17 +464,19 @@ class BoatMachine {
                 yieldToBaritoneWalk = false
             )
         }
+        val wasTimedOut = pendingTimeoutSignal
         reset()
-        return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true)
+        return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true, timedOut = wasTimedOut)
     }
 
     private fun stepCollect(inputs: BoatMachineInputs): BoatMachineStep {
         collectTicks++
         val dropTarget = inputs.droppedBoatPos ?: lastBoatPos
         val pickedUpNewBoat = inputs.inventoryBoatCount > inventoryBoatsAtBreak
-        if (pickedUpNewBoat || dropTarget == null || collectTicks > MAX_COLLECT_TICKS) {
+        if (pickedUpNewBoat || dropTarget == null || !withinCollectReach(dropTarget, inputs) || collectTicks > MAX_COLLECT_TICKS) {
+            val wasTimedOut = pendingTimeoutSignal
             reset()
-            return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true)
+            return BoatMachineStep(BoatPhase.IDLE, yieldToBaritoneWalk = true, timedOut = wasTimedOut)
         }
         return BoatMachineStep(
             phase = BoatPhase.COLLECT,
@@ -381,7 +486,25 @@ class BoatMachine {
     }
 }
 
+private fun withinCollectReach(dropTarget: PathPoint, inputs: BoatMachineInputs): Boolean =
+    hypot((dropTarget.x + 0.5) - inputs.posX, (dropTarget.z + 0.5) - inputs.posZ) <= BoatMachine.MAX_COLLECT_REACH &&
+        withinVerticalReach(dropTarget.y.toDouble(), inputs.posY)
+
 private const val END_ARRIVAL_DIST = 3.5
+
+internal fun shouldBrakeEarlyForSpanEnd(
+    posX: Double,
+    posZ: Double,
+    span: BoatSpan,
+    speedBlocksPerTick: Double,
+    stoppingDistanceBlocks: Double,
+): Boolean {
+    if (!speedBlocksPerTick.isFinite() || !stoppingDistanceBlocks.isFinite()) return false
+    if (speedBlocksPerTick <= BoatMachine.SAFE_DISMOUNT_SPEED_BPT || stoppingDistanceBlocks <= 0.0) return false
+    val last = span.waypoints.lastOrNull() ?: return false
+    val distToEnd = hypot(last.x + 0.5 - posX, last.z + 0.5 - posZ)
+    return distToEnd <= stoppingDistanceBlocks + BoatMachine.BRAKE_MARGIN_BLOCKS
+}
 
 private fun reachedSpanEnd(posX: Double, posZ: Double, span: BoatSpan): Boolean {
     val last = span.waypoints.lastOrNull() ?: return true

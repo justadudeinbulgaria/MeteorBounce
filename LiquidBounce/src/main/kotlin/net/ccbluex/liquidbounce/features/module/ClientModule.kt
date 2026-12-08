@@ -38,6 +38,7 @@ import net.ccbluex.liquidbounce.features.module.modules.misc.antibot.ModuleAntiB
 import net.ccbluex.liquidbounce.lang.LanguageManager
 import net.ccbluex.liquidbounce.lang.translation
 import net.ccbluex.liquidbounce.features.addon.AddonApi
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.clientLogger
 import net.ccbluex.liquidbounce.utils.text.asPlainText
@@ -95,7 +96,8 @@ open class ClientModule @JvmOverloads constructor(
      * Note: This overwrites [ToggleableValueGroup] declaration of [running].
      */
     override val running: Boolean
-        get() = super<EventListener>.running && inGame && (enabled || notActivatable)
+        get() = super<EventListener>.running && inGame && (enabled || notActivatable) &&
+            !OpSecHardenedLock.isModuleBlocked(this)
 
     @AddonApi
     val bindValue = bind("Bind", InputBind(InputConstants.Type.KEYSYM, bind, bindAction))
@@ -187,7 +189,7 @@ open class ClientModule @JvmOverloads constructor(
                 value.doNotIncludeAlways()
             }
         }.notAnOption().onChanged { newState ->
-            if (newState && NullableBypass.mc() != null) {
+            if (newState && NullableBypass.mc() != null && !OpSecHardenedLock.isModuleBlocked(this)) {
                 eventListenerScope.launch { enabledEffect() }
             }
         }
@@ -202,6 +204,16 @@ open class ClientModule @JvmOverloads constructor(
             return state
         }
         calledSinceStartup = true
+
+        if (state && !disableActivation && OpSecHardenedLock.isModuleBlocked(this)) {
+            OpSecHardenedLock.onModuleToggled(this, state = true, notify = !loadingNow)
+            EventManager.callEvent(RefreshArrayListEvent)
+            return true
+        }
+
+        if (!state) {
+            OpSecHardenedLock.onModuleToggled(this, state = false, notify = false)
+        }
 
         val state = super.onToggled(state)
 

@@ -36,13 +36,15 @@ inline void evalSingleRollout(
 
         for (uint32_t t = 0; t < H; ++t) {
             const ControlInput& u = uSeq[t];
+            detail::applyExplosiveKnockbackForTick(s, scenePod, static_cast<int32_t>(t));
             stepPlayerTick(s, u, worldPod, scenePod, ignoreEntityId);
             if (pathOut != nullptr) {
                 pathOut[t * 3u + 0u] = s.x;
                 pathOut[t * 3u + 1u] = s.y;
                 pathOut[t * 3u + 2u] = s.z;
             }
-            if ((s.flags & (PSF_HIT_LETHAL_HAZARD | PSF_TOUCHED_LAVA | PSF_FALL_DAMAGED)) != 0u || s.y < ref.minSafeY) {
+            if ((s.flags & (PSF_HIT_LETHAL_HAZARD | PSF_TOUCHED_LAVA | PSF_FALL_DAMAGED)) != 0u ||
+                s.y < ref.minSafeY || !worldPod.isInWindowWorld(detail::fastFloor(s.x), detail::fastFloor(s.z))) {
                 lethal = true;
                 break;
             }
@@ -77,8 +79,11 @@ inline void evalSingleRollout(
             PlayerSimState coast = s;
             ControlInput zeroU{};
             for (uint32_t st = 0; st < ref.settleTicks; ++st) {
+                detail::applyExplosiveKnockbackForTick(coast, scenePod, static_cast<int32_t>(H + st));
                 stepPlayerTick(coast, zeroU, worldPod, scenePod, ignoreEntityId);
-                if ((coast.flags & (PSF_HIT_LETHAL_HAZARD | PSF_TOUCHED_LAVA | PSF_FALL_DAMAGED)) != 0u || coast.y < ref.minSafeY) {
+                if ((coast.flags & (PSF_HIT_LETHAL_HAZARD | PSF_TOUCHED_LAVA | PSF_FALL_DAMAGED)) != 0u ||
+                    coast.y < ref.minSafeY ||
+                    !worldPod.isInWindowWorld(detail::fastFloor(coast.x), detail::fastFloor(coast.z))) {
                     lethal = true;
                     break;
                 }
@@ -115,7 +120,8 @@ inline void evalSingleRollout(
                 pathOut[t * 3u + 1u] = s.y;
                 pathOut[t * 3u + 2u] = s.z;
             }
-            if (s.hitHazard != 0u || s.y < ref.minSafeY) {
+            if (s.hitHazard != 0u || s.y < ref.minSafeY ||
+                !worldPod.isInWindowWorld(detail::fastFloor(s.x), detail::fastFloor(s.z))) {
                 lethal = true;
                 break;
             }
@@ -155,13 +161,14 @@ inline void evalSingleRollout(
 
         for (uint32_t t = 0; t < H; ++t) {
             const ControlInput& u = uSeq[t];
-            stepElytraTick(s, u, worldPod, ref.minSafeY, scenePod);
+            stepElytraTick(s, u, worldPod, ref.minSafeY, scenePod, ignoreEntityId);
             if (pathOut != nullptr) {
                 pathOut[t * 3u + 0u] = s.x;
                 pathOut[t * 3u + 1u] = s.y;
                 pathOut[t * 3u + 2u] = s.z;
             }
-            if (s.collided != 0u || s.belowMinY != 0u) {
+            if (s.collided != 0u || s.belowMinY != 0u ||
+                !worldPod.isInWindowWorld(detail::fastFloor(s.x), detail::fastFloor(s.z))) {
                 lethal = true;
                 break;
             }

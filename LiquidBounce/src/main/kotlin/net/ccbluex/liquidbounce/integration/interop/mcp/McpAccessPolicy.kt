@@ -18,6 +18,8 @@
  */
 package net.ccbluex.liquidbounce.integration.interop.mcp
 
+import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.client.env
 import java.util.EnumMap
 
@@ -84,6 +86,16 @@ fun redactAuthCodeInUrl(url: String): String =
 object McpAccessPolicy {
 
     private const val MAX_AUDIT_ENTRIES = 30
+    private val GOAL_KILL_SCOPES: Set<McpScope> = setOf(
+        McpScope.NAVIGATION,
+        McpScope.INVENTORY,
+        McpScope.WORLD_BUILD,
+        McpScope.COMBAT_ENTITY,
+    )
+    private const val HARDENED_AC_LOCK_DENIAL =
+        "Client is locked to passive overlays due to Hardened Anti-Cheat posture; " +
+            "human must run .mb opsec override on to unlock"
+
     private const val REMEDIATION_GUIDE =
         "Do NOT attempt workarounds. Warn the human user about these specific risks and tell them " +
             "they can grant access themselves in ClickGUI → Global Settings → AI Agent / MCP Bridge " +
@@ -97,6 +109,7 @@ object McpAccessPolicy {
         "autochatgame",
         "selfdestruct",
         "hud",
+        "opsec",
         "spam - meteor",
         "auto reconnect - meteor",
         "panic - wurst",
@@ -110,6 +123,7 @@ object McpAccessPolicy {
         "AutoChatGame",
         "SelfDestruct",
         "HUD",
+        "OpSec",
         "Spam - Meteor",
         "Auto Reconnect - Meteor",
         "Panic - Wurst",
@@ -218,37 +232,49 @@ object McpAccessPolicy {
 
     fun setTier(tier: McpTier) {
         var navRevoked = false
+        var goalScopeRevoked = false
         val changed = synchronized(lock) {
             if (!enabledByLaunchFlag) return@synchronized false
             val hadNav = scopes[McpScope.NAVIGATION] == true
+            val hadGoalScopes = GOAL_KILL_SCOPES.filter { scopes[it] == true }
             this.tier = tier
             if (tier != McpTier.FULL) {
                 sessionUnlockAll = false
             }
             applyDefaultScopesForTierLocked(tier)
             navRevoked = hadNav && scopes[McpScope.NAVIGATION] != true
+            goalScopeRevoked = hadGoalScopes.any { scopes[it] != true }
             true
         }
         if (navRevoked) {
             McpBlueprintBuilder.stopActiveNavigation()
+        }
+        if (goalScopeRevoked) {
+            GoalTaskManager.cancelIfMcpOwned("MCP tier changed to ${tier.name}")
         }
         if (changed) notifyStateChanged()
     }
 
     fun setScope(scope: McpScope, enabled: Boolean) {
         var navRevoked = false
+        var goalScopeRevoked = false
         val changed = synchronized(lock) {
             if (!enabledByLaunchFlag) return@synchronized false
             val hadNav = scopes[McpScope.NAVIGATION] == true
+            val hadScope = scopes[scope] == true
             scopes[scope] = enabled
             if (!enabled) {
                 sessionUnlockAll = false
             }
             navRevoked = hadNav && scopes[McpScope.NAVIGATION] != true
+            goalScopeRevoked = hadScope && !enabled && scope in GOAL_KILL_SCOPES
             true
         }
         if (navRevoked) {
             McpBlueprintBuilder.stopActiveNavigation()
+        }
+        if (goalScopeRevoked) {
+            GoalTaskManager.cancelIfMcpOwned("MCP scope ${scope.name} revoked")
         }
         if (changed) notifyStateChanged()
     }
@@ -258,6 +284,9 @@ object McpAccessPolicy {
             if (!enabledByLaunchFlag) return@synchronized false
             this.paused = paused
             true
+        }
+        if (changed && paused) {
+            GoalTaskManager.cancelIfMcpOwned("MCP paused")
         }
         if (changed) notifyStateChanged()
     }
@@ -309,22 +338,31 @@ object McpAccessPolicy {
 
     fun restoreSafeDefaults() {
         var navRevoked = false
+        var goalScopeRevoked = false
         val changed = synchronized(lock) {
             if (!enabledByLaunchFlag) return@synchronized false
             val hadNav = scopes[McpScope.NAVIGATION] == true
+            val hadGoalScopes = GOAL_KILL_SCOPES.filter { scopes[it] == true }
             tier = launchTier
             sessionUnlockAll = false
             allowedDenylist.clear()
             extraBlocked.clear()
             applyDefaultScopesForTierLocked(launchTier)
             navRevoked = hadNav && scopes[McpScope.NAVIGATION] != true
+            goalScopeRevoked = hadGoalScopes.any { scopes[it] != true }
             true
         }
         if (navRevoked) {
             McpBlueprintBuilder.stopActiveNavigation()
         }
+        if (goalScopeRevoked) {
+            GoalTaskManager.cancelIfMcpOwned("MCP restored safe defaults")
+        }
         if (changed) notifyStateChanged()
     }
+
+    fun checkScope(scope: McpScope, toolName: String = scope.name): McpCheckResult =
+        checkToolAccess(toolName = toolName, requiredScopes = setOf(scope))
 
     fun checkToolAccess(
         toolName: String,
@@ -344,28 +382,23 @@ object McpAccessPolicy {
         if (toolName == "getMcpPolicy") return McpCheckResult(allowed = true)
 
         val isMutating = requiredScopes.isEmpty() || requiredScopes.any { it != McpScope.OBSERVE }
-        if (snap.paused && isMutating) {
-            return McpCheckResult(
-                allowed = false,
-                denialMessage = "MCP agent control is paused by the player. Ask the human user to resume " +
-                    "MCP in ClickGUI → Global Settings → AI Agent / MCP Bridge or via `.mb mcp resume`.",
-            )
-        }
-
         val missingScopes = requiredScopes.filter { snap.scopes[it] != true }
-        if (missingScopes.isNotEmpty()) {
-            return McpCheckResult(
-                allowed = false,
-                denialMessage = buildScopeDenialMessage(toolName, snap.tier, missingScopes),
-            )
+        val denial: String? = when {
+            snap.paused && isMutating ->
+                "MCP agent control is paused by the player. Ask the human user to resume " +
+                    "MCP in ClickGUI → Global Settings → AI Agent / MCP Bridge or via `.mb mcp resume`."
+            OpSecHardenedLock.isLocked && isMutating ->
+                OpSecHardenedLock.lockReason() ?: HARDENED_AC_LOCK_DENIAL
+            missingScopes.isNotEmpty() ->
+                buildScopeDenialMessage(toolName, snap.tier, missingScopes)
+            else ->
+                checkModuleDenylist(snap, toolName, targetModuleName, targetModuleAliases)
         }
-
-        val moduleDenial = checkModuleDenylist(snap, toolName, targetModuleName, targetModuleAliases)
-        if (moduleDenial != null) {
-            return McpCheckResult(allowed = false, denialMessage = moduleDenial)
+        return if (denial != null) {
+            McpCheckResult(allowed = false, denialMessage = denial)
+        } else {
+            McpCheckResult(allowed = true)
         }
-
-        return McpCheckResult(allowed = true)
     }
 
     fun isSensitiveSetting(moduleName: String, settingName: String): Boolean {
@@ -556,6 +589,7 @@ private fun describeScopeRisk(scope: McpScope): String = when (scope) {
 
 private fun describeModuleRisk(normalizedName: String): String = when (normalizedName) {
     "hud" -> "disabling HUD would hide the active MCP indicator badge from the player"
+    "opsec" -> "modifying OpSec could weaken client-side stealth protections or disable the Hardened Anti-Cheat lock"
     "selfdestruct" -> "SelfDestruct unloads the client and wipes session state"
     "autoaccount" -> "AutoAccount handles sensitive account credentials and session switching"
     "macros", "spammer", "autochatgame", "spam - meteor" ->

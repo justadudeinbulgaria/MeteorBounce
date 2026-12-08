@@ -47,6 +47,7 @@ internal object SmartSwitches {
         SmartFeature.AUTO_FISH -> ModuleSmartUtility.smartAutoFish
         SmartFeature.HOLE_ALERT -> ModuleSmartUtility.combatHoleAlert
         SmartFeature.TOTEM_ON_DANGER -> ModuleSmartProfiles.totemOnDanger
+        SmartFeature.SURVIVAL_SUPERVISOR -> ModuleSmartAutomation.survivalSupervisor
         SmartFeature.DANGER_ALERTS -> ModuleSmartProfiles.dangerAlerts
         SmartFeature.ACTIVITY_PROFILES -> ModuleSmartAutomation.activityProfiles
         SmartFeature.SMART_VISUALS -> ModuleSmartAutomation.smartVisuals
@@ -63,6 +64,7 @@ internal object SmartSwitches {
             SmartFeature.AUTO_FISH -> ModuleSmartUtility.smartAutoFish = on
             SmartFeature.HOLE_ALERT -> ModuleSmartUtility.combatHoleAlert = on
             SmartFeature.TOTEM_ON_DANGER -> ModuleSmartProfiles.totemOnDanger = on
+            SmartFeature.SURVIVAL_SUPERVISOR -> ModuleSmartAutomation.survivalSupervisor = on
             SmartFeature.DANGER_ALERTS -> ModuleSmartProfiles.dangerAlerts = on
             SmartFeature.ACTIVITY_PROFILES -> ModuleSmartAutomation.activityProfiles = on
             SmartFeature.SMART_VISUALS -> ModuleSmartAutomation.smartVisuals = on

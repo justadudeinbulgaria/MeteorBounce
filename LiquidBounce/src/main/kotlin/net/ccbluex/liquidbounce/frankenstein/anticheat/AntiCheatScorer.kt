@@ -19,6 +19,8 @@
 
 package net.ccbluex.liquidbounce.frankenstein.anticheat
 
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.PassiveFingerprintAnalyzer
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerContextSnapshot
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -49,7 +51,11 @@ object AntiCheatScorer {
     /**
      * Evaluates all collected server signals into an immutable [AntiCheatReport].
      */
-    fun score(signals: AntiCheatSignals): AntiCheatReport {
+    @JvmOverloads
+    fun score(
+        signals: AntiCheatSignals,
+        serverContext: ServerContextSnapshot? = null
+    ): AntiCheatReport {
         val pingRateHz = AntiCheatPingAnalyzer.computePingRateHz(signals.pingHistory)
         val effectiveOverride = signals.manualOverride?.takeIf {
             it != AntiCheatProfile.AUTO && it != AntiCheatProfile.UNKNOWN
@@ -77,7 +83,7 @@ object AntiCheatScorer {
         }
 
         val evidence = mutableListOf<AntiCheatEvidence>()
-        val pingSummary = collectAllEvidence(signals, pingRateHz, evidence)
+        val pingSummary = collectAllEvidence(signals, pingRateHz, serverContext, evidence)
         val sortedEvidence = evidence.sortedWith(
             compareByDescending<AntiCheatEvidence> { it.weight }
                 .thenBy { it.source.ordinal }
@@ -101,11 +107,39 @@ object AntiCheatScorer {
     private fun collectAllEvidence(
         signals: AntiCheatSignals,
         pingRateHz: Double,
+        serverContext: ServerContextSnapshot?,
         evidence: MutableList<AntiCheatEvidence>
     ): String? {
-        val pingSummary = AntiCheatPingAnalyzer.evaluate(signals, pingRateHz, evidence)
-        evaluateBrandAndChannels(signals, evidence)
-        evaluateCommandsAndPlugins(signals, evidence)
+        var pingSummary = AntiCheatPingAnalyzer.evaluate(signals, pingRateHz, evidence)
+        val pingAnalysis = serverContext?.pingAnalysis?.takeIf { it.hasInterleavedDualStream }
+            ?: PassiveFingerprintAnalyzer.analyzePingStreams(signals.pingHistory, loginMs = 0L, nowMs = signals.nowMs)
+        val dualStream = pingAnalysis.hasInterleavedDualStream
+        val pingProfiles = if (dualStream) {
+            evidence.mapNotNullTo(HashSet()) { it.suggestedProfile.takeIf { _ -> it.source == EvidenceSource.PING_PATTERN } }
+        } else {
+            emptySet()
+        }
+        if (dualStream && pingAnalysis.hasGrimPattern && AntiCheatProfile.GRIM_AC !in pingProfiles) {
+            evidence.add(AntiCheatEvidence(EvidenceSource.PING_PATTERN, "Interleaved dual negative ping stream (GrimAC pattern)", AntiCheatProfile.GRIM_AC, 72))
+        }
+        if (dualStream && pingAnalysis.hasVulcanPattern && AntiCheatProfile.VULCAN !in pingProfiles) {
+            evidence.add(AntiCheatEvidence(EvidenceSource.PING_PATTERN, "Interleaved dual negative ping stream (Vulcan pattern)", AntiCheatProfile.VULCAN, 68))
+        }
+        if (dualStream && (pingSummary == null || pingSummary.contains("irregular"))) {
+            pingSummary = String.format(Locale.ROOT, "dual negative streams (%d) @ %.1fHz", pingAnalysis.distinctNegativeStreams, pingAnalysis.pingsPerSecond)
+        }
+
+        val rootNamespaces = signals.commandRoots.mapNotNullTo(HashSet()) { root ->
+            root.takeIf { ':' in it }?.substringBefore(':')
+        }
+        val allNamespaces = rootNamespaces + serverContext?.commandNamespaces.orEmpty()
+        val hasPaperOrBukkitContext = PassiveFingerprintAnalyzer.hasPaperOrBukkitIndicators(
+            commandNamespaces = allNamespaces,
+            enchantMode = serverContext?.enchantMode
+        )
+
+        evaluateBrandAndChannels(signals, serverContext, hasPaperOrBukkitContext, evidence)
+        evaluateCommandsAndPlugins(signals, serverContext, evidence)
         evaluateChatHints(signals, evidence)
         evaluateSetbacks(signals, evidence)
 
@@ -115,12 +149,17 @@ object AntiCheatScorer {
 
         evaluateServerPriorAndHybrid(normalizedHost, isAnarchyHost, evidence)
         if (hasNoPingsAfterGrace) {
-            evaluateNoPing(signals, isAnarchyHost, evidence)
+            evaluateNoPing(signals, isAnarchyHost, hasPaperOrBukkitContext, evidence)
         }
         return pingSummary ?: if (hasNoPingsAfterGrace) "0 pings (after grace)" else null
     }
 
-    private fun evaluateBrandAndChannels(signals: AntiCheatSignals, evidence: MutableList<AntiCheatEvidence>) {
+    private fun evaluateBrandAndChannels(
+        signals: AntiCheatSignals,
+        serverContext: ServerContextSnapshot?,
+        hasPaperOrBukkitContext: Boolean,
+        evidence: MutableList<AntiCheatEvidence>
+    ) {
         val brand = signals.serverBrand?.trim().orEmpty()
         if (brand.isNotEmpty()) {
             val lower = brand.lowercase(Locale.ROOT)
@@ -128,15 +167,20 @@ object AntiCheatScorer {
             if (direct != null) {
                 val weight = if (direct.second == AntiCheatProfile.HYPIXEL) 55 else 45
                 evidence.add(AntiCheatEvidence(EvidenceSource.BRAND, "Server brand mentions $brand", direct.second, weight))
-            } else if (AntiCheatSignatures.isVanillaBrand(lower) && !AntiCheatSignatures.isBukkitBrand(lower)) {
+            } else if (
+                AntiCheatSignatures.isVanillaBrand(lower) &&
+                !AntiCheatSignatures.isBukkitBrand(lower) &&
+                !hasPaperOrBukkitContext
+            ) {
                 evidence.add(
                     AntiCheatEvidence(EvidenceSource.BRAND, "Vanilla/modded server brand ($brand)", AntiCheatProfile.VANILLA, 15)
                 )
             }
         }
 
+        val allChannels = signals.payloadChannels + serverContext?.decodedServerChannels.orEmpty()
         val matchedChannels = LinkedHashMap<AntiCheatProfile, MutableList<String>>()
-        for (channel in signals.payloadChannels) {
+        for (channel in allChannels) {
             val profile = AntiCheatSignatures.matchChannel(channel) ?: continue
             matchedChannels.getOrPut(profile) { mutableListOf() }.add(channel)
         }
@@ -146,8 +190,17 @@ object AntiCheatScorer {
         }
     }
 
-    private fun evaluateCommandsAndPlugins(signals: AntiCheatSignals, evidence: MutableList<AntiCheatEvidence>) {
-        val cmdMatches = AntiCheatSignatures.collectTokenMatches(signals.commandRoots, AntiCheatSignatures.commandMatchers)
+    private fun evaluateCommandsAndPlugins(
+        signals: AntiCheatSignals,
+        serverContext: ServerContextSnapshot?,
+        evidence: MutableList<AntiCheatEvidence>
+    ) {
+        val commandTokens = if (serverContext == null || serverContext.commandNamespaces.isEmpty()) {
+            signals.commandRoots
+        } else {
+            signals.commandRoots + serverContext.commandNamespaces
+        }
+        val cmdMatches = AntiCheatSignatures.collectTokenMatches(commandTokens, AntiCheatSignatures.commandMatchers)
         for ((profile, hits) in cmdMatches) {
             val weight = if (profile == AntiCheatProfile.HYPIXEL) 75 else 80
             evidence.add(AntiCheatEvidence(EvidenceSource.COMMAND_TREE, "Command tree root /${hits.first()}", profile, weight))
@@ -291,12 +344,16 @@ object AntiCheatScorer {
     private fun evaluateNoPing(
         signals: AntiCheatSignals,
         isAnarchyHost: Boolean,
+        hasPaperOrBukkitContext: Boolean,
         evidence: MutableList<AntiCheatEvidence>
     ) {
         val brand = signals.serverBrand?.trim().orEmpty()
         val lower = brand.lowercase(Locale.ROOT)
-        val serverEngine = AntiCheatSignatures.isBukkitBrand(lower) || AntiCheatSignatures.isProxyBrand(lower)
-        val vanilla = AntiCheatSignatures.isVanillaBrand(lower) && !AntiCheatSignatures.isBukkitBrand(lower)
+        val serverEngine = AntiCheatSignatures.isBukkitBrand(lower) ||
+            AntiCheatSignatures.isProxyBrand(lower) ||
+            hasPaperOrBukkitContext
+        val vanilla = AntiCheatSignatures.isVanillaBrand(lower) && !serverEngine
+        val engineLabel = brand.ifEmpty { "Paper/Bukkit" }
         val hasNcpSignal = evidence.any {
             it.suggestedProfile == AntiCheatProfile.NCP && it.source != EvidenceSource.SERVER_HINT
         }
@@ -309,16 +366,16 @@ object AntiCheatScorer {
 
         when {
             serverEngine && hasNcpSignal ->
-                addNoPing(AntiCheatProfile.NCP, 40, "Zero ping transactions after grace on $brand")
+                addNoPing(AntiCheatProfile.NCP, 40, "Zero ping transactions after grace on $engineLabel")
             serverEngine && isAnarchyHost && !hasDirectRealAc -> {
-                addNoPing(AntiCheatProfile.ANARCHY_STRICT, 32, "Zero ping transactions after grace on anarchy $brand server")
+                addNoPing(AntiCheatProfile.ANARCHY_STRICT, 32, "Zero ping transactions after grace on anarchy $engineLabel server")
                 addNoPing(AntiCheatProfile.NCP, 18, "No transaction pings (NCP-style anarchy)")
             }
             vanilla && signals.setbackHints.isEmpty() && !hasDirectRealAc ->
                 addNoPing(AntiCheatProfile.VANILLA, 48, "Zero ping transactions after grace on $brand with no setbacks")
             serverEngine && !hasDirectRealAc -> {
-                addNoPing(AntiCheatProfile.VANILLA, 22, "No active transaction-based anti-cheat pings on $brand")
-                addNoPing(AntiCheatProfile.NCP, 14, "Zero ping transactions after grace on $brand (possible NCP/Vanilla)")
+                addNoPing(AntiCheatProfile.VANILLA, 22, "No active transaction-based anti-cheat pings on $engineLabel")
+                addNoPing(AntiCheatProfile.NCP, 14, "Zero ping transactions after grace on $engineLabel (possible NCP/Vanilla)")
             }
             isAnarchyHost && !hasDirectRealAc ->
                 addNoPing(AntiCheatProfile.ANARCHY_STRICT, 25, "Zero ping transactions after grace on known anarchy host")

@@ -25,9 +25,14 @@ import net.ccbluex.liquidbounce.event.events.MovementInputEvent
 import net.ccbluex.liquidbounce.event.events.RotationUpdateEvent
 import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AdaptStrictness
+import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritonePauseArbiter
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
+import net.ccbluex.liquidbounce.frankenstein.smart.ConflictMonitor
+import net.ccbluex.liquidbounce.frankenstein.smart.LeasePriority
+import net.ccbluex.liquidbounce.frankenstein.smart.survival.SurvivalSupervisor
 import net.ccbluex.liquidbounce.frankenstein.tungsten.TungstenEngine
 import net.ccbluex.liquidbounce.utils.aiming.RotationManager
 import net.ccbluex.liquidbounce.utils.aiming.RotationTarget
@@ -39,7 +44,10 @@ import net.ccbluex.liquidbounce.utils.kotlin.Priority
 import net.ccbluex.liquidbounce.utils.movement.DirectionalInput
 import net.minecraft.client.player.LocalPlayer
 import net.minecraft.core.BlockPos
+import net.minecraft.tags.BlockTags
+import net.minecraft.tags.FluidTags
 import net.minecraft.world.entity.vehicle.boat.AbstractBoat
+import net.minecraft.world.level.block.Blocks
 import kotlin.math.atan2
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -48,9 +56,6 @@ import kotlin.math.hypot
 internal object BoatPilot : EventListener {
 
     private const val UPCOMING_PATH_SCAN_LIMIT = 300
-    private const val SPAN_ENGAGE_MAX_INDEX = 4
-    private const val SPAN_ENGAGE_MAX_DIST = 5.0
-    private const val RACECAR_SCAN_STEPS = 48
     private const val ACTION_COOLDOWN_TICKS = 3
     private const val SPAN_RETRY_COOLDOWN_TICKS = 60
 
@@ -101,6 +106,7 @@ internal object BoatPilot : EventListener {
     private var activeSpanGoal: BlockPos? = null
     private var walkTowardTarget: PathPoint? = null
     private var forceDismount = false
+    private var brakeForDismount = false
     private var dismountSneakTicks = 0
     private var ticks = 0
     private var lastActionTick = -ACTION_COOLDOWN_TICKS
@@ -122,6 +128,9 @@ internal object BoatPilot : EventListener {
     val isForceDismounting: Boolean
         get() = forceDismount
 
+    val isBrakingForDismount: Boolean
+        get() = brakeForDismount
+
     val active: Boolean
         get() = machine.phase != BoatPhase.IDLE
 
@@ -131,7 +140,7 @@ internal object BoatPilot : EventListener {
     init {
         BoatBaritoneBridge.setRuntimeStateProvider {
             val player = runCatching { mc.player }.getOrNull()
-            val ownsMovement = active && (!lastStep.yieldToBaritoneWalk || walkTowardTarget != null)
+            val ownsMovement = shouldOwnBoatMovement(active, lastStep.yieldToBaritoneWalk)
             BoatBaritoneBridge.PilotRuntimeState(
                 active = ownsMovement,
                 playerX = player?.x ?: 0.0,
@@ -160,6 +169,7 @@ internal object BoatPilot : EventListener {
         activeSpanGoal = null
         walkTowardTarget = null
         forceDismount = false
+        brakeForDismount = false
         dismountSneakTicks = 0
         spanRetryCooldownUntilTick = 0
         currentDriveInput = null
@@ -170,75 +180,24 @@ internal object BoatPilot : EventListener {
         pendingGoal = null
         lastSimResult = null
         BoatBaritoneBridge.setCostContext(null)
+        releaseBoatLeases()
     }
 
-    fun status(): Map<String, Any?> {
-        val cfg = runCatching { ModuleBaritone.BoatPilotSettings.toConfig() }.getOrElse { BoatConfig() }
-        val boat = mc.player?.vehicle as? AbstractBoat
-        val curSpeedBps = boat?.let { hypot(it.deltaMovement.x, it.deltaMovement.z) * BoatVelocitySimulator.TICKS_PER_SECOND } ?: 0.0
-        val surf = activeSpan?.primarySurface ?: lastSimResult?.finalState?.surface ?: BoatSurface.WATER_SOURCE
-        val sim = lastSimResult
-        return mapOf(
-            "enabled" to cfg.enabled,
-            "racecarMode" to cfg.racecarMode,
-            "active" to active,
-            "phase" to phase.name,
-            "targetBoatId" to machine.targetBoatId,
-            "inventoryBoats" to (mc.player?.let { BoatItems.countBoats(it) } ?: 0),
-            "spanSurface" to activeSpan?.primarySurface?.name,
-            "spanLength" to (activeSpan?.waypoints?.size ?: 0),
-            "speedBps" to curSpeedBps,
-            "terminalSpeedBps" to BoatVelocitySimulator.terminalSpeedBps(surf),
-            "predictedPeakSpeedBps" to (sim?.peakSpeedBps ?: curSpeedBps),
-            "stoppingDistanceBlocks" to (sim?.stoppingDistanceBlocks ?: 0.0),
-            "stoppingTicks" to (sim?.stoppingTicks ?: 0),
-            "slipAngleDeg" to (sim?.frames?.firstOrNull()?.slipAngleDeg ?: 0f),
-            "waterTriggerBlocks" to cfg.waterTriggerBlocks,
-            "iceTriggerBlocks" to cfg.iceTriggerBlocks,
-            "detourPercent" to cfg.detourPercent,
-            "lowerWaterSwitchBlocks" to cfg.lowerWaterSwitchBlocks,
-            "stealRadius" to cfg.stealRadius,
-            "autoBreakCollect" to cfg.autoBreakCollect,
-            "driftAggression" to cfg.driftAggression
-        )
-    }
+    fun status(): Map<String, Any?> = buildBoatStatusMap(
+        cfg = runCatching { ModuleBaritone.BoatPilotSettings.toConfig() }.getOrElse { BoatConfig() },
+        boat = mc.player?.vehicle as? AbstractBoat,
+        active = active,
+        phase = phase,
+        targetBoatId = machine.targetBoatId,
+        inventoryBoats = mc.player?.let { BoatItems.countBoats(it) } ?: 0,
+        activeSpan = activeSpan,
+        lastSimResult = lastSimResult,
+    )
 
     fun simulateCurrent(ticks: Int = 40): BoatSimResult? {
         val player = mc.player ?: return null
         val level = mc.level ?: return null
-        val boat = player.vehicle as? AbstractBoat
-        val x = boat?.x ?: player.x
-        val y = boat?.y ?: player.y
-        val z = boat?.z ?: player.z
-        val vx = boat?.deltaMovement?.x ?: player.deltaMovement.x
-        val vz = boat?.deltaMovement?.z ?: player.deltaMovement.z
-        val yaw = boat?.yRot ?: player.yRot
-        val refY = floor(y + 0.55).toInt()
-        val worldView = BoatWorldView(level, refY)
-        val bx = floor(x).toInt()
-        val bz = floor(z).toInt()
-        val rawSurf = worldView.surfaceAt(bx, refY, bz)
-        val surf = if (rawSurf != BoatSurface.LAND) rawSurf else BoatSurface.BLUE_ICE
-        val simWorld: DriftWorld = if (rawSurf != BoatSurface.LAND) {
-            worldView
-        } else {
-            object : DriftWorld {
-                override fun surfaceAt(x: Int, z: Int): BoatSurface = BoatSurface.BLUE_ICE
-                override fun passable(x: Int, z: Int): Boolean = true
-            }
-        }
-        val state = BoatPhysicsState(
-            x = x,
-            z = z,
-            vx = vx,
-            vz = vz,
-            yaw = yaw,
-            deltaRotation = 0f,
-            surface = surf
-        )
-        return BoatVelocitySimulator.simulateForward(state, yaw, ticks.coerceIn(1, 200), simWorld).also {
-            lastSimResult = it
-        }
+        return simulateBoatAtPlayer(player, level, ticks).also { lastSimResult = it }
     }
 
     internal fun tickForTest(inputs: BoatMachineInputs, isGamePaused: Boolean) {
@@ -248,14 +207,16 @@ internal object BoatPilot : EventListener {
         if (inputs.paused) {
             walkTowardTarget = null
             forceDismount = false
+            brakeForDismount = false
             currentDriveInput = null
             desiredYaw = null
             desiredPitch = null
             return
         }
-        walkTowardTarget = step.walkTarget
+        walkTowardTarget = if (step.yieldToBaritoneWalk) null else step.walkTarget
         forceDismount = step.dismount
-        val aimPt = step.walkTarget ?: step.placeTarget ?: inputs.targetBoatPos
+        brakeForDismount = step.brakeForDismount
+        val aimPt = if (step.yieldToBaritoneWalk) null else (step.walkTarget ?: step.placeTarget ?: inputs.targetBoatPos)
         if (aimPt != null && step.phase != BoatPhase.IDLE && step.phase != BoatPhase.DISMOUNT) {
             desiredYaw = Math.toDegrees(atan2(-((aimPt.x + 0.5) - inputs.posX), (aimPt.z + 0.5) - inputs.posZ)).toFloat()
             desiredPitch = 0f
@@ -266,6 +227,7 @@ internal object BoatPilot : EventListener {
         if (step.phase == BoatPhase.IDLE) {
             currentDriveInput = null
             forceDismount = false
+            brakeForDismount = false
             walkTowardTarget = null
         }
     }
@@ -351,17 +313,14 @@ internal object BoatPilot : EventListener {
         goalX: Int,
         goalZ: Int
     ) {
-        val boatAvailable = (player.vehicle is AbstractBoat) ||
-            BoatItems.hasBoat(player) ||
-            BoatItems.scanNearbyBoats(player, config.stealRadius.toDouble()).any { !it.occupied }
         BoatBaritoneBridge.setCostContext(
-            BoatBaritoneBridge.CostContext(
+            BoatPilotSpanHelpers.buildCostContext(
+                player = player,
+                worldView = worldView,
+                config = config,
                 goalX = goalX,
                 goalZ = goalZ,
-                config = config,
-                boatAvailable = boatAvailable,
-                world = worldView
-            )
+            ),
         )
     }
 
@@ -380,53 +339,44 @@ internal object BoatPilot : EventListener {
             }
             return
         }
-        if (machine.phase != BoatPhase.IDLE && activeSpan != null) {
+        val existing = activeSpan
+        if (machine.phase != BoatPhase.IDLE && existing != null) {
+            if (machine.phase == BoatPhase.RIDE) {
+                BoatPilotSpanHelpers.tryExtendActiveSpan(
+                    existing = existing,
+                    upcoming = upcoming,
+                    player = player,
+                    currentGoal = currentGoal,
+                    worldView = worldView,
+                    config = config,
+                )?.let { extended ->
+                    activeSpan = extended
+                    activeSpanGoal = currentGoal
+                }
+            }
             return
         }
         if (ticks < spanRetryCooldownUntilTick) return
-        val points = upcoming.map { PathPoint(it.x, it.y, it.z) }
-        val goalPt = currentGoal?.let { PathPoint(it.x, it.y, it.z) } ?: points.last()
-        val first = BoatSpanScanner.findNextSpan(points, 0, goalPt, config, worldView)
-        if (first != null) {
-            val startPt = first.waypoints.first()
-            val dist = hypot((startPt.x + 0.5) - player.x, (startPt.z + 0.5) - player.z)
-            val playerSurf = worldView.surfaceAt(player.blockX, floor(player.y + 0.5).toInt(), player.blockZ)
-            val canEngageHere = BoatSpanScanner.canEngageSpanAtPlayer(player.y, playerSurf, startPt.y)
-            if (canEngageHere && (first.startIndex <= SPAN_ENGAGE_MAX_INDEX || dist <= SPAN_ENGAGE_MAX_DIST)) {
-                activeSpan = first
-                activeSpanGoal = currentGoal
-            }
+        BoatPilotSpanHelpers.findEngageableSpan(
+            upcoming = upcoming,
+            player = player,
+            currentGoal = currentGoal,
+            worldView = worldView,
+            config = config,
+        )?.let { engaged ->
+            activeSpan = engaged
+            activeSpanGoal = currentGoal
         }
     }
 
-    private fun buildMachineInputs(player: LocalPlayer, config: BoatConfig): BoatMachineInputs {
-        val vehicleBoat = player.vehicle as? AbstractBoat
-        val scanRadius = maxOf(config.stealRadius.toDouble(), 8.0)
-        val nearby = BoatItems.scanNearbyBoats(player, scanRadius)
-        val trackedBoat = machine.targetBoatId?.let { BoatItems.findBoatById(player, it, scanRadius) }
-        val targetPos = trackedBoat?.let {
-            PathPoint(floor(it.x).toInt(), floor(it.y).toInt(), floor(it.z).toInt())
-        }
-        val boatCount = BoatItems.countBoats(player)
-        return BoatMachineInputs(
-            posX = player.x,
-            posY = player.y,
-            posZ = player.z,
-            inBoat = vehicleBoat != null,
-            currentBoatId = vehicleBoat?.id,
-            hasBoatInInventory = boatCount > 0,
-            creativeMode = player.abilities.instabuild,
-            activeSpan = activeSpan,
-            nearbyBoats = nearby,
-            targetBoatAlive = trackedBoat != null && trackedBoat.isAlive,
-            targetBoatPos = targetPos,
-            droppedBoatPos = BoatItems.findDroppedBoatPos(player),
-            stopRequested = false,
-            paused = BaritonePauseArbiter.isPaused,
+    private fun buildMachineInputs(player: LocalPlayer, config: BoatConfig): BoatMachineInputs =
+        BoatPilotSpanHelpers.buildMachineInputs(
+            player = player,
             config = config,
-            inventoryBoatCount = boatCount
+            targetBoatId = machine.targetBoatId,
+            activeSpan = activeSpan,
+            lastSimResult = lastSimResult,
         )
-    }
 
     private fun executeStep(
         player: LocalPlayer,
@@ -434,18 +384,24 @@ internal object BoatPilot : EventListener {
         config: BoatConfig,
         step: BoatMachineStep
     ) {
-        if (BaritonePauseArbiter.isPaused) {
-            walkTowardTarget = null
-            forceDismount = false
-            dismountSneakTicks = 0
-            currentDriveInput = null
-            desiredYaw = null
-            desiredPitch = null
-            (player.vehicle as? AbstractBoat)?.setInput(false, false, false, false)
+        if (SurvivalSupervisor.requiresVehicleDismount()) {
+            handleSurvivalPreemption(player)
             return
         }
-        walkTowardTarget = step.walkTarget
+        if (BaritonePauseArbiter.isPaused) {
+            clearPausedOutputs(player)
+            return
+        }
+        val ownsControl = step.phase != BoatPhase.IDLE && !step.yieldToBaritoneWalk
+        if (ownsControl && !acquireBoatLeases(step.phase)) {
+            clearPausedOutputs(player)
+            lastStep = step.copy(yieldToBaritoneWalk = true)
+            return
+        }
+        if (!ownsControl) releaseBoatLeases()
+        walkTowardTarget = if (step.yieldToBaritoneWalk) null else step.walkTarget
         forceDismount = step.dismount
+        brakeForDismount = step.brakeForDismount
         if (!forceDismount) dismountSneakTicks = 0
         desiredYaw = null
         desiredPitch = null
@@ -456,15 +412,52 @@ internal object BoatPilot : EventListener {
         }
 
         when (step.phase) {
-            BoatPhase.IDLE, BoatPhase.DISMOUNT -> Unit
+            BoatPhase.IDLE -> Unit
+            BoatPhase.DISMOUNT -> if (step.brakeForDismount && !step.dismount) applyDismountBrake(player)
             BoatPhase.STEAL_WALK, BoatPhase.COLLECT -> {
-                step.walkTarget?.let { aimHorizontallyAt(player, it.x + 0.5, it.z + 0.5) }
+                if (!step.yieldToBaritoneWalk) {
+                    step.walkTarget?.let { aimHorizontallyAt(player, it.x + 0.5, it.z + 0.5) }
+                }
             }
             BoatPhase.PLACE -> tryPlaceBoat(player, step.placeTarget)
             BoatPhase.MOUNT -> tryMountBoat(player, step.targetBoatId)
             BoatPhase.RIDE -> driveBoat(player, worldView, config)
             BoatPhase.BREAK -> tryBreakBoat(player, step.attackBoatId)
         }
+    }
+
+    private fun handleSurvivalPreemption(player: LocalPlayer) {
+        clearPausedOutputs(player)
+        prevBoatYaw = null
+        lastTrackYaw = null
+        if (player.vehicle is AbstractBoat) {
+            forceDismount = true
+            lastStep = BoatMachineStep(phase = BoatPhase.DISMOUNT, dismount = true, yieldToBaritoneWalk = true)
+        } else {
+            machine.reset()
+            lastStep = BoatMachineStep(phase = BoatPhase.IDLE, yieldToBaritoneWalk = true)
+        }
+    }
+
+    private fun clearPausedOutputs(player: LocalPlayer) {
+        releaseBoatLeases()
+        walkTowardTarget = null
+        forceDismount = false
+        brakeForDismount = false
+        dismountSneakTicks = 0
+        currentDriveInput = null
+        desiredYaw = null
+        desiredPitch = null
+        (player.vehicle as? AbstractBoat)?.setInput(false, false, false, false)
+    }
+
+    private fun applyDismountBrake(player: LocalPlayer) {
+        val boat = player.vehicle as? AbstractBoat ?: return
+        val brakeInput = BoatInput(up = false, down = true, left = false, right = false, targetYaw = boat.yRot)
+        currentDriveInput = brakeInput
+        boat.setInput(false, false, false, true)
+        desiredYaw = boat.yRot
+        desiredPitch = 0f
     }
 
     private fun tryPlaceBoat(player: LocalPlayer, placeTarget: PathPoint?) {
@@ -520,66 +513,29 @@ internal object BoatPilot : EventListener {
             deltaRotation = yawVel,
             surface = surface
         )
-
-        val waypoints = resolveDriveWaypoints(boat, yaw, worldView, config)
-
-        val mppi = TungstenEngine.stepBoatMppi(boat, yawVel, surface, waypoints)
-        val brakeAtEnd = !config.racecarMode && activeSpan != null
-        val distToSpanEnd = activeSpan?.waypoints?.lastOrNull()?.let {
-            hypot((it.x + 0.5) - boat.x, (it.z + 0.5) - boat.z)
-        } ?: Double.MAX_VALUE
-        val inTerminalApproach = brakeAtEnd && distToSpanEnd <= 12.0
-        val fallback = BoatDriftController(config.driftAggression, brakeAtSpanEnd = brakeAtEnd)
-            .control(state, waypoints, worldView)
-        val drive = if (!inTerminalApproach && mppi != null && !mppi.allUnsafe) {
-            val ctrl = mppi.action
-            BoatInput(
-                up = ctrl.forward > 0,
-                down = ctrl.forward < 0,
-                left = ctrl.paddleLeft || ctrl.strafe < 0,
-                right = ctrl.paddleRight || ctrl.strafe > 0,
-                targetYaw = yaw + ctrl.yawDelta,
-            )
-        } else {
-            fallback
-        }
-        lastSimResult = BoatVelocitySimulator.simulateForward(state, drive.targetYaw, 20, worldView)
+        val (waypoints, nextTrackYaw) = BoatPilotSpanHelpers.resolveDriveWaypoints(
+            activeSpan = activeSpan,
+            boat = boat,
+            yaw = yaw,
+            lastTrackYaw = lastTrackYaw,
+            worldView = worldView,
+            config = config,
+        )
+        lastTrackYaw = nextTrackYaw
+        val (drive, sim) = computeBoatDriveDecision(
+            boat = boat,
+            state = state,
+            waypoints = waypoints,
+            worldView = worldView,
+            config = config,
+            activeSpan = activeSpan,
+            forceBrake = lastStep.brakeForDismount,
+        )
+        lastSimResult = sim
         currentDriveInput = drive
         boat.setInput(drive.left, drive.right, drive.up, drive.down)
         desiredYaw = boat.yRot
         desiredPitch = 0f
-    }
-
-    private fun resolveDriveWaypoints(
-        boat: AbstractBoat,
-        yaw: Float,
-        worldView: BoatWorldView,
-        config: BoatConfig
-    ): List<PathPoint> {
-        val span = activeSpan
-        if (span != null) return span.waypoints
-        if (!config.racecarMode) return emptyList()
-        val upcoming = BaritoneService.upcomingPath(64)
-        if (upcoming.size >= 2) {
-            return upcoming.map { PathPoint(it.x, it.y, it.z) }
-        }
-        val scanYaw = lastTrackYaw ?: yaw
-        return TrackScanner.scanCorridor(
-            x = boat.x,
-            z = boat.z,
-            headingYaw = scanYaw,
-            world = worldView,
-            maxRange = RACECAR_SCAN_STEPS,
-            floorY = floor(boat.y).toInt(),
-        ).also { pts ->
-            if (pts.size >= 2) {
-                val dx = (pts[1].x + 0.5) - boat.x
-                val dz = (pts[1].z + 0.5) - boat.z
-                if (hypot(dx, dz) > 1.0) {
-                    lastTrackYaw = Math.toDegrees(atan2(-dx, dz)).toFloat()
-                }
-            }
-        }
     }
 
     private fun aimHorizontallyAt(player: LocalPlayer, targetX: Double, targetZ: Double) {
@@ -602,40 +558,37 @@ internal object BoatPilot : EventListener {
 
     @Suppress("unused")
     private val rotationHandler = handler<RotationUpdateEvent> {
-        if (BaritonePauseArbiter.isPaused) return@handler
+        if (BaritonePauseArbiter.isPaused || SurvivalSupervisor.requiresVehicleDismount()) return@handler
+        if (isBoatLeaseBlocked(ConflictMonitor.Resource.ROTATION)) return@handler
         val yaw = desiredYaw ?: return@handler
-        val pitch = desiredPitch ?: 0f
-        RotationManager.setRotationTarget(
-            RotationTarget(
-                Rotation(yaw, pitch),
-                ticksUntilReset = 2,
-                resetThreshold = 2f,
-                movementCorrection = MovementCorrection.CHANGE_LOOK
-            ),
-            Priority.IMPORTANT_FOR_USAGE_3,
-            ModuleBaritone
-        )
+        val player = mc.player ?: return@handler
+        val target = BoatPilotSpanHelpers.buildRotationTarget(player, yaw, desiredPitch ?: 0f)
+        RotationManager.setRotationTarget(target, Priority.IMPORTANT_FOR_USAGE_3, ModuleBaritone)
     }
 
     @Suppress("unused")
     private val movementInputHandler = handler<MovementInputEvent> { event ->
+        if (forceDismount && SurvivalSupervisor.requiresVehicleDismount()) {
+            handleForceDismountInput(event)
+            return@handler
+        }
         if (BaritonePauseArbiter.isPaused) {
             (mc.player?.vehicle as? AbstractBoat)?.setInput(false, false, false, false)
             return@handler
         }
+        if (isBoatLeaseBlocked(ConflictMonitor.Resource.MOVEMENT)) return@handler
         if (forceDismount) {
-            event.directionalInput = DirectionalInput.NONE
-            event.sneak = true
-            event.jump = false
-            (mc.player?.vehicle as? AbstractBoat)?.setInput(false, false, false, false)
-            dismountSneakTicks++
-            // Send sneak = true for 1 full tick so the server receives the dismount input before local stopRiding()
-            if (dismountSneakTicks >= 2) {
-                mc.player?.stopRiding()
-            }
+            handleForceDismountInput(event)
             return@handler
         }
         dismountSneakTicks = 0
+        if (phase == BoatPhase.DISMOUNT && brakeForDismount) {
+            event.directionalInput = DirectionalInput.BACKWARDS
+            event.sneak = false
+            event.jump = false
+            (mc.player?.vehicle as? AbstractBoat)?.setInput(false, false, false, true)
+            return@handler
+        }
         val drive = currentDriveInput
         if (phase == BoatPhase.RIDE && drive != null) {
             event.directionalInput = DirectionalInput(
@@ -647,25 +600,469 @@ internal object BoatPilot : EventListener {
             event.sneak = false
             return@handler
         }
-        val walk = walkTowardTarget
-        if (walk != null && (phase == BoatPhase.STEAL_WALK || phase == BoatPhase.COLLECT || phase == BoatPhase.BREAK)) {
-            val player = mc.player ?: return@handler
-            val dist = hypot((walk.x + 0.5) - player.x, (walk.z + 0.5) - player.z)
-            if (phase == BoatPhase.BREAK && dist <= 1.8) {
-                event.directionalInput = DirectionalInput.NONE
-                return@handler
-            }
-            if (phase != BoatPhase.BREAK) {
-                aimHorizontallyAt(player, walk.x + 0.5, walk.z + 0.5)
-            }
-            event.directionalInput = DirectionalInput.FORWARDS
-            event.jump = player.horizontalCollision || player.isInWater
-            event.sneak = false
+        if (lastStep.yieldToBaritoneWalk) return@handler
+        applyDirectWalkInput(event)
+    }
+
+    private fun handleForceDismountInput(event: MovementInputEvent) {
+        val player = mc.player
+        if (player == null || !player.isPassenger) {
+            forceDismount = false
+            dismountSneakTicks = 0
+            return
         }
+        event.directionalInput = DirectionalInput.NONE
+        event.sneak = true
+        event.jump = false
+        (player.vehicle as? AbstractBoat)?.setInput(false, false, false, false)
+        dismountSneakTicks++
+        // Send sneak = true for 1 full tick so the server receives the dismount input before local stopRiding()
+        if (dismountSneakTicks >= 2) {
+            player.stopRiding()
+        }
+    }
+
+    private fun applyDirectWalkInput(event: MovementInputEvent) {
+        val walk = walkTowardTarget ?: return
+        if (phase != BoatPhase.STEAL_WALK && phase != BoatPhase.COLLECT && phase != BoatPhase.BREAK) return
+        val player = mc.player ?: return
+        val dist = hypot((walk.x + 0.5) - player.x, (walk.z + 0.5) - player.z)
+        if ((phase == BoatPhase.BREAK && dist <= 1.8) || (phase == BoatPhase.COLLECT && dist > BoatMachine.MAX_COLLECT_REACH)) {
+            event.directionalInput = DirectionalInput.NONE
+            return
+        }
+        if (!BoatDirectWalkSafety.isStepAheadSafe(player, walk)) {
+            event.directionalInput = DirectionalInput.NONE
+            return
+        }
+        if (phase != BoatPhase.BREAK) {
+            aimHorizontallyAt(player, walk.x + 0.5, walk.z + 0.5)
+        }
+        event.directionalInput = DirectionalInput.FORWARDS
+        event.jump = player.horizontalCollision || player.isInWater
+        event.sneak = false
     }
 
     @Suppress("unused")
     private val worldChangeHandler = handler<WorldChangeEvent> {
         stop()
     }
+}
+
+private const val BOAT_LEASE_OWNER = "boat_pilot"
+private const val BOAT_LEASE_TTL_TICKS = 3
+
+private fun acquireBoatLeases(phase: BoatPhase): Boolean {
+    val resources = if (phase == BoatPhase.PLACE) {
+        listOf(
+            ConflictMonitor.Resource.MOVEMENT,
+            ConflictMonitor.Resource.ROTATION,
+            ConflictMonitor.Resource.HOTBAR,
+        )
+    } else {
+        listOf(ConflictMonitor.Resource.MOVEMENT, ConflictMonitor.Resource.ROTATION)
+    }
+    return ConflictMonitor.leases.acquireAll(
+        resources = resources,
+        owner = BOAT_LEASE_OWNER,
+        priority = LeasePriority.AUTONOMOUS_ACTION,
+        reason = "boat:${phase.name}",
+        ttlTicks = BOAT_LEASE_TTL_TICKS,
+    )
+}
+
+private fun releaseBoatLeases() {
+    ConflictMonitor.leases.releaseOwner(BOAT_LEASE_OWNER)
+}
+
+private fun isBoatLeaseBlocked(resource: ConflictMonitor.Resource): Boolean =
+    ConflictMonitor.leases.isBlockedFor(resource, BOAT_LEASE_OWNER, LeasePriority.AUTONOMOUS_ACTION)
+
+private object BoatPilotSpanHelpers {
+
+    private const val SPAN_ENGAGE_MAX_INDEX = 4
+    private const val SPAN_ENGAGE_MAX_DIST = 5.0
+    private const val RACECAR_SCAN_STEPS = 48
+
+    fun buildCostContext(
+        player: LocalPlayer,
+        worldView: BoatWorldView,
+        config: BoatConfig,
+        goalX: Int,
+        goalZ: Int,
+    ): BoatBaritoneBridge.CostContext {
+        val boatAvailable = (player.vehicle is AbstractBoat) ||
+            BoatItems.hasBoat(player) ||
+            BoatItems.scanNearbyBoats(player, config.stealRadius.toDouble()).any { !it.occupied }
+        return BoatBaritoneBridge.CostContext(
+            goalX = goalX,
+            goalZ = goalZ,
+            config = config,
+            boatAvailable = boatAvailable,
+            world = worldView,
+        )
+    }
+
+    fun buildRotationTarget(player: LocalPlayer, yaw: Float, pitch: Float): RotationTarget {
+        val curRot = RotationManager.currentRotation
+        val curYaw = curRot?.yaw ?: player.yRot
+        val curPitch = curRot?.pitch ?: player.xRot
+        val (maxYawStep, maxPitchStep) = adaptBoatRotationLimits(AntiCheatService.strictness)
+        val smoothed = smoothBoatRotation(
+            currentYaw = curYaw,
+            currentPitch = curPitch,
+            targetYaw = yaw,
+            targetPitch = pitch,
+            adaptEnabled = AntiCheatService.adaptEnabled,
+            maxYawStep = maxYawStep,
+            maxPitchStep = maxPitchStep,
+        )
+        return RotationTarget(
+            smoothed,
+            ticksUntilReset = 2,
+            resetThreshold = 2f,
+            movementCorrection = MovementCorrection.CHANGE_LOOK,
+        )
+    }
+
+    fun buildMachineInputs(
+        player: LocalPlayer,
+        config: BoatConfig,
+        targetBoatId: Int?,
+        activeSpan: BoatSpan?,
+        lastSimResult: BoatSimResult?,
+    ): BoatMachineInputs {
+        val vehicleBoat = player.vehicle as? AbstractBoat
+        val scanRadius = maxOf(config.stealRadius.toDouble(), 8.0)
+        val nearby = BoatItems.scanNearbyBoats(player, scanRadius)
+        val trackedBoat = targetBoatId?.let { BoatItems.findBoatById(player, it, scanRadius) }
+        val targetPos = trackedBoat?.let {
+            PathPoint(floor(it.x).toInt(), floor(it.y).toInt(), floor(it.z).toInt())
+        }
+        val boatCount = BoatItems.countBoats(player)
+        val speedBpt = vehicleBoat?.let { hypot(it.deltaMovement.x, it.deltaMovement.z) } ?: 0.0
+        val stoppingDist = lastSimResult?.stoppingDistanceBlocks ?: 0.0
+        return BoatMachineInputs(
+            posX = player.x,
+            posY = player.y,
+            posZ = player.z,
+            inBoat = vehicleBoat != null,
+            currentBoatId = vehicleBoat?.id,
+            hasBoatInInventory = boatCount > 0,
+            creativeMode = player.abilities.instabuild,
+            activeSpan = activeSpan,
+            nearbyBoats = nearby,
+            targetBoatAlive = trackedBoat != null && trackedBoat.isAlive,
+            targetBoatPos = targetPos,
+            droppedBoatPos = BoatItems.findDroppedBoatPos(player),
+            stopRequested = false,
+            paused = BaritonePauseArbiter.isPaused,
+            config = config,
+            inventoryBoatCount = boatCount,
+            speedBlocksPerTick = speedBpt,
+            stoppingDistanceBlocks = stoppingDist,
+        )
+    }
+
+    fun resolveDriveWaypoints(
+        activeSpan: BoatSpan?,
+        boat: AbstractBoat,
+        yaw: Float,
+        lastTrackYaw: Float?,
+        worldView: BoatWorldView,
+        config: BoatConfig,
+    ): Pair<List<PathPoint>, Float?> {
+        if (activeSpan != null) return activeSpan.waypoints to lastTrackYaw
+        if (!config.racecarMode) return emptyList<PathPoint>() to lastTrackYaw
+        val upcoming = BaritoneService.upcomingPath(64)
+        if (upcoming.size >= 2) {
+            return upcoming.map { PathPoint(it.x, it.y, it.z) } to lastTrackYaw
+        }
+        var updatedTrackYaw = lastTrackYaw
+        val pts = TrackScanner.scanCorridor(
+            x = boat.x,
+            z = boat.z,
+            headingYaw = lastTrackYaw ?: yaw,
+            world = worldView,
+            maxRange = RACECAR_SCAN_STEPS,
+            floorY = floor(boat.y).toInt(),
+        )
+        if (pts.size >= 2) {
+            val dx = (pts[1].x + 0.5) - boat.x
+            val dz = (pts[1].z + 0.5) - boat.z
+            if (hypot(dx, dz) > 1.0) {
+                updatedTrackYaw = Math.toDegrees(atan2(-dx, dz)).toFloat()
+            }
+        }
+        return pts to updatedTrackYaw
+    }
+
+    fun tryExtendActiveSpan(
+        existing: BoatSpan,
+        upcoming: List<BlockPos>,
+        player: LocalPlayer,
+        currentGoal: BlockPos?,
+        worldView: BoatWorldView,
+        config: BoatConfig,
+    ): BoatSpan? {
+        val points = upcoming.map { PathPoint(it.x, it.y, it.z) }
+        val goalPt = currentGoal?.let { PathPoint(it.x, it.y, it.z) } ?: points.last()
+        val extended = BoatSpanScanner.tryExtendSpan(
+            current = existing,
+            upcoming = points,
+            playerX = player.x,
+            playerZ = player.z,
+            goal = goalPt,
+            config = config,
+            world = worldView,
+        )
+        return extended.takeIf { it !== existing }
+    }
+
+    fun findEngageableSpan(
+        upcoming: List<BlockPos>,
+        player: LocalPlayer,
+        currentGoal: BlockPos?,
+        worldView: BoatWorldView,
+        config: BoatConfig,
+    ): BoatSpan? {
+        val points = upcoming.map { PathPoint(it.x, it.y, it.z) }
+        val goalPt = currentGoal?.let { PathPoint(it.x, it.y, it.z) } ?: points.last()
+        val first = BoatSpanScanner.findNextSpan(points, 0, goalPt, config, worldView) ?: return null
+        val startPt = first.waypoints.first()
+        val dist = hypot((startPt.x + 0.5) - player.x, (startPt.z + 0.5) - player.z)
+        val playerSurf = worldView.surfaceAt(player.blockX, floor(player.y + 0.5).toInt(), player.blockZ)
+        val canEngageHere = BoatSpanScanner.canEngageSpanAtPlayer(player.y, playerSurf, startPt.y)
+        val closeEnough = first.startIndex <= SPAN_ENGAGE_MAX_INDEX || dist <= SPAN_ENGAGE_MAX_DIST
+        return first.takeIf { canEngageHere && closeEnough }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun buildBoatStatusMap(
+    cfg: BoatConfig,
+    boat: AbstractBoat?,
+    active: Boolean,
+    phase: BoatPhase,
+    targetBoatId: Int?,
+    inventoryBoats: Int,
+    activeSpan: BoatSpan?,
+    lastSimResult: BoatSimResult?,
+): Map<String, Any?> {
+    val curSpeedBps = boat?.let { hypot(it.deltaMovement.x, it.deltaMovement.z) * BoatVelocitySimulator.TICKS_PER_SECOND } ?: 0.0
+    val surf = activeSpan?.primarySurface ?: lastSimResult?.finalState?.surface ?: BoatSurface.WATER_SOURCE
+    return mapOf(
+        "enabled" to cfg.enabled,
+        "racecarMode" to cfg.racecarMode,
+        "active" to active,
+        "phase" to phase.name,
+        "targetBoatId" to targetBoatId,
+        "inventoryBoats" to inventoryBoats,
+        "spanSurface" to activeSpan?.primarySurface?.name,
+        "spanLength" to (activeSpan?.waypoints?.size ?: 0),
+        "speedBps" to curSpeedBps,
+        "terminalSpeedBps" to BoatVelocitySimulator.terminalSpeedBps(surf),
+        "predictedPeakSpeedBps" to (lastSimResult?.peakSpeedBps ?: curSpeedBps),
+        "stoppingDistanceBlocks" to (lastSimResult?.stoppingDistanceBlocks ?: 0.0),
+        "stoppingTicks" to (lastSimResult?.stoppingTicks ?: 0),
+        "slipAngleDeg" to (lastSimResult?.frames?.firstOrNull()?.slipAngleDeg ?: 0f),
+        "waterTriggerBlocks" to cfg.waterTriggerBlocks,
+        "iceTriggerBlocks" to cfg.iceTriggerBlocks,
+        "detourPercent" to cfg.detourPercent,
+        "lowerWaterSwitchBlocks" to cfg.lowerWaterSwitchBlocks,
+        "stealRadius" to cfg.stealRadius,
+        "autoBreakCollect" to cfg.autoBreakCollect,
+        "driftAggression" to cfg.driftAggression
+    )
+}
+
+internal fun shouldOwnBoatMovement(isActive: Boolean, yieldToBaritoneWalk: Boolean): Boolean =
+    isActive && !yieldToBaritoneWalk
+
+internal fun isSafeDirectWalkAhead(
+    stepIsHazard: Boolean,
+    dropDepth: Int,
+    landingIsWater: Boolean,
+    blockedWall: Boolean,
+): Boolean = !stepIsHazard && !blockedWall && (dropDepth <= 2 || landingIsWater)
+
+private val DIRECT_WALK_HAZARDS = setOf(
+    Blocks.MAGMA_BLOCK,
+    Blocks.CAMPFIRE,
+    Blocks.SOUL_CAMPFIRE,
+    Blocks.CACTUS,
+    Blocks.SWEET_BERRY_BUSH,
+    Blocks.WITHER_ROSE,
+    Blocks.POWDER_SNOW,
+)
+
+private object BoatDirectWalkSafety {
+    private fun isHazardBlock(state: net.minecraft.world.level.block.state.BlockState): Boolean =
+        state.fluidState.`is`(FluidTags.LAVA) || state.`is`(BlockTags.FIRE) || state.block in DIRECT_WALK_HAZARDS
+
+    private fun isDropSafe(
+        level: net.minecraft.client.multiplayer.ClientLevel,
+        stepX: Int,
+        feetY: Int,
+        stepZ: Int,
+    ): Boolean {
+        var dropDepth = 0
+        var foundFloor = false
+        var landingWater = false
+        var hazard = false
+        while (dropDepth <= 3 && !foundFloor && !hazard) {
+            val checkPos = BlockPos(stepX, feetY - 1 - dropDepth, stepZ)
+            val checkState = level.getBlockState(checkPos)
+            when {
+                isHazardBlock(checkState) -> hazard = true
+                checkState.fluidState.`is`(FluidTags.WATER) -> {
+                    landingWater = true
+                    foundFloor = true
+                }
+                !checkState.getCollisionShape(level, checkPos).isEmpty -> foundFloor = true
+                else -> dropDepth++
+            }
+        }
+        return isSafeDirectWalkAhead(
+            stepIsHazard = hazard,
+            dropDepth = dropDepth,
+            landingIsWater = landingWater,
+            blockedWall = false,
+        )
+    }
+
+    fun isStepAheadSafe(player: LocalPlayer, target: PathPoint): Boolean {
+        val level = mc.level ?: return true
+        val dx = (target.x + 0.5) - player.x
+        val dz = (target.z + 0.5) - player.z
+        val dist = hypot(dx, dz)
+        if (dist < 0.25) return true
+        val stepX = floor(player.x + (dx / dist) * 0.9).toInt()
+        val stepZ = floor(player.z + (dz / dist) * 0.9).toInt()
+        val feetY = floor(player.y + 0.1).toInt()
+        if (!level.hasChunk(stepX shr 4, stepZ shr 4)) return false
+        val feetPos = BlockPos(stepX, feetY, stepZ)
+        val headPos = BlockPos(stepX, feetY + 1, stepZ)
+        val feetState = level.getBlockState(feetPos)
+        val headState = level.getBlockState(headPos)
+        val stepHazard = isHazardBlock(feetState) || isHazardBlock(headState)
+        val twoHighWall = !feetState.getCollisionShape(level, feetPos).isEmpty &&
+            !headState.getCollisionShape(level, headPos).isEmpty
+        if (stepHazard || twoHighWall) return false
+        return isDropSafe(level, stepX, feetY, stepZ)
+    }
+}
+
+internal fun adaptBoatRotationLimits(strictness: AdaptStrictness): Pair<Float, Float> = when (strictness) {
+    AdaptStrictness.CONSERVATIVE -> 22f to 16f
+    AdaptStrictness.BALANCED -> 35f to 24f
+    AdaptStrictness.ANARCHY_LOOSE -> 55f to 36f
+}
+
+/**
+ * Clamps per-tick boat yaw and pitch deltas along the shortest arc when Anti-Cheat Active Adapt is ON.
+ */
+@Suppress("LongParameterList")
+internal fun smoothBoatRotation(
+    currentYaw: Float,
+    currentPitch: Float,
+    targetYaw: Float,
+    targetPitch: Float,
+    adaptEnabled: Boolean,
+    maxYawStep: Float = 35f,
+    maxPitchStep: Float = 24f,
+): Rotation {
+    val safeTargetPitch = targetPitch.coerceIn(-89f, 89f)
+    if (!adaptEnabled) return Rotation(targetYaw, safeTargetPitch)
+    val yawDelta = BoatModel.wrapDegrees(targetYaw - currentYaw).coerceIn(-maxYawStep, maxYawStep)
+    val pitchDelta = (safeTargetPitch - currentPitch).coerceIn(-maxPitchStep, maxPitchStep)
+    val nextYaw = BoatModel.wrapDegrees(currentYaw + yawDelta)
+    val nextPitch = (currentPitch + pitchDelta).coerceIn(-89f, 89f)
+    return Rotation(nextYaw, nextPitch)
+}
+
+private fun simulateBoatAtPlayer(
+    player: LocalPlayer,
+    level: net.minecraft.client.multiplayer.ClientLevel,
+    ticks: Int,
+): BoatSimResult {
+    val boat = player.vehicle as? AbstractBoat
+    val x = boat?.x ?: player.x
+    val y = boat?.y ?: player.y
+    val z = boat?.z ?: player.z
+    val vx = boat?.deltaMovement?.x ?: player.deltaMovement.x
+    val vz = boat?.deltaMovement?.z ?: player.deltaMovement.z
+    val yaw = boat?.yRot ?: player.yRot
+    val refY = floor(y + 0.55).toInt()
+    val worldView = BoatWorldView(level, refY)
+    val rawSurf = worldView.surfaceAt(floor(x).toInt(), refY, floor(z).toInt())
+    val surf = if (rawSurf != BoatSurface.LAND) rawSurf else BoatSurface.BLUE_ICE
+    val simWorld: DriftWorld = if (rawSurf != BoatSurface.LAND) {
+        worldView
+    } else {
+        object : DriftWorld {
+            override fun surfaceAt(x: Int, z: Int): BoatSurface = BoatSurface.BLUE_ICE
+            override fun passable(x: Int, z: Int): Boolean = true
+        }
+    }
+    val state = BoatPhysicsState(
+        x = x,
+        z = z,
+        vx = vx,
+        vz = vz,
+        yaw = yaw,
+        deltaRotation = 0f,
+        surface = surf
+    )
+    return BoatVelocitySimulator.simulateForward(state, yaw, ticks.coerceIn(1, 200), simWorld)
+}
+
+@Suppress("LongParameterList")
+private fun computeBoatDriveDecision(
+    boat: AbstractBoat,
+    state: BoatPhysicsState,
+    waypoints: List<PathPoint>,
+    worldView: BoatWorldView,
+    config: BoatConfig,
+    activeSpan: BoatSpan?,
+    forceBrake: Boolean,
+): Pair<BoatInput, BoatSimResult> {
+    val mppi = TungstenEngine.stepBoatMppi(boat, state.deltaRotation, state.surface, waypoints)
+    val brakeAtEnd = !config.racecarMode && activeSpan != null
+    val distToSpanEnd = activeSpan?.waypoints?.lastOrNull()?.let {
+        hypot((it.x + 0.5) - boat.x, (it.z + 0.5) - boat.z)
+    } ?: Double.MAX_VALUE
+    val (_, brakeDist) = if (brakeAtEnd) {
+        BoatVelocitySimulator.simulateBraking(
+            initial = state,
+            world = worldView,
+            safeSpeedBlocksPerTick = BoatMachine.SAFE_DISMOUNT_SPEED_BPT,
+            maxTicks = 120,
+        )
+    } else {
+        0 to 0.0
+    }
+    val inTerminalApproach = brakeAtEnd && (forceBrake || distToSpanEnd <= maxOf(12.0, brakeDist + 4.0))
+    val fallback = BoatDriftController(config.driftAggression, brakeAtSpanEnd = brakeAtEnd)
+        .control(state, waypoints, worldView)
+    val rawDrive = if (!inTerminalApproach && mppi != null && !mppi.allUnsafe) {
+        val ctrl = mppi.action
+        BoatInput(
+            up = ctrl.forward > 0,
+            down = ctrl.forward < 0,
+            left = ctrl.paddleLeft || ctrl.strafe < 0,
+            right = ctrl.paddleRight || ctrl.strafe > 0,
+            targetYaw = state.yaw + ctrl.yawDelta,
+        )
+    } else {
+        fallback
+    }
+    val drive = if (forceBrake) rawDrive.copy(up = false, down = true) else rawDrive
+    val sim = BoatVelocitySimulator.simulateForward(state, drive.targetYaw, 20, worldView)
+    val finalSim = if (brakeDist > sim.stoppingDistanceBlocks) {
+        sim.copy(stoppingDistanceBlocks = brakeDist)
+    } else {
+        sim
+    }
+    return drive to finalSim
 }

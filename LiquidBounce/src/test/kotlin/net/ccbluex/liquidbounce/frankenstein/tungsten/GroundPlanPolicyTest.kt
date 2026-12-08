@@ -39,11 +39,15 @@ class GroundPlanPolicyTest {
         ReplanView(goal, index, nearPartialEnd, x + 0.5, 64.0, 0.5)
 
     @Test
-    fun `start Y uses Baritone's 0_1251 feet rule so soul sand puts the start on top of the block`() {
-        // Soul sand is 14/16 high: standing on soul sand at y=63 puts feet at 63.875
+    fun `start Y lifts soul sand and bottom slabs onto the cell above matching native RouteHazards`() {
+        // Soul sand is 14/16 high: standing on soul sand at y=63 puts feet at 63.875 -> node y=64
         assertEquals(64, GroundPlanPolicy.plannerFeetY(63.875))
         assertEquals(64, GroundPlanPolicy.plannerFeetY(64.0))
-        assertEquals(64, GroundPlanPolicy.plannerFeetY(64.5))
+        // Carpet (1/16) and closed bottom trapdoor (3/16) stay inside node y=64
+        assertEquals(64, GroundPlanPolicy.plannerFeetY(64.0625))
+        assertEquals(64, GroundPlanPolicy.plannerFeetY(64.1875))
+        // Bottom slab at y=64 puts feet at 64.5 -> node y=65 so MacroPlanner stands on the slab
+        assertEquals(65, GroundPlanPolicy.plannerFeetY(64.5))
     }
 
     @Test

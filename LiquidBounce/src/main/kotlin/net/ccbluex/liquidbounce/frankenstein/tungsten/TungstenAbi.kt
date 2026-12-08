@@ -49,6 +49,22 @@ internal object TungstenAbi {
     const val PSF_SUPPORTED = 1 shl 17
     const val BATCH_JOB_BYTES = 80L
 
+    // PlayerSimState.effectFlags (offset 58, zero-init safe inside 64-byte POD)
+    const val PEF_DOLPHINS_GRACE = 1 shl 0
+    const val PEF_USING_ITEM = 1 shl 1
+    const val PEF_STUCK_WEB = 1 shl 2
+    const val PEF_STUCK_BERRY = 1 shl 3
+    const val PEF_STUCK_POWDER = 1 shl 4
+    private const val PEF_STUCK_MASK = PEF_STUCK_WEB or PEF_STUCK_BERRY or PEF_STUCK_POWDER
+
+    // BoatSimState.boatStatus / oldBoatStatus (offsets 35..36, zero-init safe inside 64-byte POD)
+    const val BOAT_STATUS_AUTO = 0
+    const val BOAT_STATUS_IN_WATER = 1
+    const val BOAT_STATUS_UNDER_WATER = 2
+    const val BOAT_STATUS_UNDER_FLOWING_WATER = 3
+    const val BOAT_STATUS_ON_LAND = 4
+    const val BOAT_STATUS_IN_AIR = 5
+
     /** `TungstenMacroRequestPod`: throwawayCount appended at offset 80, so offsets 0..79 never move */
     const val MACRO_REQ_BYTES = 88L
 
@@ -136,8 +152,19 @@ internal object TungstenAbi {
         return flags
     }
 
+    fun playerEffectFlagsOf(state: PlayerPhysicsSnapshot): Int {
+        var flags = state.stuckFlags and PEF_STUCK_MASK
+        if (state.dolphinsGrace) flags = flags or PEF_DOLPHINS_GRACE
+        if (state.usingItem) flags = flags or PEF_USING_ITEM
+        return flags
+    }
+
     fun readPlayerState(buf: MemorySegment, base: Long): PlayerPhysicsSnapshot {
         val flags = buf.get(ValueLayout.JAVA_INT, base + 36L)
+        val slownessLevel = buf.get(ValueLayout.JAVA_BYTE, base + 56L).toInt() and 0xFF
+        val swiftSneakLevel = buf.get(ValueLayout.JAVA_BYTE, base + 57L).toInt() and 0xFF
+        val effectFlags = buf.get(ValueLayout.JAVA_BYTE, base + 58L).toInt() and 0xFF
+        val soulSpeedLevel = buf.get(ValueLayout.JAVA_BYTE, base + 59L).toInt() and 0xFF
         fun has(bit: Int) = (flags and bit) != 0
         return PlayerPhysicsSnapshot(
             x = buf.get(ValueLayout.JAVA_FLOAT, base),
@@ -176,6 +203,12 @@ internal object TungstenAbi {
             eyeHeight = buf.get(ValueLayout.JAVA_FLOAT, base + 52L),
             supported = has(PSF_SUPPORTED),
             boostTicks = buf.get(ValueLayout.JAVA_BYTE, base + 50L).toInt() and 0xFF,
+            slownessAmp = if (slownessLevel > 0) slownessLevel - 1 else -1,
+            swiftSneak = swiftSneakLevel,
+            dolphinsGrace = (effectFlags and PEF_DOLPHINS_GRACE) != 0,
+            usingItem = (effectFlags and PEF_USING_ITEM) != 0,
+            stuckFlags = effectFlags and PEF_STUCK_MASK,
+            soulSpeed = soulSpeedLevel,
         )
     }
 
@@ -246,6 +279,12 @@ internal object TungstenAbi {
                 buf.set(ValueLayout.JAVA_BYTE, 46L, if (state.hasLeatherBoots) 1 else 0)
                 buf.set(ValueLayout.JAVA_BYTE, 47L, state.levitationAmp.coerceIn(-1, 127).toByte())
                 buf.set(ValueLayout.JAVA_BYTE, 50L, state.boostTicks.coerceIn(0, 255).toByte())
+                buf.set(ValueLayout.JAVA_FLOAT, 52L, state.eyeHeight)
+                val slownessLevel = if (state.slownessAmp >= 0) (state.slownessAmp + 1).coerceIn(1, 255) else 0
+                buf.set(ValueLayout.JAVA_BYTE, 56L, slownessLevel.toByte())
+                buf.set(ValueLayout.JAVA_BYTE, 57L, state.swiftSneak.coerceIn(0, 3).toByte())
+                buf.set(ValueLayout.JAVA_BYTE, 58L, playerEffectFlagsOf(state).toByte())
+                buf.set(ValueLayout.JAVA_BYTE, 59L, state.soulSpeed.coerceIn(0, 3).toByte())
             }
             is BoatPhysicsSnapshot -> {
                 buf.set(ValueLayout.JAVA_FLOAT, 0L, state.x)
@@ -257,6 +296,8 @@ internal object TungstenAbi {
                 buf.set(ValueLayout.JAVA_FLOAT, 24L, state.yaw)
                 buf.set(ValueLayout.JAVA_FLOAT, 28L, state.deltaRot)
                 buf.set(ValueLayout.JAVA_BYTE, 32L, state.surface.toByte())
+                buf.set(ValueLayout.JAVA_BYTE, 35L, state.boatStatus.coerceIn(0, 5).toByte())
+                buf.set(ValueLayout.JAVA_BYTE, 36L, state.oldBoatStatus.coerceIn(0, 5).toByte())
             }
             is ElytraPhysicsSnapshot -> {
                 buf.set(ValueLayout.JAVA_FLOAT, 0L, state.x)

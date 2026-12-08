@@ -29,6 +29,7 @@ import net.ccbluex.liquidbounce.event.events.GameTickEvent
 import net.ccbluex.liquidbounce.event.events.ModuleToggleEvent
 import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.utils.client.mc
 
@@ -45,7 +46,7 @@ object BaritonePauseArbiter : EventListener {
         get() = ledger.holds
 
     val isPaused: Boolean
-        get() = ledger.isPaused
+        get() = ledger.isPaused || OpSecHardenedLock.isLocked
 
     fun pause(owner: String, reason: String) {
         if (!ledger.isHeldBy(owner)) logger.info("[Baritone] Paused by {} ({})", owner, reason)
@@ -60,7 +61,9 @@ object BaritonePauseArbiter : EventListener {
     fun isHeldBy(owner: String) = ledger.isHeldBy(owner)
 
     init {
-        BaritoneService.pausedBy = { ledger.holds.map { it.owner } }
+        BaritoneService.pausedBy = {
+            ledger.holds.map { it.owner } + listOfNotNull("opsec".takeIf { OpSecHardenedLock.isLocked })
+        }
     }
 
     @Suppress("unused")
@@ -95,7 +98,7 @@ object BaritonePauseArbiter : EventListener {
         }
 
         object PauseProcess : IBaritoneProcess {
-            override fun isActive() = ledger.isPaused
+            override fun isActive() = ledger.isPaused || OpSecHardenedLock.isLocked
 
             override fun onTick(calcFailed: Boolean, isSafeToCancel: Boolean): PathingCommand {
                 BaritoneAPI.getProvider().primaryBaritone.inputOverrideHandler.clearAllKeys()

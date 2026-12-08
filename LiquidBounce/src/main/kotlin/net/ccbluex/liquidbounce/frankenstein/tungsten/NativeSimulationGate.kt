@@ -27,7 +27,6 @@ import net.ccbluex.liquidbounce.features.module.modules.player.antivoid.mode.Ant
 import net.ccbluex.liquidbounce.frankenstein.smart.moduleBaseName
 import net.ccbluex.liquidbounce.frankenstein.tungsten.prediction.PredictionEpoch
 import net.ccbluex.liquidbounce.utils.client.mc
-import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.entity.player.Player
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
@@ -136,16 +135,51 @@ internal object NativeSimulationGate {
     }
 
     /**
+     * Legacy pre-Track-2 check kept for regression compatibility; Track 2's 64-byte `PlayerSimState`
+     * (offsets `56..59`) models Slowness, Swift Sneak, Dolphin's Grace, Soul Speed, and Using-Item
+     * natively on both CPU and Metal GPU.
+     */
+    internal fun hasUnsupportedNativeMovementEffect(
+        hasSlowness: Boolean,
+        hasDolphinsGrace: Boolean,
+        isSneakingWithSwiftSneak: Boolean,
+    ): Boolean = hasSlowness || hasDolphinsGrace || isSneakingWithSwiftSneak
+
+    /** Pure helper for [canUseForPlayer]; Slowness, Swift Sneak, Dolphin's Grace, Soul Speed, and Using-Item are supported natively. */
+    internal fun isPlayerStateNativelySimulatable(
+        isPassenger: Boolean,
+        isSpectator: Boolean,
+        isFallFlying: Boolean,
+        abilitiesFlying: Boolean,
+        absX: Double,
+        absZ: Double,
+    ): Boolean = !isPassenger &&
+        !isSpectator &&
+        !isFallFlying &&
+        !abilitiesFlying &&
+        absX <= MAX_NATIVE_ABS_XZ &&
+        absZ <= MAX_NATIVE_ABS_XZ
+
+    /**
      * True when [player]'s next ticks can be simulated natively: the scene ABI is loaded, the player's chunk
      * is mirrored, the player walks/swims/falls normally (no vehicle, elytra, creative flight or spectator),
      * and for the local player no movement-rewriting module is active. Far from the origin (float32 precision)
-     * and under Dolphin's Grace (not modelled natively) the JVM path is used.
+     * the JVM path is used. Slowness, Swift Sneak, Dolphin's Grace, Soul Speed, and Using-Item are simulated
+     * natively via `PlayerSimState` offsets `56..59`.
      */
     fun canUseForPlayer(player: Player, isLocalPlayer: Boolean = player === mc.player): Boolean {
         if (TungstenWorldSync.simulationContext() == 0L) return false
-        if (player.isPassenger || player.isSpectator || player.isFallFlying || player.abilities.flying) return false
-        if (abs(player.x) > MAX_NATIVE_ABS_XZ || abs(player.z) > MAX_NATIVE_ABS_XZ) return false
-        if (player.hasEffect(MobEffects.DOLPHINS_GRACE)) return false
+        if (!isPlayerStateNativelySimulatable(
+                isPassenger = player.isPassenger,
+                isSpectator = player.isSpectator,
+                isFallFlying = player.isFallFlying,
+                abilitiesFlying = player.abilities.flying,
+                absX = abs(player.x),
+                absZ = abs(player.z),
+            )
+        ) {
+            return false
+        }
         if (!TungstenWorldSync.isChunkMirrored(player.blockX shr 4, player.blockZ shr 4)) return false
         return !isLocalPlayer || !localMutatorActive(player)
     }

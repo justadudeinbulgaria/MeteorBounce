@@ -24,6 +24,7 @@ import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.inventory.Slots
 import net.ccbluex.liquidbounce.utils.inventory.useHotbarSlotOrOffhand
 import net.minecraft.client.player.LocalPlayer
+import net.minecraft.core.component.DataComponents
 import net.minecraft.tags.ItemTags
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.entity.item.ItemEntity
@@ -31,6 +32,7 @@ import net.minecraft.world.entity.vehicle.boat.AbstractBoat
 import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.item.BoatItem
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import net.minecraft.world.phys.EntityHitResult
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -63,13 +65,16 @@ internal object BoatItems {
     fun placeBoatAt(requester: EventListener, player: LocalPlayer, target: PathPoint): Boolean {
         var hotbarSlot = Slots.OffhandWithHotbar.findSlot { isBoatItem(it) }
         if (hotbarSlot == null) {
+            if (player.containerMenu !== player.inventoryMenu) return false
             val mainSlot = (HOTBAR_SIZE until MAIN_INVENTORY_SIZE).firstOrNull {
                 isBoatItem(player.inventory.getItem(it))
             } ?: return false
+            val hotbarKinds = List(HOTBAR_SIZE) { classifyBoatHotbarSlot(player.inventory.getItem(it)) }
+            val safeDstSlot = selectSafeBoatHotbarSlot(hotbarKinds)
             mc.gameMode?.handleContainerInput(
                 player.inventoryMenu.containerId,
                 mainSlot,
-                0,
+                safeDstSlot,
                 ContainerInput.SWAP,
                 player
             )
@@ -145,4 +150,46 @@ internal object BoatItems {
         player.swing(InteractionHand.MAIN_HAND)
         return true
     }
+}
+
+internal enum class BoatHotbarSlotKind {
+    BOAT,
+    EMPTY,
+    PROTECTED,
+    UTILITY,
+}
+
+private val PROTECTED_BOAT_HOTBAR_ITEMS = setOf(
+    Items.TOTEM_OF_UNDYING,
+    Items.WATER_BUCKET,
+    Items.ELYTRA,
+    Items.FIREWORK_ROCKET,
+    Items.SHIELD,
+)
+
+private fun classifyBoatHotbarSlot(stack: ItemStack): BoatHotbarSlotKind = when {
+    stack.isEmpty -> BoatHotbarSlotKind.EMPTY
+    BoatItems.isBoatItem(stack) -> BoatHotbarSlotKind.BOAT
+    stack.item in PROTECTED_BOAT_HOTBAR_ITEMS ||
+        stack.isDamageableItem ||
+        stack.get(DataComponents.FOOD) != null -> BoatHotbarSlotKind.PROTECTED
+    else -> BoatHotbarSlotKind.UTILITY
+}
+
+/**
+ * Selects the safest hotbar index (`0..8`) for staging a boat from main inventory, never blindly
+ * overwriting slot `0` (sword/totem) or touching offhand:
+ * 1. Already-held boat slot (`0..8`)
+ * 2. Empty hotbar slot (`8 downTo 1`, then `0`)
+ * 3. Safe utility slot (`8 -> 7 -> 6 -> ... -> 1`, strictly avoiding slot `0`)
+ * 4. Fallback slot `8` (avoids slot `0` and offhand).
+ */
+internal fun selectSafeBoatHotbarSlot(hotbarSlots: List<BoatHotbarSlotKind>): Int {
+    require(hotbarSlots.size == 9)
+    val existingBoat = (0 until 9).firstOrNull { hotbarSlots[it] == BoatHotbarSlotKind.BOAT }
+    if (existingBoat != null) return existingBoat
+    val emptyUtility = (8 downTo 1).firstOrNull { hotbarSlots[it] == BoatHotbarSlotKind.EMPTY }
+    if (emptyUtility != null) return emptyUtility
+    if (hotbarSlots[0] == BoatHotbarSlotKind.EMPTY) return 0
+    return (8 downTo 1).firstOrNull { hotbarSlots[it] == BoatHotbarSlotKind.UTILITY } ?: 8
 }

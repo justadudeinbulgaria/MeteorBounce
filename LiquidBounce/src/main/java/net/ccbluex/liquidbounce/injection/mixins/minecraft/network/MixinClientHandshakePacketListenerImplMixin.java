@@ -20,22 +20,50 @@ package net.ccbluex.liquidbounce.injection.mixins.minecraft.network;
 
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct;
-import net.ccbluex.liquidbounce.features.spoofer.SpooferClient;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecCookieDialogGuard;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecCounterKind;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecCounters;
+import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecNetworkFilter;
+import net.ccbluex.liquidbounce.utils.client.ServerObserver;
 import net.ccbluex.liquidbounce.utils.text.PlainText;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
+import net.minecraft.network.protocol.cookie.ClientboundCookieRequestPacket;
+import net.minecraft.network.protocol.cookie.ServerboundCookieResponsePacket;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientHandshakePacketListenerImpl.class)
 public abstract class MixinClientHandshakePacketListenerImplMixin {
 
+    @Shadow
+    @Final
+    private Connection connection;
+
     @ModifyExpressionValue(method = "handleLoginFinished", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/ClientBrandRetriever;getClientModName()Ljava/lang/String;", remap = false))
     private String getClientModName(String original) {
-        return SpooferClient.INSTANCE.clientBrand(original);
+        if (this.connection.isMemoryConnection()) {
+            ServerObserver.INSTANCE.markMemoryConnection();
+            return original;
+        }
+        return OpSecNetworkFilter.INSTANCE.resolveClientBrand(original);
+    }
+
+    @Inject(method = "handleRequestCookie", at = @At("HEAD"), cancellable = true)
+    private void opsecGuardLoginRequestCookie(ClientboundCookieRequestPacket packet, CallbackInfo ci) {
+        if (OpSecCookieDialogGuard.INSTANCE.shouldReturnNullCookie()) {
+            OpSecCounters.INSTANCE.increment(OpSecCounterKind.BLOCKED_COOKIES);
+            this.connection.send(new ServerboundCookieResponsePacket(packet.key(), null));
+            ci.cancel();
+        }
     }
 
     /**

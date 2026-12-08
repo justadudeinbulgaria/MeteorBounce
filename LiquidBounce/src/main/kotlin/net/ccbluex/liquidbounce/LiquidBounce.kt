@@ -62,6 +62,9 @@ import net.ccbluex.liquidbounce.features.misc.FriendManager
 import net.ccbluex.liquidbounce.features.module.ModuleManager
 import net.ccbluex.liquidbounce.features.spoofer.SpooferManager
 import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
+import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
+import net.ccbluex.liquidbounce.frankenstein.goals.planner.ChestMemoryStore
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleOpSec
 import net.ccbluex.liquidbounce.integration.audio.MenuMusicManager
 import net.ccbluex.liquidbounce.integration.backend.BrowserBackendManager
 import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
@@ -282,6 +285,8 @@ object LiquidBounce : EventListener {
         FriendManager
         InventoryManager
         EnderChestInventoryTracker
+        ChestMemoryStore
+        GoalTaskManager
         ActiveServerList
         ConfigSystem.root(ClientAccountManager)
         ConfigSystem.root(SpooferManager)
@@ -290,6 +295,7 @@ object LiquidBounce : EventListener {
         ConfigSystem.root(ConfigTracker)
         PostRotationExecutor
         ServerObserver
+        ModuleOpSec.installBridges()
         AntiCheatService.ensureInitialized()
         McpChatHistory
         McpBlueprintBuilder

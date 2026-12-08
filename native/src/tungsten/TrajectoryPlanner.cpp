@@ -9,7 +9,7 @@ namespace frankenstein::tungsten {
 namespace {
 
 constexpr uint32_t PRIM_HORIZON = 6u;
-constexpr uint32_t PRIM_COUNT = 20u;
+constexpr uint32_t PRIM_COUNT = 24u;
 constexpr uint32_t MAX_FRONTIER_BATCH = 64u;
 
 struct TrajNode {
@@ -38,18 +38,29 @@ inline float desiredYawTo(float sx, float sz, float tx, float tz) noexcept {
     return static_cast<float>(std::atan2(-dx, dz) * (180.0 / 3.14159265358979323846));
 }
 
-// Generates 20 structured 6-tick motion primitives steered relative to targetYaw
+inline float desiredPitchTo(float sx, float sy, float sz, float tx, float ty, float tz) noexcept {
+    const float horiz = std::hypot(tx - sx, tz - sz);
+    const float dy = ty - sy;
+    if (horiz < 1e-4f && std::abs(dy) < 1e-4f) return 0.0f;
+    return static_cast<float>(-std::atan2(dy, std::max(horiz, 1e-4f)) * (180.0 / 3.14159265358979323846));
+}
+
+// Generates 24 structured 6-tick motion primitives (ground/parkour + swim-dive + ladder climb/sneak-descend)
 inline void buildPrimitivesForNode(
     const PlayerSimState& s,
     float targetYaw,
+    float targetPitch,
+    bool onClimbable,
     ControlInput outSeqs[PRIM_COUNT][PRIM_HORIZON]
 ) noexcept {
     const float yawErr = detail::wrapDegreesF(targetYaw - s.yaw);
+    const bool inWater = (s.flags & (PSF_TOUCHING_WATER | PSF_SWIMMING)) != 0u;
     static constexpr float YAW_OFFSETS[5] = {0.0f, -12.0f, 12.0f, -28.0f, 28.0f};
 
     uint32_t idx = 0;
     for (int yi = 0; yi < 5; ++yi) {
         const float aimErr = detail::wrapDegreesF(yawErr + YAW_OFFSETS[yi]);
+        const float pErr = inWater ? (std::clamp(targetPitch, -65.0f, 65.0f) - s.pitch) : 0.0f;
         // Mode A: pure sprint toward targetYaw + offset
         for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
             ControlInput u{};
@@ -57,6 +68,10 @@ inline void buildPrimitivesForNode(
             u.flags = CI_SPRINT;
             u.yawDelta = (t == 0) ? std::clamp(aimErr, -25.0f, 25.0f)
                        : ((t == 1) ? std::clamp(aimErr - std::clamp(aimErr, -25.0f, 25.0f), -25.0f, 25.0f) : 0.0f);
+            if (inWater && t < 2u) {
+                u.pitchDelta = (t == 0) ? std::clamp(pErr, -20.0f, 20.0f)
+                                        : std::clamp(pErr - std::clamp(pErr, -20.0f, 20.0f), -20.0f, 20.0f);
+            }
             outSeqs[idx][t] = u;
         }
         ++idx;
@@ -77,7 +92,7 @@ inline void buildPrimitivesForNode(
 
         // Mode D: sprint + delayed jump on tick 4, continuous water swim-rise,
         //         or (when yi == 4 and grounded at low speed) 6-tick runway backup to build parkour momentum!
-        if (yi == 4 && (s.flags & PSF_ON_GROUND) != 0u && (s.flags & PSF_TOUCHING_WATER) == 0u &&
+        if (yi == 4 && (s.flags & PSF_ON_GROUND) != 0u && !inWater && !onClimbable &&
             std::hypot(s.vx, s.vz) < 0.16f) {
             for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
                 ControlInput u{};
@@ -89,10 +104,122 @@ inline void buildPrimitivesForNode(
         } else {
             for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
                 outSeqs[idx][t] = outSeqs[idx - 3][t];
-                if ((s.flags & PSF_TOUCHING_WATER) != 0u || t == 4) {
+                if (inWater || t == 4) {
                     outSeqs[idx][t].flags |= CI_JUMP;
                 }
             }
+        }
+        ++idx;
+    }
+
+    // Extra 4 vertical / swim-dive / ladder primitives (indices 20..23)
+    const float yaw0 = std::clamp(yawErr, -25.0f, 25.0f);
+    if (inWater) {
+        // 20: Swim-dive (sneak-sink + forward + pitch downward to submerge and dive)
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 1;
+            u.flags = CI_SNEAK | CI_SPRINT;
+            u.yawDelta = (t == 0) ? yaw0 : 0.0f;
+            u.pitchDelta = (t < 3u) ? std::clamp((45.0f - s.pitch) * 0.5f, -20.0f, 20.0f) : 0.0f;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 21: Steep sprint-swim dive (already submerged)
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 1;
+            u.flags = CI_SPRINT;
+            u.yawDelta = (t == 0) ? yaw0 : 0.0f;
+            u.pitchDelta = (t < 3u) ? std::clamp((60.0f - s.pitch) * 0.5f, -20.0f, 20.0f) : 0.0f;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 22: Pure vertical sink (1x1 water shaft dive)
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 0;
+            u.flags = CI_SNEAK;
+            u.pitchDelta = (t < 3u) ? std::clamp((50.0f - s.pitch) * 0.5f, -20.0f, 20.0f) : 0.0f;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 23: Swim-rise (pitch upward + continuous jump + sprint forward)
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 1;
+            u.flags = CI_SPRINT | CI_JUMP;
+            u.yawDelta = (t == 0) ? yaw0 : 0.0f;
+            u.pitchDelta = (t < 3u) ? std::clamp((-40.0f - s.pitch) * 0.5f, -20.0f, 20.0f) : 0.0f;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+    } else if (onClimbable) {
+        // 20: Pure vertical ladder climb UP
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 0;
+            u.flags = CI_JUMP;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 21: Forward ladder climb UP (and step off top)
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 1;
+            u.flags = CI_JUMP;
+            u.yawDelta = (t == 0) ? yaw0 : 0.0f;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 22: Controlled ladder descend (no jump, no sneak -> -0.15/tick safe descent)
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 0;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 23: Ladder sneak-hold / sneak-step
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 1;
+            u.flags = CI_SNEAK;
+            u.yawDelta = (t == 0) ? yaw0 : 0.0f;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+    } else {
+        // 20: Non-sprint walk toward target
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 1;
+            u.yawDelta = (t == 0) ? yaw0 : 0.0f;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 21: Sneak-walk (safe ledge alignment / entering ladder top)
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 1;
+            u.flags = CI_SNEAK;
+            u.yawDelta = (t == 0) ? yaw0 : 0.0f;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 22: Sneak-brake
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.flags = CI_SNEAK;
+            outSeqs[idx][t] = u;
+        }
+        ++idx;
+        // 23: Continuous jump + forward (climbable entry)
+        for (uint32_t t = 0; t < PRIM_HORIZON; ++t) {
+            ControlInput u{};
+            u.forward = 1;
+            u.flags = CI_JUMP;
+            u.yawDelta = (t == 0) ? yaw0 : 0.0f;
+            outSeqs[idx][t] = u;
         }
         ++idx;
     }
@@ -121,7 +248,8 @@ TrajectoryPlanResult planPhysicsTrajectory(
     ref.originX = static_cast<int32_t>(std::floor(start.x));
     ref.originY = static_cast<int32_t>(std::floor(start.y));
     ref.originZ = static_cast<int32_t>(std::floor(start.z));
-    ref.chunkRadius = 4;
+    const float spanXZ = std::hypot(goalX - start.x, goalZ - start.z);
+    ref.chunkRadius = std::clamp<int32_t>(static_cast<int32_t>(std::ceil((spanXZ + 24.0f) / 16.0f)), 4, 12);
     ref.goalX = goalX;
     ref.goalY = goalY;
     ref.goalZ = goalZ;
@@ -186,7 +314,9 @@ TrajectoryPlanResult planPhysicsTrajectory(
 
     int32_t solvedIdx = -1;
     int32_t bestFallbackIdx = 0;
-    float bestFallbackDist = std::hypot(start.x - goalX, start.z - goalZ);
+    float bestFallbackDist = std::sqrt((start.x - goalX) * (start.x - goalX) +
+                                       (start.y - goalY) * (start.y - goalY) +
+                                       (start.z - goalZ) * (start.z - goalZ));
 
     std::vector<PlayerSimState> batchInit;
     std::vector<ControlInput> batchControls;
@@ -196,7 +326,7 @@ TrajectoryPlanResult planPhysicsTrajectory(
 
     std::vector<uint32_t> windowHandles;
     std::vector<const uint16_t*> windowSlabs;
-    const WorldViewPod localPod = world.buildWindowPod(ref.originX, ref.originY, ref.originZ, 4, windowHandles, windowSlabs);
+    const WorldViewPod localPod = world.buildWindowPod(ref.originX, ref.originY, ref.originZ, ref.chunkRadius, windowHandles, windowSlabs);
     SceneScratchBuffers sceneScratch;
     SceneViewPod scenePodVal{};
     const SceneViewPod* scenePod = nullptr;
@@ -225,14 +355,22 @@ TrajectoryPlanResult planPhysicsTrajectory(
             batchParentNode[b] = nIdx;
 
             const TrajNode& parent = pool[nIdx];
-            float tx = goalX, tz = goalZ;
+            float tx = goalX, ty = goalY, tz = goalZ;
             if (guide != nullptr && parent.guideCursor < guideLen) {
                 tx = static_cast<float>(guide[parent.guideCursor].x) + 0.5f;
+                ty = static_cast<float>(guide[parent.guideCursor].y);
                 tz = static_cast<float>(guide[parent.guideCursor].z) + 0.5f;
             }
             const float tYaw = desiredYawTo(parent.state.x, parent.state.z, tx, tz);
+            const float tPitch = desiredPitchTo(parent.state.x, parent.state.y, parent.state.z, tx, ty, tz);
+            const int32_t pfx = detail::fastFloor(parent.state.x);
+            const int32_t pfy = detail::fastFloor(parent.state.y);
+            const int32_t pfz = detail::fastFloor(parent.state.z);
+            const bool pClimb = ((parent.state.flags & PSF_CLIMBING) != 0u) ||
+                                ((localPod.getPropsWorld(pfx, pfy, pfz).flags & VF_CLIMBABLE) != 0u) ||
+                                ((localPod.getPropsWorld(pfx, pfy - 1, pfz).flags & VF_CLIMBABLE) != 0u);
             ControlInput prims[PRIM_COUNT][PRIM_HORIZON];
-            buildPrimitivesForNode(parent.state, tYaw, prims);
+            buildPrimitivesForNode(parent.state, tYaw, tPitch, pClimb, prims);
 
             for (uint32_t m = 0; m < PRIM_COUNT; ++m) {
                 const uint32_t k = b * PRIM_COUNT + m;
@@ -271,8 +409,9 @@ TrajectoryPlanResult planPhysicsTrajectory(
                 uint32_t nextCursor = pool[pIdx].guideCursor;
                 while (guide != nullptr && nextCursor < guideLen) {
                     const float gx = static_cast<float>(guide[nextCursor].x) + 0.5f;
+                    const float gy = static_cast<float>(guide[nextCursor].y);
                     const float gz = static_cast<float>(guide[nextCursor].z) + 0.5f;
-                    if (std::hypot(term.x - gx, term.z - gz) < 1.35f) ++nextCursor;
+                    if (std::hypot(term.x - gx, term.z - gz) < 1.35f && std::abs(term.y - gy) < 1.35f) ++nextCursor;
                     else break;
                 }
 
@@ -318,8 +457,9 @@ TrajectoryPlanResult planPhysicsTrajectory(
                 const int32_t cIdx = static_cast<int32_t>(pool.size());
                 pool.push_back(child);
 
-                if (distGoalXZ < bestFallbackDist) {
-                    bestFallbackDist = distGoalXZ;
+                const float distGoal3D = std::sqrt(distGoalXZ * distGoalXZ + distGoalY * distGoalY);
+                if (distGoal3D < bestFallbackDist) {
+                    bestFallbackDist = distGoal3D;
                     bestFallbackIdx = cIdx;
                 }
                 if (hitGoal) {

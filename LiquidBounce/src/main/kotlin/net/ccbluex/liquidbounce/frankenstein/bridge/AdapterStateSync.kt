@@ -25,6 +25,7 @@ import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleManager
+import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.utils.client.inGame
 import net.ccbluex.liquidbounce.utils.client.logger
 
@@ -83,6 +84,11 @@ object AdapterStateSync : EventListener {
             // Until the adapter has been toggled in-game, a mismatch just means the
             // join-time enabling hasn't reached the engine yet
             if (!adapter.calledSinceStartup) continue
+            if (OpSecHardenedLock.isModuleBlocked(adapter) ||
+                OpSecHardenedLock.isExternalAdapterSuppressed(adapter)
+            ) {
+                continue
+            }
 
             val engineActive = adapter.isEngineActive()
             if (adapter.enabled != engineActive) {

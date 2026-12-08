@@ -72,8 +72,7 @@
 <div class="dropdown" class:expanded>
     <div class="head" bind:this={dropdownHead} on:click={toggleExpanded}>
         {#if name !== null}
-            <span class="text">{$spaceSeperatedNames ? convertToSpacedString(name) : name}
-                &bull; {$spaceSeperatedNames ? convertToSpacedString(value) : value}</span>
+            <span class="text">{$spaceSeperatedNames ? convertToSpacedString(name) : name} &bull; {$spaceSeperatedNames ? convertToSpacedString(value) : value}</span>
         {:else}
             <span class="text">{$spaceSeperatedNames ? convertToSpacedString(value) : value}</span>
         {/if}
@@ -99,15 +98,16 @@
 
   .dropdown {
     position: relative;
+    min-width: 0;
 
     &.expanded {
-      .text::after {
-        transform: translateY(-50%) rotate(0);
+      .head::after {
+        transform: translateY(calc(-50% - 1px)) rotate(0);
         opacity: 1;
       }
 
       .head {
-        border-radius: 3px 3px 0 0;
+        border-radius: 4px 4px 0 0;
       }
     }
   }
@@ -121,24 +121,31 @@
     align-items: center;
     position: relative;
     border-radius: 4px;
-    transition: ease border-radius .2s, ease background-color .2s;
+    min-width: 0;
+    transition: ease border-radius .2s, ease background-color .2s, ease border-color .2s;
 
     &:hover {
       background-color: var(--clickgui-dropdown-trigger-hover-background-color);
     }
 
+    &::after {
+      @include icon-settings-expand();
+    }
+
     .text {
+      display: block;
+      flex: 1 1 auto;
+      min-width: 0;
       font-weight: 500;
       color: var(--clickgui-text-color);
       font-size: 12px;
       overflow: hidden;
-      text-overflow: ellipsis;
+      text-overflow: clip;
       white-space: nowrap;
-      margin-right: 20px;
-    }
-
-    .text::after {
-      @include icon-settings-expand();
+      margin-right: 18px;
+      padding-right: 10px;
+      mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 18px), transparent 100%);
+      -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 18px), transparent 100%);
     }
   }
 
@@ -149,7 +156,8 @@
     background-color: var(--clickgui-dropdown-background-color);
     border: solid 1px var(--clickgui-dropdown-border-color);
     border-top: none;
-    border-radius: 0 0 3px 3px;
+    border-radius: 0 0 4px 4px;
+    box-shadow: 0 8px 20px rgba(4, 2, 12, 0.55);
     z-index: 999999;
     position: fixed;
     box-sizing: border-box;
@@ -160,9 +168,14 @@
       color: var(--clickgui-dropdown-option-color);
       font-weight: 500;
       font-size: 12px;
-      padding: 5px 0;
+      padding: 5px 6px;
       cursor: pointer;
       text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: clip;
+      mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 14px), transparent 100%);
+      -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 14px), transparent 100%);
       transition: ease color 0.2s;
 
       &:hover {
