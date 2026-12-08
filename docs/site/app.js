@@ -1,5 +1,6 @@
 import { createCosmicBackground } from './shader.js';
 import { createTitleIntro } from './intro.js';
+import { CosmicAmbientSynth } from './cosmic-synth-core.js';
 
 const REPO = 'justadudeinbulgaria/MeteorBounce';
 const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
@@ -126,6 +127,7 @@ function openModal(name, triggerEl = null) {
     previousFocus = triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     backdrop.hidden = false;
     activeModal = backdrop;
+    setAudioDuck(1.0);
     const panel = backdrop.querySelector('.modal-panel');
     if (panel) panel.focus();
 }
@@ -134,6 +136,7 @@ function closeActiveModal(restoreFocus = true) {
     if (!activeModal) return;
     activeModal.hidden = true;
     activeModal = null;
+    setAudioDuck(0.0);
     if (restoreFocus && previousFocus && typeof previousFocus.focus === 'function') {
         previousFocus.focus();
     }
@@ -275,97 +278,171 @@ shaderToggleBtn.addEventListener('click', () => {
     showToast(next ? 'Cosmic shader enabled' : 'Cosmic shader paused');
 });
 
-// Opt-in Web Audio dark-cosmic ambient pad (inspired by CosmicAmbientSynth; strictly OFF by default)
+// Opt-in real-time CosmicAmbientSynth (ported 1:1 from MeteorBounce's CosmicAmbientSynth.java; OFF by default)
 const audioToggleBtn = document.getElementById('toggle-audio-btn');
 const audioOffIcon = audioToggleBtn.querySelector('.audio-off-icon');
 const audioOnIcon = audioToggleBtn.querySelector('.audio-on-icon');
+const WORKLET_URL = new URL('./cosmic-synth-worklet.js', import.meta.url).href;
 let audioCtx = null;
+let audioWorkletLoaded = false;
 let audioMaster = null;
-let audioOscs = [];
-let audioChordTimer = 0;
+let audioSourceNode = null;
+let fallbackSynth = null;
+let audioStopTimer = 0;
+let audioOpGen = 0;
 let audioPlaying = false;
+let desiredDuck = 0.0;
 
-const COSMIC_CHORDS = [
-    [130.81, 196.0, 246.94, 329.63], // Cmaj7 open
-    [110.0, 164.81, 220.0, 293.66],  // Am9 open
-    [146.83, 220.0, 261.63, 349.23], // Dm7 open
-    [116.54, 174.61, 220.0, 329.63], // Bbmaj7#11 cosmic
-];
-let chordIdx = 0;
-
-function stopAmbientAudio() {
-    audioPlaying = false;
-    window.clearInterval(audioChordTimer);
-    if (audioMaster && audioCtx) {
+function setAudioDuck(duck) {
+    desiredDuck = Math.max(0.0, Math.min(1.0, Number(duck) || 0.0));
+    if (audioSourceNode && audioSourceNode.port) {
         try {
-            audioMaster.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.25);
+            audioSourceNode.port.postMessage({ type: 'duck', value: desiredDuck });
+        } catch {
+            // ignore closed port
+        }
+    }
+    if (fallbackSynth) {
+        fallbackSynth.setSubmenuDuck(desiredDuck);
+    }
+}
+
+function teardownAudioNodes(sourceNode, masterNode) {
+    if (sourceNode) {
+        try {
+            if (sourceNode.onaudioprocess) sourceNode.onaudioprocess = null;
+            sourceNode.disconnect();
         } catch {
             // ignore
         }
     }
-    const oldOscs = audioOscs;
-    audioOscs = [];
-    window.setTimeout(() => {
-        for (const o of oldOscs) {
-            try { o.stop(); } catch { /* ignore */ }
+    if (masterNode) {
+        try {
+            masterNode.disconnect();
+        } catch {
+            // ignore
         }
-    }, 650);
+    }
+}
+
+function stopAmbientAudio() {
+    audioOpGen += 1;
+    audioPlaying = false;
+    window.clearTimeout(audioStopTimer);
+
+    const oldSource = audioSourceNode;
+    const oldMaster = audioMaster;
+    audioSourceNode = null;
+    audioMaster = null;
+    fallbackSynth = null;
+
+    if (oldMaster && audioCtx) {
+        try {
+            const now = audioCtx.currentTime;
+            oldMaster.gain.cancelScheduledValues(now);
+            oldMaster.gain.setValueAtTime(Math.max(0.0001, oldMaster.gain.value), now);
+            oldMaster.gain.setTargetAtTime(0.0001, now, 0.14);
+        } catch {
+            // ignore
+        }
+        audioStopTimer = window.setTimeout(() => {
+            teardownAudioNodes(oldSource, oldMaster);
+        }, 500);
+    } else {
+        teardownAudioNodes(oldSource, oldMaster);
+    }
+
     audioToggleBtn.setAttribute('aria-pressed', 'false');
     audioToggleBtn.classList.remove('is-active');
     audioOffIcon.hidden = false;
     audioOnIcon.hidden = true;
 }
 
-function startAmbientAudio() {
+async function startAmbientAudio() {
+    const myGen = ++audioOpGen;
+    window.clearTimeout(audioStopTimer);
+    teardownAudioNodes(audioSourceNode, audioMaster);
+    audioSourceNode = null;
+    audioMaster = null;
+    fallbackSynth = null;
+
     try {
         const AudioCtor = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtor) {
             showToast('Web Audio unavailable in this browser');
             return;
         }
-        if (!audioCtx) audioCtx = new AudioCtor();
-        if (audioCtx.state === 'suspended') audioCtx.resume();
+        if (!audioCtx || audioCtx.state === 'closed') {
+            audioCtx = new AudioCtor({ latencyHint: 'playback' });
+            audioWorkletLoaded = false;
+        }
+        if (audioCtx.state === 'suspended') {
+            await audioCtx.resume();
+        }
+        if (myGen !== audioOpGen) return;
 
-        const filter = audioCtx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.frequency.value = 460;
-        filter.Q.value = 0.8;
+        const seed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+        const master = audioCtx.createGain();
+        const now = audioCtx.currentTime;
+        master.gain.setValueAtTime(0.0001, now);
+        master.gain.setTargetAtTime(0.72, now, 0.45);
+        master.connect(audioCtx.destination);
 
-        audioMaster = audioCtx.createGain();
-        audioMaster.gain.setValueAtTime(0.0001, audioCtx.currentTime);
-        audioMaster.gain.setTargetAtTime(0.055, audioCtx.currentTime, 0.8);
+        let sourceNode = null;
+        if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+            try {
+                if (!audioWorkletLoaded) {
+                    await audioCtx.audioWorklet.addModule(WORKLET_URL);
+                    audioWorkletLoaded = true;
+                }
+                if (myGen !== audioOpGen) {
+                    teardownAudioNodes(null, master);
+                    return;
+                }
+                sourceNode = new AudioWorkletNode(audioCtx, 'cosmic-ambient-processor', {
+                    numberOfInputs: 0,
+                    numberOfOutputs: 1,
+                    outputChannelCount: [2],
+                    processorOptions: { seed },
+                });
+                sourceNode.port.postMessage({ type: 'duck', value: desiredDuck });
+            } catch {
+                sourceNode = null;
+            }
+        }
 
-        filter.connect(audioMaster);
-        audioMaster.connect(audioCtx.destination);
+        if (!sourceNode) {
+            // Fallback for file:// origins or browsers without AudioWorklet
+            const synth = new CosmicAmbientSynth(audioCtx.sampleRate, seed);
+            synth.setSubmenuDuck(desiredDuck);
+            const proc = audioCtx.createScriptProcessor(2048, 0, 2);
+            proc.onaudioprocess = (ev) => {
+                const outL = ev.outputBuffer.getChannelData(0);
+                const outR = ev.outputBuffer.getChannelData(1);
+                synth.renderStereo(outL, outR, outL.length);
+            };
+            fallbackSynth = synth;
+            sourceNode = proc;
+        }
 
-        const initial = COSMIC_CHORDS[chordIdx];
-        audioOscs = initial.map((freq, idx) => {
-            const osc = audioCtx.createOscillator();
-            osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
-            osc.frequency.value = freq;
-            osc.detune.value = (idx - 1.5) * 4.5;
-            osc.connect(filter);
-            osc.start();
-            return osc;
-        });
+        if (myGen !== audioOpGen) {
+            teardownAudioNodes(sourceNode, master);
+            return;
+        }
 
-        audioChordTimer = window.setInterval(() => {
-            if (!audioPlaying || !audioCtx) return;
-            chordIdx = (chordIdx + 1) % COSMIC_CHORDS.length;
-            const chord = COSMIC_CHORDS[chordIdx];
-            audioOscs.forEach((osc, i) => {
-                osc.frequency.setTargetAtTime(chord[i], audioCtx.currentTime, 1.4);
-            });
-        }, 7200);
-
+        sourceNode.connect(master);
+        audioSourceNode = sourceNode;
+        audioMaster = master;
         audioPlaying = true;
+
         audioToggleBtn.setAttribute('aria-pressed', 'true');
         audioToggleBtn.classList.add('is-active');
         audioOffIcon.hidden = true;
         audioOnIcon.hidden = false;
-        showToast('Dark-cosmic ambient audio playing');
+        showToast('CosmicAmbientSynth playing (3 Realms · generative)');
     } catch {
         stopAmbientAudio();
+        showToast('Unable to start ambient audio');
     }
 }
 
@@ -374,7 +451,7 @@ audioToggleBtn.addEventListener('click', () => {
         stopAmbientAudio();
         showToast('Ambient audio muted');
     } else {
-        startAmbientAudio();
+        void startAmbientAudio();
     }
 });
 
