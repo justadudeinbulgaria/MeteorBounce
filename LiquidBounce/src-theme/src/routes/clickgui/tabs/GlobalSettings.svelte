@@ -13,6 +13,8 @@
     import ConfigurableSetting from "../setting/ConfigurableSetting.svelte";
     import WindowPanel from "./WindowPanel.svelte";
     import McpControlCard from "./McpControlCard.svelte";
+    import ViaFabricPlusCard from "./ViaFabricPlusCard.svelte";
+    import ScriptsCard from "./ScriptsCard.svelte";
     import ScaledClickGuiContent from "../ScaledClickGuiContent.svelte";
     import { interconnectFamilies } from "../clickgui_store";
     import { trackUiTask } from "../../../components/lester_activity_store";
@@ -100,6 +102,8 @@
         </div>
 
         <McpControlCard/>
+        <ViaFabricPlusCard/>
+        <ScriptsCard/>
 
         <div class="settings-grid">
             {#if globalSettings}

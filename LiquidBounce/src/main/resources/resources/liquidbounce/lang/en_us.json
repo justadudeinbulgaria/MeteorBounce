@@ -1203,6 +1203,8 @@
   "meteorbounce.module.opSec.trustedFabricServers.description": "Comma-separated list of host[:port] servers permitted to use TrustedFabric mode when they advertise Fabric channels.",
   "meteorbounce.module.opSec.trustedFabricChannels.description": "Comma-separated list of channel prefixes (e.g. servux:,voicechat:) allowed on trusted Fabric servers.",
   "meteorbounce.module.opSec.showServerContextHud.description": "Display the Server Context HUD card showing software, posture, ping cadence, chat lock, and blocked probes.",
+  "meteorbounce.module.protocolCompatGuard.description": "Experimental cross-version guard enforcing ViaFabricPlus max chat lengths pre-signing and inspecting downgraded or unsupported items, enchantments, and status effects.",
+  "meteorbounce.module.protocolAutoAdapter.description": "Experimental cross-version protocol adapter syncing active ViaFabricPlus/ViaVersion connections with AntiCheat hygiene, Tungsten physics safety, OpSec awareness, and HUD telemetry.",
   "meteorbounce.module.smartAutomation.unsafe.description": "The Allow Unsafe gate, and the features owned here that can hurt you or that servers often flag.",
   "meteorbounce.module.smartAutomation.unsafe.allowUnsafe.description": "Let features act that can hurt you or that servers often flag. Switching it off lands an elytra flight that Smart Automation started.",
   "meteorbounce.module.smartAutomation.unsafe.lavaWalkLink.description": "Let Baritone route across lava when a water-walk module has its lava option on.",

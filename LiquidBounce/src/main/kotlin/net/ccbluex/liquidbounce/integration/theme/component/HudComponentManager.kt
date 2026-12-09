@@ -38,6 +38,7 @@ import net.ccbluex.liquidbounce.integration.theme.component.components.frankenst
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.GoalProgressHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.NetworkGraphHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.PerformanceHudComponent
+import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.ProtocolHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.ServerContextHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.ServerTpsHudComponent
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.SmartAutomationHudComponent
@@ -77,6 +78,7 @@ object HudComponentManager {
         SmartAutomationHudComponent,
         GoalProgressHudComponent,
         ServerContextHudComponent,
+        ProtocolHudComponent,
     )
 
     val nativeComponents: List<HudComponent>

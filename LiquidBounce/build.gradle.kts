@@ -201,8 +201,11 @@ dependencies {
     // HTTP library
     jij(libs.bundles.okhttp)
 
-    // SOCKS5 & HTTP Proxy Support
+    // SOCKS4/SOCKS5 & HTTP Proxy Support
     jij(libs.netty.handler.proxy)
+
+    // Lightweight sandboxed JavaScript runtime for Track 4 hot-reloadable scripts
+    jij(libs.rhino)
 
     // Update Checker
     jij(libs.semver4j)
@@ -495,6 +498,7 @@ tasks.jar {
         exclude("intentionally_untranslated.json", "META-INF/**")
         exclude("net/wurstclient/WurstClient*.class")
         exclude("net/wurstclient/WurstTranslator*.class")
+        exclude("net/wurstclient/addons/AddonManager*.class")
     }
 }
 

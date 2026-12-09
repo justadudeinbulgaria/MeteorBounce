@@ -34,6 +34,7 @@ import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
 import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthController
 import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthVaults
 import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModManager
+import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptManager
 import net.ccbluex.liquidbounce.integration.interop.BridgeSessionDiscovery
 import net.ccbluex.liquidbounce.integration.interop.mcp.McpBlueprintBuilder
 import net.ccbluex.liquidbounce.integration.screen.ScreenManager
@@ -63,7 +64,7 @@ object SelfDestruct {
         mc.schedule(::restoreVanilla)
 
         if (modMenuPresent) {
-            for (id in arrayOf("liquidbounce", "mcef")) {
+            for (id in arrayOf("liquidbounce", "mcef", "meteor-client", "wurst")) {
                 ModMenuCompatibility.INSTANCE.removeModUnchecked(id)
             }
         }
@@ -72,8 +73,9 @@ object SelfDestruct {
             it.startsWith(CommandManager.GlobalSettings.prefix)
         }
 
-        // Cancel all async tasks
+        // Cancel all async tasks and stop the script watcher daemon before wiping disk
         ioScope.cancel()
+        runCatching { ScriptManager.shutdown() }
         runCatching { AntiCheatService.onSelfDestruct() }
         runCatching { ServerAuthController.clearSessionSecrets() }
         runCatching { ServerAuthVaults.active.clearSessionSecrets() }
@@ -104,6 +106,9 @@ object SelfDestruct {
     fun wipeClient() = thread(name = "wipe-client") {
         // Wait for the client to be destructed
         sleep(1000L)
+
+        // Ensure script watcher daemon is stopped so it never recreates scripts/
+        runCatching { ScriptManager.shutdown() }
 
         // Clear log folder
         mc.gameDirectory.resolve("logs").listFiles()?.forEach {

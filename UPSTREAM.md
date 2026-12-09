@@ -15,6 +15,7 @@ together.
 | [Tungsten](https://github.com/KaptainWutax/Tungsten) / [UnionClef](https://github.com/3ndetz/unionclef) | [`3ece419`](https://github.com/3ndetz/unionclef/commit/3ece419b2468f4b44aa960fabade7620884c3267) | 2026-10-31 | Tick-accurate player physics (`Agent.java`), action costs, route hazards, break/place rules, and partial-path heuristics ported from `unionclef/tungsten` (origin: [KaptainWutax/Tungsten](https://github.com/KaptainWutax/Tungsten) → [Hackerokuz/Tungsten](https://github.com/Hackerokuz/Tungsten), CC0-1.0; merged in UnionClef, GPL-3.0) into `native/src/tungsten`, `native/include/tungsten`, and `frankenstein/tungsten`; MCP server adapted from `unionclef`'s AltoClef `McpServer` (MIT) into `McpInteropServer.kt` |
 | [GrimAC](https://github.com/GrimAnticheat/Grim) | [`8f94804`](https://github.com/GrimAnticheat/Grim/commit/8f948046a7870f9ea3ced38392ba743a82e1604e) | 2026-12-07 | MC 26.2 movement, collision, boat, elytra, and `ModernVanillaMath` physics parity adapted (GPL-3.0) into `native/src/tungsten/` and `MetalKernels.metal.inc` |
 | [oxidized-mc/physics](https://github.com/oxidized-mc/physics) | [`26fd814`](https://github.com/oxidized-mc/physics/commit/26fd8149031e2f9879ac95e7ebe8a2fa922c1239) | 2026-04-10 | Block speed-factor (`slow_blocks.rs`) and movement/collision parity reference (MIT) in `native/src/tungsten/PlayerPhysics.cpp` |
+| [Mozilla Rhino](https://github.com/mozilla/rhino) `1.8.0` | Maven Central (`org.mozilla:rhino:1.8.0`) | 2025-01-13 | Bundled (MPL-2.0) sandboxed ES6 JavaScript scripting engine (`frankenstein/scripts/`) with strict allowlist `ClassShutter` & instruction watchdog |
 | [Dear ImGui](https://github.com/ocornut/imgui) | vendored | | `native/src/imgui` |
 
 ## Rebuilding the sandbox jars
@@ -47,8 +48,10 @@ OUT_DIR=/tmp/sandboxes tools/build_sandboxes.sh   # build elsewhere to compare
 
 - **LiquidBounce**: everything outside upstream is listed by `git diff` against the
   commit above. Notably: rebranding, all startup calls to CCBlueX services removed
-  (update check, cosmetics, marketplace refresh, IP lookup, account renewal), the proxy
-  manager and LiquidChat client removed, and the remote-theme auth fixes.
+  (update check, cosmetics, marketplace refresh, IP lookup, account renewal), the
+  LiquidChat client removed, the Proxy Manager restored and privacy-hardened (Remote DNS,
+  authenticated OkHttp bridge, zero CCBlueX/unproxied IP lookups, fail-closed Bedrock/Auto-Detect
+  guards), deep ViaFabricPlus integration, and remote-theme auth fixes.
 - **Meteor**: none in the jar. Seven classes are replaced at build time by patched
   copies in `LiquidBounce/src/main/java/meteordevelopment` (headless start-up, no GUI,
   fonts or shaders) and `build.gradle.kts` excludes the originals.
@@ -61,8 +64,9 @@ OUT_DIR=/tmp/sandboxes tools/build_sandboxes.sh   # build elsewhere to compare
   (`baritone.cache.ChunkPacker`, `baritone.cache.FasterWorldScanner`) with optional mixins in
   `LiquidBounce/src/main/java/net/ccbluex/liquidbounce/injection/mixins/baritone` to run them
   natively; without the native library they run unchanged.
-- **Wurst7-CevAPI**: none in the jar. `WurstClient` and `WurstTranslator` are replaced by
-  patched copies in `LiquidBounce/src/main/java/net/wurstclient`.
+- **Wurst7-CevAPI**: none in the jar. `WurstClient`, `WurstTranslator`, and `addons.AddonManager`
+  are replaced by patched copies in `LiquidBounce/src/main/java/net/wurstclient` (per-addon
+  crash isolation & folder addon loading).
 - **Anubis 0.9.9**: 19 curated modules and procedural Egyptian visuals ported from
   `Anubis-0.9.9-source.zip` (`anubisplus 0.9.9+mc1.21.11`, author `4ldenz`, `GPL-3.0-only`;
   declared repository `https://github.com/4ldenz/Anubis-client` archived/offline) to Minecraft

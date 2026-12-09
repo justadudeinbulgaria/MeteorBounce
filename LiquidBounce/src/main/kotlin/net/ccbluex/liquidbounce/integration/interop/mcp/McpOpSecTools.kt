@@ -23,6 +23,8 @@ import kotlinx.coroutines.withContext
 import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecCountersSnapshot
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.PingStreamAnalysis
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ProtocolSessionSnapshot
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ProxySessionSnapshot
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerContextSnapshot
 import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.ServerObserver
@@ -93,6 +95,8 @@ internal object McpOpSecTools {
             "capturedAtMs" to ctx.capturedAtMs,
             "pingAnalysis" to serializePingAnalysis(ctx.pingAnalysis),
             "opSecCounters" to serializeOpSecCounters(ctx.blockedProbes),
+            "protocol" to serializeProtocol(ctx.protocol),
+            "proxy" to serializeProxy(ctx.proxy),
         )
         @Suppress("UNCHECKED_CAST")
         return McpToolSupport.sanitizeSpecialNumbers(raw) as Map<String, Any?>
@@ -117,6 +121,8 @@ internal object McpOpSecTools {
             "hasInterleavedDualStream" to ctx.pingAnalysis.hasInterleavedDualStream,
             "detectedAntiCheat" to ctx.detectedAntiCheat,
             "enchantMode" to ctx.enchantMode,
+            "protocol" to serializeProtocol(ctx.protocol),
+            "proxy" to serializeProxy(ctx.proxy),
         )
         @Suppress("UNCHECKED_CAST")
         return McpToolSupport.sanitizeSpecialNumbers(raw) as Map<String, Any?>
@@ -144,6 +150,42 @@ internal object McpOpSecTools {
         "suppressedChatSessions" to counters.suppressedChatSessions,
         "blockedTelemetryEvents" to counters.blockedTelemetryEvents,
         "guardedDialogs" to counters.guardedDialogs,
+    )
+
+    private fun serializeProtocol(proto: ProtocolSessionSnapshot): Map<String, Any?> = mapOf(
+        "viaFabricPlusLoaded" to proto.viaFabricPlusLoaded,
+        "nativeVersion" to proto.nativeVersionName,
+        "nativeProtocolId" to proto.nativeProtocolId,
+        "selectedVersion" to proto.selectedVersionName,
+        "selectedProtocolId" to proto.selectedProtocolId,
+        "activeVersion" to proto.activeVersionName,
+        "activeProtocolId" to proto.activeProtocolId,
+        "isTranslated" to proto.isTranslated,
+        "isBedrock" to proto.isBedrock,
+        "isAutoDetectSelected" to proto.isAutoDetectSelected,
+        "isPerServerPinned" to proto.isPerServerPinned,
+        "era" to proto.era.name,
+        "maxChatLength" to proto.maxChatLength,
+        "compatWarnings" to mapOf(
+            "unsupportedItems" to proto.compat.unsupportedItems,
+            "unsupportedEnchants" to proto.compat.unsupportedEnchants,
+            "unsupportedEffects" to proto.compat.unsupportedEffects,
+            "clampedChatCount" to proto.compat.clampedChatCount,
+            "blockedCommandCount" to proto.compat.blockedCommandCount,
+        ),
+    )
+
+    private fun serializeProxy(proxy: ProxySessionSnapshot): Map<String, Any?> = mapOf(
+        "active" to proxy.active,
+        "bypassed" to proxy.bypassed,
+        "bypassReason" to proxy.bypassReason,
+        "type" to proxy.type,
+        "host" to proxy.host,
+        "port" to proxy.port,
+        "remoteDns" to proxy.remoteDns,
+        "forwardAuthentication" to proxy.forwardAuthentication,
+        "country" to proxy.country,
+        "pingMs" to proxy.pingMs,
     )
 
     private fun resolveLockState(ctx: ServerContextSnapshot): OpSecLockStateView {

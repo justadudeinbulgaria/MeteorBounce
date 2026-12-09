@@ -91,6 +91,33 @@ internal object ServerContextCardModel {
             "Unsigned" to HudCard.GOOD
         }
 
+    fun protocolLine(ctx: ServerContextSnapshot): Pair<String, Int>? {
+        val proto = ctx.protocol
+        if (!proto.isTranslated && !proto.isBedrock) {
+            return null
+        }
+        val color = if (proto.isBedrock) HudCard.WARN else HudCard.INFO
+        val text = "${proto.nativeVersionName} → ${proto.activeVersionName}"
+        return text to color
+    }
+
+    fun proxyLine(ctx: ServerContextSnapshot): Pair<String, Int>? {
+        val proxy = ctx.proxy
+        if (proxy.bypassed) {
+            val reason = proxy.bypassReason?.takeIf { it.isNotBlank() } ?: "Direct"
+            return "Bypassed ($reason)" to HudCard.WARN
+        }
+        if (!proxy.active) {
+            return null
+        }
+        val parts = buildList {
+            add(proxy.type ?: "SOCKS5")
+            proxy.country?.takeIf { it.isNotBlank() && it != "XX" }?.let { add(it) }
+            add(if (proxy.remoteDns) "Remote DNS" else "Local DNS")
+        }
+        return parts.joinToString(" · ") to HudCard.GOOD
+    }
+
     fun blockedSummary(ctx: ServerContextSnapshot): Pair<String, Int> {
         val c = ctx.blockedProbes
         val total = c.blockedSsrfUrls + c.sandboxedTranslations + c.strippedKnownPacks +
@@ -146,6 +173,14 @@ internal object ServerContextHudComponent : CardHudComponent(
 
         val (chatText, chatColor) = ServerContextCardModel.chatLockLine(ctx)
         row("Chat", chatText, chatColor)
+
+        ServerContextCardModel.protocolLine(ctx)?.let { (protoText, protoColor) ->
+            row("Proto", protoText, protoColor)
+        }
+
+        ServerContextCardModel.proxyLine(ctx)?.let { (proxyText, proxyColor) ->
+            row("Proxy", proxyText, proxyColor)
+        }
 
         val (blockedText, blockedColor) = ServerContextCardModel.blockedSummary(ctx)
         row("Blocked", blockedText, blockedColor)

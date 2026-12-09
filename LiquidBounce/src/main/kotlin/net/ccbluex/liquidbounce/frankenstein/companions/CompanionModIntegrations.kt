@@ -49,8 +49,15 @@ internal object CompanionModIntegrations {
             "so Baritone/Tungsten stays responsive when minimized."
 
     private val VIAFABRICPLUS_PROTOCOL_SCREEN_CLASSES = setOf(
+        "com.viaversion.viafabricplus.screen.impl.ProtocolSelectionScreen",
         "com.viaversion.viafabricplus.screen.base.ProtocolSelectionScreen",
         "de.florianmichael.viafabricplus.screen.base.ProtocolSelectionScreen",
+    )
+
+    private val VIAFABRICPLUS_SETTINGS_SCREEN_CLASSES = setOf(
+        "com.viaversion.viafabricplus.screen.impl.SettingsScreen",
+        "com.viaversion.viafabricplus.screen.base.SettingsScreen",
+        "de.florianmichael.viafabricplus.screen.base.SettingsScreen",
     )
 
     private data class IntegrationHookSpec(
@@ -70,7 +77,7 @@ internal object CompanionModIntegrations {
         IntegrationHookSpec(
             modId = "viafabricplus",
             displayName = "ViaFabricPlus",
-            activeStatus = "Multiplayer protocol switcher, AutoConfig, and 1.8/legacy combat hooks active",
+            activeStatus = "Protocol switcher, per-server pins, ClickGUI settings bridge, compat guard & auto-adapter active",
         ),
         IntegrationHookSpec(
             modId = "sodium",
@@ -171,6 +178,9 @@ internal object CompanionModIntegrations {
 
     fun isViaFabricPlusProtocolScreenClassName(className: String): Boolean =
         className in VIAFABRICPLUS_PROTOCOL_SCREEN_CLASSES
+
+    fun isViaFabricPlusSettingsScreenClassName(className: String): Boolean =
+        className in VIAFABRICPLUS_SETTINGS_SCREEN_CLASSES
 
     fun isDynamicFpsLoaded(): Boolean = runCatching {
         FabricLoader.getInstance().isModLoaded(DYNAMIC_FPS_MOD_ID)

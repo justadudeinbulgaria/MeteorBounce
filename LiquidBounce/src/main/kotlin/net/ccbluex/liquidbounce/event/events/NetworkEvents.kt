@@ -24,12 +24,20 @@ import net.ccbluex.liquidbounce.annotations.Tag
 import net.ccbluex.liquidbounce.config.types.list.Tagged
 import net.ccbluex.liquidbounce.event.CancellableEvent
 import net.ccbluex.liquidbounce.event.Event
+import net.ccbluex.liquidbounce.integration.interop.protocol.event.WebSocketEvent
 import net.ccbluex.liquidbounce.features.addon.AddonApi
 import net.ccbluex.liquidbounce.features.blink.BlinkManager
 import net.minecraft.network.protocol.Packet
 
 @Tag("pipeline")
 class PipelineEvent(val channelPipeline: ChannelPipeline, val local: Boolean) : Event()
+
+@Tag("protocolVersionChange")
+class ProtocolVersionChangeEvent(
+    val oldVersion: String,
+    val newVersion: String,
+    val protocolId: Int,
+) : Event(), WebSocketEvent
 
 @AddonApi
 @Tag("packet")

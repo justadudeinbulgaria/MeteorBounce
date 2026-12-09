@@ -405,10 +405,12 @@
                 <MainButton title="Singleplayer" subtitle="Offline worlds & local saves" icon="singleplayer" index={0}
                             on:click={() => openScreen("singleplayer")}/>
 
-                <MainButton title="Multiplayer" subtitle="Servers & multiplayer realms" icon="multiplayer" let:parentHovered
+                <MainButton title="Multiplayer" subtitle="Servers, realms & proxies" icon="multiplayer" let:parentHovered
                             on:click={() => openScreen("multiplayer")} index={1}>
                     <ChildButton title="Realms" icon="realms" {parentHovered}
                                  on:click={() => openScreen("multiplayer_realms")}/>
+                    <ChildButton title="Proxies" icon="proxymanager" {parentHovered}
+                                 on:click={() => openScreen("proxymanager")}/>
                 </MainButton>
                 <MainButton title="Meteor Bounce" subtitle="ClickGUI, guides & client tools" icon="liquidbounce" on:click={toggleButtons} index={2}/>
                 <MainButton title="Options" subtitle="Video, audio & game controls" icon="options" on:click={() => openScreen("options")} index={3}/>
@@ -447,6 +449,7 @@
 
         <div class="additional-buttons" transition:fly|global={{duration: 700, y: 100}}>
             <ButtonContainer>
+                <IconTextButton icon="icon-proxymanager.svg" title="Proxies" on:click={() => openScreen("proxymanager")}/>
                 <IconTextButton icon="icon-book.svg" title="Guide & Help" on:click={() => openScreen("guide")}/>
                 <IconTextButton icon="icon-info.svg" title="Credits" on:click={openCredits}/>
                 <IconTextButton icon="icon-exit.svg" title="Exit" on:click={exitClient}/>

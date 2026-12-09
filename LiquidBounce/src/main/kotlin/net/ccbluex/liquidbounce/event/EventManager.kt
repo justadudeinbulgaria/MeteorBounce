@@ -98,6 +98,8 @@ import net.ccbluex.liquidbounce.event.events.OverlayRenderEvent
 import net.ccbluex.liquidbounce.event.events.PacketEvent
 import net.ccbluex.liquidbounce.event.events.PerspectiveEvent
 import net.ccbluex.liquidbounce.event.events.PipelineEvent
+import net.ccbluex.liquidbounce.event.events.ProtocolVersionChangeEvent
+import net.ccbluex.liquidbounce.features.misc.proxy.ProxyCheckResultEvent
 import net.ccbluex.liquidbounce.event.events.PlayerAfterJumpEvent
 import net.ccbluex.liquidbounce.event.events.PlayerContainerInputEvent
 import net.ccbluex.liquidbounce.event.events.PlayerFluidCollisionCheckEvent
@@ -220,6 +222,8 @@ internal val ALL_EVENT_CLASSES: Array<Class<out Event>> = arrayOf(
     PlayerStepSuccessEvent::class.java,
     FluidPushEvent::class.java,
     PipelineEvent::class.java,
+    ProtocolVersionChangeEvent::class.java,
+    ProxyCheckResultEvent::class.java,
     PacketEvent::class.java,
     ClientStartEvent::class.java,
     ClientShutdownEvent::class.java,

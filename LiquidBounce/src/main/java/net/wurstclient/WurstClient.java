@@ -16,11 +16,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import net.minecraft.client.Minecraft;
 import net.wurstclient.addons.AddonManager;
+import net.wurstclient.addons.WurstAddonFolderLoader;
 import net.wurstclient.altbot.AccountSwitchController;
 import net.wurstclient.altbot.AltBotManager;
 import net.wurstclient.altmanager.AltManager;
@@ -170,7 +172,32 @@ public enum WurstClient
 
 		otfs = new OtfList();
 
-		AddonManager.init();
+		Set<Class<? extends Hack>> hacksBeforeFabricAddons =
+			WurstAddonFolderLoader.snapshotHackClasses(hax);
+		try
+		{
+			// Patched AddonManager isolates each Fabric addon and records per-addon
+			// hack attribution directly; recordFabricAddonAttribution below fills any gaps.
+			AddonManager.init();
+		}catch(Throwable t)
+		{
+			System.out.println(
+				"[Frankenstein] Wurst Fabric AddonManager.init() failed: " + t);
+			WurstAddonFolderLoader.recordFailure("fabric-wurst-addons",
+				"Wurst Fabric Add-ons", "fabric", "init", t);
+		}
+		WurstAddonFolderLoader
+			.recordFabricAddonAttribution(hacksBeforeFabricAddons, hax);
+		try
+		{
+			WurstAddonFolderLoader.loadFolderAddons();
+		}catch(Throwable t)
+		{
+			System.out.println(
+				"[Frankenstein] Wurst folder addon loader failed: " + t);
+			WurstAddonFolderLoader.recordFailure("wurst-addons",
+				"Wurst Folder Add-ons", "wurst-addons", "discover", t);
+		}
 
 		Path settingsFile = wurstFolder.resolve("settings.json");
 		settingsProfileFolder = wurstFolder.resolve("settings");

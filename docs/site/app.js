@@ -8,14 +8,14 @@ const CACHE_KEY = 'mb_site_latest_release_v1';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 const FALLBACK_RELEASE = {
-    tag: 'v0.43.1',
-    version: '0.43.1',
-    releaseUrl: `https://github.com/${REPO}/releases/tag/v0.43.1`,
-    jarName: 'meteorbounce-0.43.1.jar',
-    jarUrl: `https://github.com/${REPO}/releases/download/v0.43.1/meteorbounce-0.43.1.jar`,
-    sourcesUrl: `https://github.com/${REPO}/releases/download/v0.43.1/meteorbounce-0.43.1-sources.zip`,
-    manifestUrl: `https://github.com/${REPO}/releases/download/v0.43.1/release-manifest.json`,
-    sigUrl: `https://github.com/${REPO}/releases/download/v0.43.1/release-manifest.json.sig`,
+    tag: 'v0.43.2',
+    version: '0.43.2',
+    releaseUrl: `https://github.com/${REPO}/releases/tag/v0.43.2`,
+    jarName: 'meteorbounce-0.43.2.jar',
+    jarUrl: `https://github.com/${REPO}/releases/download/v0.43.2/meteorbounce-0.43.2.jar`,
+    sourcesUrl: `https://github.com/${REPO}/releases/download/v0.43.2/meteorbounce-0.43.2-sources.zip`,
+    manifestUrl: `https://github.com/${REPO}/releases/download/v0.43.2/release-manifest.json`,
+    sigUrl: `https://github.com/${REPO}/releases/download/v0.43.2/release-manifest.json.sig`,
 };
 
 const PINNED_PUBKEY = 'MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=';
@@ -455,7 +455,7 @@ audioToggleBtn.addEventListener('click', () => {
     }
 });
 
-// 9. Live GitHub Releases Metadata Loader (10-min sessionStorage cache + v0.43.1 fallback)
+// 9. Live GitHub Releases Metadata Loader (10-min sessionStorage cache + v0.43.2 fallback)
 function applyReleaseMetadata(rel) {
     const dlBtn = document.getElementById('btn-download');
     const dlSub = document.getElementById('download-subtitle');

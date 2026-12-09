@@ -123,6 +123,69 @@ data class OpSecStatusFeed(
 )
 
 /**
+ * High-level Minecraft protocol era used by cross-version adapters, HUD telemetry,
+ * and Tungsten / AntiCheat physics guards.
+ */
+enum class ProtocolEra(val displayName: String) {
+    NATIVE_26_2("Native 26.2"),
+    MODERN_1_21("1.21.x"),
+    POST_1_16("1.16–1.20.x"),
+    SWIM_1_13_TO_1_15("1.13–1.15.x"),
+    COMBAT_1_9_TO_1_12("1.9–1.12.x"),
+    LEGACY_1_8_OR_OLDER("1.8 & Older"),
+    BEDROCK("Bedrock"),
+}
+
+/**
+ * Compact counts of downgraded/unsupported items, enchantments, effects, and guarded messages
+ * reported by `ModuleProtocolCompatGuard` for HUD and MCP telemetry.
+ */
+data class ProtocolCompatSummary(
+    val unsupportedItems: Int = 0,
+    val unsupportedEnchants: Int = 0,
+    val unsupportedEffects: Int = 0,
+    val clampedChatCount: Long = 0L,
+    val blockedCommandCount: Long = 0L,
+)
+
+/**
+ * Immutable active-connection ViaFabricPlus / ViaVersion protocol telemetry snapshot.
+ */
+data class ProtocolSessionSnapshot(
+    val viaFabricPlusLoaded: Boolean = false,
+    val nativeVersionName: String = "26.2",
+    val nativeProtocolId: Int = 776,
+    val selectedVersionName: String = "26.2",
+    val selectedProtocolId: Int = 776,
+    val activeVersionName: String = "26.2",
+    val activeProtocolId: Int = 776,
+    val isTranslated: Boolean = false,
+    val isBedrock: Boolean = false,
+    val isAutoDetectSelected: Boolean = false,
+    val isPerServerPinned: Boolean = false,
+    val era: ProtocolEra = ProtocolEra.NATIVE_26_2,
+    val maxChatLength: Int = 256,
+    val compat: ProtocolCompatSummary = ProtocolCompatSummary(),
+)
+
+/**
+ * Credential-free immutable snapshot of active proxy routing state for HUD, OpSec, and MCP.
+ * Never holds usernames or passwords.
+ */
+data class ProxySessionSnapshot(
+    val active: Boolean = false,
+    val bypassed: Boolean = false,
+    val bypassReason: String? = null,
+    val type: String? = null,
+    val host: String? = null,
+    val port: Int = 0,
+    val remoteDns: Boolean = false,
+    val forwardAuthentication: Boolean = false,
+    val country: String? = null,
+    val pingMs: Long? = null,
+)
+
+/**
  * Unified immutable per-connection passive server intelligence and OpSec posture snapshot.
  */
 data class ServerContextSnapshot(
@@ -150,5 +213,7 @@ data class ServerContextSnapshot(
     val officialAccount: Boolean = false,
     val accountProfile: EffectiveOpSecAccountProfile = EffectiveOpSecAccountProfile.OFFLINE_PRIVACY,
     val blockedProbes: OpSecCountersSnapshot = OpSecCountersSnapshot(),
+    val protocol: ProtocolSessionSnapshot = ProtocolSessionSnapshot(),
+    val proxy: ProxySessionSnapshot = ProxySessionSnapshot(),
     val capturedAtMs: Long = 0L
 )

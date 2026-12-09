@@ -19,11 +19,14 @@
 
 package net.ccbluex.liquidbounce.injection.mixins.minecraft.gui.custom;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import io.netty.channel.ChannelFuture;
 import net.ccbluex.liquidbounce.api.thirdparty.IpInfoApi;
 import net.ccbluex.liquidbounce.event.EventManager;
 import net.ccbluex.liquidbounce.event.events.ServerConnectEvent;
 import net.ccbluex.liquidbounce.features.misc.SelfDestruct;
+import net.ccbluex.liquidbounce.features.misc.proxy.ProxyManager;
 import net.ccbluex.liquidbounce.injection.mixins.minecraft.gui.MixinScreen;
 import net.ccbluex.liquidbounce.integration.loading.LoadingScreenBridge;
 import net.ccbluex.liquidbounce.integration.loading.LoadingScreenTracker;
@@ -34,13 +37,17 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.DisconnectedScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.TransferState;
+import net.minecraft.client.multiplayer.resolver.ResolvedServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.multiplayer.resolver.ServerNameResolver;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.network.EventLoopGroupHolder;
 import org.jetbrains.annotations.NotNull;
 import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
@@ -55,6 +62,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.Optional;
 
 import static net.ccbluex.liquidbounce.utils.text.TextExtensionsKt.hideSensitiveAddress;
 
@@ -76,6 +84,10 @@ public abstract class MixinConnectScreen extends MixinScreen implements LoadingS
 
     @Shadow
     private Component status;
+
+    @Shadow
+    @Final
+    private Component connectFailedTitle;
 
     @Shadow
     public abstract void connect(
@@ -124,6 +136,7 @@ public abstract class MixinConnectScreen extends MixinScreen implements LoadingS
             return false;
         }
 
+        ProxyManager.INSTANCE.clearSessionBypass();
         synchronized (this) {
             this.aborted = true;
             if (this.channelFuture != null) {
@@ -173,6 +186,38 @@ public abstract class MixinConnectScreen extends MixinScreen implements LoadingS
 
         if (event.isCancelled()) {
             ci.cancel();
+            return;
+        }
+
+        var bedrockPolicy = ProxyManager.INSTANCE.evaluateBedrockPolicy(info);
+        if (bedrockPolicy == ProxyManager.BedrockProxyPolicy.FAIL_CLOSED_BEDROCK) {
+            ProxyManager.INSTANCE.clearSessionBypass();
+            this.aborted = true;
+            client.gui.setScreen(new DisconnectedScreen(
+                this.parent,
+                this.connectFailedTitle,
+                Component.literal(ProxyManager.BEDROCK_FAIL_CLOSED_MESSAGE)
+            ));
+            ci.cancel();
+            return;
+        }
+
+        if (ProxyManager.INSTANCE.shouldBlockAutoDetectWithProxy(info)) {
+            ProxyManager.INSTANCE.clearSessionBypass();
+            this.aborted = true;
+            client.gui.setScreen(new DisconnectedScreen(
+                this.parent,
+                this.connectFailedTitle,
+                Component.literal(ProxyManager.AUTO_DETECT_PROXY_BLOCK_MESSAGE)
+            ));
+            ci.cancel();
+            return;
+        }
+
+        if (bedrockPolicy == ProxyManager.BedrockProxyPolicy.BYPASS_BEDROCK) {
+            ProxyManager.INSTANCE.markSessionBypass("Bedrock UDP");
+        } else {
+            ProxyManager.INSTANCE.clearSessionBypass();
         }
     }
 
@@ -210,9 +255,31 @@ public abstract class MixinConnectScreen extends MixinScreen implements LoadingS
         }
         textParts.add(spacer);
 
-        var socket = PlainText.of(socketAddr, ChatFormatting.RED);
-        textParts.add(socket);
-        textParts.add(spacer);
+        var proxySnapshot = ProxyManager.INSTANCE.sessionSnapshot();
+        if (proxySnapshot.getActive() && proxySnapshot.getHost() != null) {
+            var proxyText = new StringBuilder();
+            proxyText.append(proxySnapshot.getType() != null ? proxySnapshot.getType() : "PROXY");
+            proxyText.append(' ');
+            proxyText.append(hideSensitiveAddress(proxySnapshot.getHost()));
+            proxyText.append(':');
+            proxyText.append(proxySnapshot.getPort());
+            if (proxySnapshot.getCountry() != null && !proxySnapshot.getCountry().isBlank()) {
+                proxyText.append(" (").append(proxySnapshot.getCountry()).append(')');
+            }
+            if (proxySnapshot.getRemoteDns()) {
+                proxyText.append(" · Remote DNS");
+            }
+            textParts.add(PlainText.of(proxyText.toString(), ChatFormatting.AQUA));
+            textParts.add(spacer);
+        } else if (proxySnapshot.getBypassed()) {
+            var reason = proxySnapshot.getBypassReason() != null ? proxySnapshot.getBypassReason() : "Direct";
+            textParts.add(PlainText.of("Bypassed (" + reason + ")", ChatFormatting.GOLD));
+            textParts.add(spacer);
+        } else {
+            var socket = PlainText.of(socketAddr, ChatFormatting.RED);
+            textParts.add(socket);
+            textParts.add(spacer);
+        }
 
         var server = PlainText.of(serverAddr, ChatFormatting.GREEN);
         textParts.add(server);
@@ -239,6 +306,61 @@ public abstract class MixinConnectScreen extends MixinScreen implements LoadingS
             socketAddr = "<unknown>";
         }
         return socketAddr;
+    }
+
+}
+
+@Mixin(targets = "net.minecraft.client.gui.screens.ConnectScreen$1")
+abstract class MixinConnectScreenThread {
+
+    @Shadow
+    @Final
+    ServerData val$server;
+
+    @WrapOperation(
+        method = "run",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/client/multiplayer/resolver/ServerNameResolver;resolveAddress(Lnet/minecraft/client/multiplayer/resolver/ServerAddress;)Ljava/util/Optional;"
+        )
+    )
+    private Optional<ResolvedServerAddress> hookRemoteDnsResolve(
+        ServerNameResolver instance,
+        ServerAddress address,
+        Operation<Optional<ResolvedServerAddress>> original
+    ) {
+        if (ProxyManager.INSTANCE.shouldResolveDnsRemotely(this.val$server)) {
+            return Optional.of(
+                ProxyManager.INSTANCE.unresolvedServerAddress(address.getHost(), address.getPort())
+            );
+        }
+        return original.call(instance, address);
+    }
+
+    @WrapOperation(
+        method = "run",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/network/Connection;connect(Ljava/net/InetSocketAddress;Lnet/minecraft/server/network/EventLoopGroupHolder;Lnet/minecraft/network/Connection;)Lio/netty/channel/ChannelFuture;"
+        )
+    )
+    private ChannelFuture hookBedrockBypassConnect(
+        InetSocketAddress address,
+        EventLoopGroupHolder groupHolder,
+        Connection connection,
+        Operation<ChannelFuture> original
+    ) {
+        if (ProxyManager.INSTANCE.evaluateBedrockPolicy(this.val$server)
+            != ProxyManager.BedrockProxyPolicy.BYPASS_BEDROCK) {
+            return original.call(address, groupHolder, connection);
+        }
+
+        ProxyManager.INSTANCE.enterConnectBypass();
+        try {
+            return original.call(address, groupHolder, connection);
+        } finally {
+            ProxyManager.INSTANCE.exitConnectBypass();
+        }
     }
 
 }

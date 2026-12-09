@@ -30,7 +30,7 @@
       "name": "MeteorBounce",
       "operatingSystem": "Windows, macOS, Linux",
       "applicationCategory": "GameApplication",
-      "softwareVersion": "0.43.1",
+      "softwareVersion": "0.43.2",
       "license": "https://www.gnu.org/licenses/gpl-3.0.en.html",
       "url": "https://justadudeinbulgaria.github.io/MeteorBounce/",
       "codeRepository": "https://github.com/justadudeinbulgaria/MeteorBounce",
@@ -244,7 +244,7 @@
                     </svg>
                 </div>
                 <div class="status-copy">
-                    <div id="status-version" class="status-title">v0.43.1 · MC 26.2</div>
+                    <div id="status-version" class="status-title">v0.43.2 · MC 26.2</div>
                     <div id="status-meta" class="status-sub">
                         <span class="verified-dot" aria-hidden="true"></span>
                         <span>Ed25519 Signed · Fabric 0.18.4+ · Java 25</span>
@@ -277,7 +277,7 @@
                         <a
                             id="btn-download"
                             class="main-button"
-                            href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.1/meteorbounce-0.43.1.jar"
+                            href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.2/meteorbounce-0.43.2.jar"
                         >
                             <div class="button-body">
                                 <div class="icon" aria-hidden="true">
@@ -289,7 +289,7 @@
                                 </div>
                                 <div class="label-group">
                                     <div class="title">Download Latest</div>
-                                    <div id="download-subtitle" class="subtitle">v0.43.1 · MC 26.2 · Fabric 0.18.4+ JAR</div>
+                                    <div id="download-subtitle" class="subtitle">v0.43.2 · MC 26.2 · Fabric 0.18.4+ JAR</div>
                                 </div>
                             </div>
                         </a>
@@ -486,12 +486,12 @@
             <aside class="update-slot" aria-label="Latest release highlights and roadmap note">
                 <button type="button" class="highlight-banner" data-open-modal="showcase" data-showcase-index="0">
                     <div class="highlight-badge-row">
-                        <span class="highlight-pill"><span class="verified-dot"></span>NEW IN <span id="banner-version">v0.43.1</span></span>
+                        <span class="highlight-pill"><span class="verified-dot"></span>NEW IN <span id="banner-version">v0.43.2</span></span>
                         <span class="highlight-tag">MC 26.2</span>
                     </div>
-                    <div class="highlight-title">Account-Aware OpSec, Auth Vault &amp; 59 MCP Tools</div>
+                    <div class="highlight-title">ViaFabricPlus, Proxy Manager, Add-ons &amp; Rhino JS</div>
                     <div class="highlight-desc">
-                        Official Vanilla-Blend OpSec + per-account ClickGUI safety notice, two-tier encrypted Server Auth Vault, blind MCP auth, and 59 MCP tools.
+                        Two-way per-server protocol pinning &amp; VFP settings UI, privacy-hardened SOCKS4/5/HTTP Proxy Manager, crash-isolated Meteor/Wurst add-ons, and hot-reloadable Rhino 1.8.0 JS scripts.
                     </div>
                     <div class="highlight-cta">Preview panel screenshot →</div>
                 </button>
@@ -505,7 +505,7 @@
                     <ul class="postit-list">
                         <li><strong>User experience &amp; clarity:</strong> friendlier UI, automatic configurators &amp; overall polish</li>
                         <li><strong>Interconnectivity &amp; interoperability:</strong> tighter cross-module sync &amp; refined Tungsten logic</li>
-                        <li><strong>ViaVersion / ViaFabricPlus:</strong> deeper, smoother multi-version server integration</li>
+                        <li><strong>Split Client:</strong> dual-instance split-screen launcher with tiled windows &amp; companion controls</li>
                     </ul>
                 </div>
             </aside>
@@ -598,12 +598,12 @@
                     <a
                         id="version-pill-link"
                         class="version-pill"
-                        href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/tag/v0.43.1"
+                        href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/tag/v0.43.2"
                         target="_blank"
                         rel="noopener noreferrer"
                     >
                         <span class="version-dot" aria-hidden="true"></span>
-                        <span id="version-pill-text">MeteorBounce v0.43.1</span>
+                        <span id="version-pill-text">MeteorBounce v0.43.2</span>
                     </a>
                     <a
                         class="icon-button"
@@ -722,20 +722,20 @@
                 </div>
                 <div class="feature-grid">
                     <div class="feature-card">
-                        <h3>Account-Aware OpSec &amp; Auth Vault (v0.43.1)</h3>
-                        <p>Passive ServerContext fingerprinting, Official Vanilla-Blend vs. Offline Anti-Tracking OpSec with one-time per-UUID ClickGUI safety notice, two-tier AES-256-GCM Server Auth Vault, default Hardened-AC passive-only lock, plus reversible Active Adaptation and SetbackWatchdog.</p>
+                        <h3>ViaFabricPlus, Proxy Manager &amp; Rhino JS (v0.43.2)</h3>
+                        <p>Active-connection MC 26.2 protocol resolution with per-server pinning, embedded VFP settings &amp; <code>ProtocolCompatGuard</code>, privacy-hardened SOCKS4/5/HTTP Proxy Manager with Remote DNS &amp; fail-closed Bedrock/Auto-Detect guards, crash-isolated Meteor/Wurst add-ons, and hot-reloadable Rhino 1.8.0 JS scripts.</p>
+                    </div>
+                    <div class="feature-card">
+                        <h3>Account-Aware OpSec, Anti-Cheat &amp; Auth Vault</h3>
+                        <p>Passive ServerContext &amp; Anti-Cheat fingerprinting, Official Vanilla-Blend vs. Offline Anti-Tracking OpSec with per-UUID ClickGUI notice, two-tier AES-256-GCM Server Auth Vault, default Hardened-AC lock, reversible Active Adaptation, and SetbackWatchdog.</p>
                     </div>
                     <div class="feature-card">
                         <h3>Unified Tungsten + Baritone + Autopilot</h3>
                         <p>Native C++20 SIMD + Apple Metal 20 Hz MPPI controller &amp; macro A* (ported from UnionClef / Tungsten) driving <code>.b</code> / <code>#</code> Baritone movement, Rules &amp; Safe mode, Nether Elytra Pilot, Boat Pilot, and Cruise Mode across macOS, Linux, and Windows.</p>
                     </div>
                     <div class="feature-card">
-                        <h3>Interconnect &amp; Smart Layer</h3>
-                        <p>97 cross-engine Interconnect families (exclusive or multi-deploy with option sync), live conflict detection across aim, movement, hotbar, timer &amp; keybinds, plus <code>SmartUtility</code>, <code>SmartVisuals</code>, and <code>SmartProfiles</code>.</p>
-                    </div>
-                    <div class="feature-card">
-                        <h3>Autonomy, EnchantPredictor &amp; 59-Tool MCP</h3>
-                        <p>Hierarchical Survival <code>GoalPlanner</code> + SMP chest memory, pure-Kotlin MC 26.2 <code>EnchantPredictor</code>, GrimAC physics parity, Ed25519-verified 23-mod Companion catalog, and a default-OFF 59-tool AI Agent MCP server (<code>-Dmeteorbounce.mcp=...</code>) with blind vault auth and Hardened-AC lock enforcement.</p>
+                        <h3>Interconnect, Autonomy &amp; 59-Tool MCP</h3>
+                        <p>97 cross-engine Interconnect families &amp; <code>SmartProfiles</code>, Survival <code>GoalPlanner</code> + SMP chest memory, MC 26.2 <code>EnchantPredictor</code>, 23-mod Ed25519 Companion catalog, and a default-OFF 59-tool AI Agent MCP server (<code>-Dmeteorbounce.mcp=...</code>) with blind vault auth.</p>
                     </div>
                 </div>
             </div>
@@ -772,12 +772,12 @@
   --pubkey "MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=" \
   --manifest release-manifest.json \
   --sig release-manifest.json.sig \
-  --jar meteorbounce-0.43.1.jar</pre>
+  --jar meteorbounce-0.43.2.jar</pre>
                 </div>
                 <div class="verify-links">
-                    <a id="link-manifest" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.1/release-manifest.json" target="_blank" rel="noopener noreferrer">release-manifest.json</a>
-                    <a id="link-sig" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.1/release-manifest.json.sig" target="_blank" rel="noopener noreferrer">release-manifest.json.sig</a>
-                    <a id="link-sources" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.1/meteorbounce-0.43.1-sources.zip" target="_blank" rel="noopener noreferrer">GPL-3.0 sources.zip</a>
+                    <a id="link-manifest" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.2/release-manifest.json" target="_blank" rel="noopener noreferrer">release-manifest.json</a>
+                    <a id="link-sig" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.2/release-manifest.json.sig" target="_blank" rel="noopener noreferrer">release-manifest.json.sig</a>
+                    <a id="link-sources" href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/download/v0.43.2/meteorbounce-0.43.2-sources.zip" target="_blank" rel="noopener noreferrer">GPL-3.0 sources.zip</a>
                 </div>
             </div>
             <div class="modal-footer">

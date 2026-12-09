@@ -22,6 +22,9 @@ package net.ccbluex.liquidbounce.config.gson.serializer.minecraft
 import com.google.gson.JsonObject
 import com.google.gson.JsonSerializationContext
 import com.google.gson.JsonSerializer
+import net.ccbluex.liquidbounce.utils.client.getServerForcedProtocol
+import net.ccbluex.liquidbounce.utils.client.getServerTranslatingProtocol
+import net.ccbluex.liquidbounce.utils.client.usesViaFabricPlus
 import net.minecraft.SharedConstants
 import net.minecraft.client.multiplayer.ServerData
 import java.lang.reflect.Type
@@ -47,6 +50,24 @@ object ServerInfoSerializer : JsonSerializer<ServerData> {
 
         src.iconBytes?.let {
             addProperty("icon", Base64.getEncoder().encodeToString(it))
+        }
+
+        if (usesViaFabricPlus) {
+            getServerForcedProtocol(src)?.let { forced ->
+                add("forcedProtocol", JsonObject().apply {
+                    addProperty("name", forced.name)
+                    addProperty("version", forced.version)
+                    addProperty("isAutoDetect", forced.isAutoDetect)
+                    addProperty("isBedrock", forced.isBedrock)
+                })
+            }
+            getServerTranslatingProtocol(src)?.let { translating ->
+                add("translatingProtocol", JsonObject().apply {
+                    addProperty("name", translating.name)
+                    addProperty("version", translating.version)
+                    addProperty("isBedrock", translating.isBedrock)
+                })
+            }
         }
     }
 

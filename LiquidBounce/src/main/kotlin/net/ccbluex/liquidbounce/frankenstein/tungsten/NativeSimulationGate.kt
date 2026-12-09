@@ -24,6 +24,7 @@ import net.ccbluex.liquidbounce.features.module.modules.combat.velocity.mode.Vel
 import net.ccbluex.liquidbounce.features.module.modules.movement.ModuleAvoidHazards
 import net.ccbluex.liquidbounce.features.module.modules.player.antivoid.ModuleAntiVoid
 import net.ccbluex.liquidbounce.features.module.modules.player.antivoid.mode.AntiVoidGhostBlockMode
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleProtocolAutoAdapter
 import net.ccbluex.liquidbounce.frankenstein.smart.moduleBaseName
 import net.ccbluex.liquidbounce.frankenstein.tungsten.prediction.PredictionEpoch
 import net.ccbluex.liquidbounce.utils.client.mc
@@ -96,8 +97,9 @@ internal object NativeSimulationGate {
         antiVoidGhostBlockMode: Boolean,
         velocityStrafeMode: Boolean = false,
         excused: Set<String> = emptySet(),
+        protocolPhysicsDivergent: Boolean = false,
     ): Boolean {
-        if (abilitiesFlying) return true
+        if (abilitiesFlying || protocolPhysicsDivergent) return true
         // Modules that mutate movement / shapes only in one mode (VelocityStrafe rewrites PlayerMoveEvent)
         val modeDependent = mapOf(
             "avoidhazards" to avoidHazardsShapeMode,
@@ -130,6 +132,7 @@ internal object NativeSimulationGate {
                 antiVoidGhostBlockMode = ModuleAntiVoid.mode.activeMode === AntiVoidGhostBlockMode,
                 velocityStrafeMode = ModuleVelocity.running && ModuleVelocity.modes.activeMode === VelocityStrafe,
                 excused = excused,
+                protocolPhysicsDivergent = ModuleProtocolAutoAdapter.shouldForceJvmPhysics(),
             )
         }
     }
@@ -169,6 +172,7 @@ internal object NativeSimulationGate {
      */
     fun canUseForPlayer(player: Player, isLocalPlayer: Boolean = player === mc.player): Boolean {
         if (TungstenWorldSync.simulationContext() == 0L) return false
+        if (ModuleProtocolAutoAdapter.shouldForceJvmPhysics()) return false
         if (!isPlayerStateNativelySimulatable(
                 isPassenger = player.isPassenger,
                 isSpectator = player.isSpectator,

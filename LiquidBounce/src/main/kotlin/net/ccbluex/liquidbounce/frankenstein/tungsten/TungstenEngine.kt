@@ -42,7 +42,9 @@ import net.ccbluex.liquidbounce.frankenstein.elytra.ElytraPilot
 import net.ccbluex.liquidbounce.frankenstein.elytra.FlightState
 import net.ccbluex.liquidbounce.frankenstein.elytra.V3
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleHoleSnap
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleProtocolAutoAdapter
 import net.ccbluex.liquidbounce.frankenstein.opsec.OpSecHardenedLock
+import net.ccbluex.liquidbounce.frankenstein.protocol.ProtocolPhysicsCaps
 import net.ccbluex.liquidbounce.frankenstein.smart.ConflictMonitor
 import net.ccbluex.liquidbounce.frankenstein.smart.LeasePriority
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartContext
@@ -240,10 +242,16 @@ internal object TungstenEngine : EventListener {
             if (OpSecHardenedLock.isLocked) return false
             if (!TungstenNative.isAvailable) return false
             if (!runCatching { ModuleBaritone.TungstenSettings.enabled }.getOrDefault(false)) return false
+            if (ModuleProtocolAutoAdapter.shouldYieldTungstenGround()) return false
             if (BoatBaritoneBridge.isPilotControllingInput() || ElytraPilot.active) return false
             val t = standaloneTarget ?: activeTarget ?: return false
             return !t.stationaryInteraction
         }
+
+    internal fun shouldYieldGroundForProtocol(
+        guardEnabled: Boolean,
+        caps: ProtocolPhysicsCaps,
+    ): Boolean = guardEnabled && caps.yieldGroundToBaritone
 
     val isStandaloneActive: Boolean
         get() = standaloneTarget != null && ownsGroundMovement
@@ -859,6 +867,18 @@ internal object TungstenEngine : EventListener {
         ConflictMonitor.leases.releaseOwner(SURVIVAL_LEASE_OWNER)
 
         if (!ModuleBaritone.running || !ModuleBaritone.TungstenSettings.enabled || !TungstenNative.isAvailable) {
+            activeTarget = null
+            clearActivePlan()
+            ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)
+            TungstenExecutor.publishIdleOrYield(
+                TickExecutionDecision(false, ActiveController.NONE, false, false),
+            )
+            safeguard.recordHealthyTick(clientTick)
+            TungstenSurvivalBridge.isSafeguardTripped = false
+            return
+        }
+
+        if (ModuleProtocolAutoAdapter.shouldYieldTungstenGround()) {
             activeTarget = null
             clearActivePlan()
             ConflictMonitor.leases.releaseOwner(AUTONOMY_LEASE_OWNER)

@@ -17,6 +17,8 @@
  * along with LiquidBounce. If not, see <https://www.gnu.org/licenses/>.
  */
 
+@file:Suppress("TooManyFunctions")
+
 package net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game
 
 import com.google.gson.JsonArray
@@ -39,12 +41,17 @@ import net.ccbluex.liquidbounce.event.events.GameTickEvent
 import net.ccbluex.liquidbounce.event.events.ScreenEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.injection.mixins.minecraft.client.option.MixinServerListAccessor
+import net.ccbluex.liquidbounce.integration.interop.badRequest
 import net.ccbluex.liquidbounce.integration.interop.forbidden
 import net.ccbluex.liquidbounce.integration.interop.internalServerError
+import net.ccbluex.liquidbounce.integration.interop.notFound
+import net.ccbluex.liquidbounce.integration.interop.serviceUnavailable
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.ActiveServerList.pingThemAll
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.ActiveServerList.serverList
 import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.utils.client.mc
+import net.ccbluex.liquidbounce.utils.client.setServerForcedProtocol
+import net.ccbluex.liquidbounce.utils.client.usesViaFabricPlus
 import net.ccbluex.liquidbounce.utils.kotlin.Minecraft
 import net.minecraft.SharedConstants
 import net.minecraft.client.gui.screens.ConnectScreen
@@ -107,7 +114,13 @@ private fun Route.postConnect() = post("/connect") {
 
 // PUT /api/v1/client/servers/add
 private fun Route.putAddServer() = put("/add") {
-    data class ServerAddRequest(val name: String, val address: String, val resourcePackPolicy: String? = null)
+    data class ServerAddRequest(
+        val name: String,
+        val address: String,
+        val resourcePackPolicy: String? = null,
+        val forcedProtocolVersion: Int? = null,
+        val forcedProtocolName: String? = null,
+    )
 
     val serverAddRequest = call.receive<ServerAddRequest>()
 
@@ -118,6 +131,15 @@ private fun Route.putAddServer() = put("/add") {
     val serverInfo = ServerData(serverAddRequest.name, serverAddRequest.address, ServerData.Type.OTHER)
     serverAddRequest.resourcePackPolicy?.let {
         serverInfo.resourcePackStatus = ResourcePolicy.fromString(it)?.toMinecraftPolicy() ?: ServerPackStatus.PROMPT
+    }
+    if (usesViaFabricPlus &&
+        (serverAddRequest.forcedProtocolVersion != null || !serverAddRequest.forcedProtocolName.isNullOrBlank())
+    ) {
+        setServerForcedProtocol(
+            serverData = serverInfo,
+            protocolId = serverAddRequest.forcedProtocolVersion,
+            protocolName = serverAddRequest.forcedProtocolName,
+        )
     }
 
     serverList.add(serverInfo, false)
@@ -145,18 +167,81 @@ private fun Route.putEditServer() = put("/edit") {
         val id: Int,
         val name: String,
         val address: String,
-        val resourcePackPolicy: String? = null
+        val resourcePackPolicy: String? = null,
+        val forcedProtocolVersion: Int? = null,
+        val forcedProtocolName: String? = null,
+        val updateForcedProtocol: Boolean = false,
     )
 
     val serverEditRequest = call.receive<ServerEditRequest>()
-    val serverInfo = serverList.get(serverEditRequest.id)
+    val updated = withContext(Dispatchers.Minecraft) {
+        if (serverEditRequest.id !in serverList.servers.indices) {
+            return@withContext false
+        }
+        val serverInfo = serverList.get(serverEditRequest.id)
 
-    serverInfo.name = serverEditRequest.name
-    serverInfo.ip = serverEditRequest.address
-    serverEditRequest.resourcePackPolicy?.let {
-        serverInfo.resourcePackStatus = ResourcePolicy.fromString(it)?.toMinecraftPolicy() ?: ServerPackStatus.PROMPT
+        serverInfo.name = serverEditRequest.name
+        serverInfo.ip = serverEditRequest.address
+        serverEditRequest.resourcePackPolicy?.let {
+            serverInfo.resourcePackStatus = ResourcePolicy.fromString(it)?.toMinecraftPolicy()
+                ?: ServerPackStatus.PROMPT
+        }
+        val pinUpdated = usesViaFabricPlus && (
+            serverEditRequest.updateForcedProtocol ||
+                serverEditRequest.forcedProtocolVersion != null ||
+                serverEditRequest.forcedProtocolName != null
+            )
+        if (pinUpdated) {
+            setServerForcedProtocol(
+                serverData = serverInfo,
+                protocolId = serverEditRequest.forcedProtocolVersion,
+                protocolName = serverEditRequest.forcedProtocolName,
+            )
+        }
+        serverList.save()
+        if (pinUpdated) {
+            serverInfo.setState(ServerData.State.INITIAL)
+            pingThemAll()
+        }
+        true
     }
-    serverList.save()
+    if (!updated) {
+        call.notFound("/servers/edit", "Server id ${serverEditRequest.id} not found")
+    }
+
+    call.respond(io.ktor.http.HttpStatusCode.NoContent)
+}
+
+// PUT /api/v1/client/servers/{id}/protocol
+private fun Route.putServerProtocol() = put("/{id}/protocol") {
+    data class ServerProtocolRequest(
+        val version: Int? = null,
+        val name: String? = null,
+    )
+
+    val id = call.parameters["id"]?.toIntOrNull()
+        ?: call.badRequest("Invalid server id")
+    if (id !in serverList.servers.indices) {
+        call.notFound("/servers/$id/protocol", "Server id $id not found")
+    }
+    if (!usesViaFabricPlus) {
+        call.serviceUnavailable("ViaFabricPlus is not loaded")
+    }
+
+    val request = call.receive<ServerProtocolRequest>()
+    val serverInfo = serverList.get(id)
+    val applied = withContext(Dispatchers.Minecraft) {
+        val ok = setServerForcedProtocol(serverInfo, request.version, request.name)
+        if (ok) {
+            serverList.save()
+            serverInfo.setState(ServerData.State.INITIAL)
+            pingThemAll()
+        }
+        ok
+    }
+    if (!applied) {
+        call.internalServerError("Failed to update pinned protocol for server $id")
+    }
 
     call.respond(io.ktor.http.HttpStatusCode.NoContent)
 }
@@ -372,6 +457,7 @@ internal fun Route.serverListRoutes() = route("/servers") {
     putAddServer()
     deleteServer()
     putEditServer()
+    putServerProtocol()
     postSwapServers()
     postOrderServers()
     postConnect()

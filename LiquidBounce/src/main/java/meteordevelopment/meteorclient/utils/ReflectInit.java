@@ -20,20 +20,39 @@ import org.reflections.util.ConfigurationBuilder;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
 public class ReflectInit {
-    private static final List<Reflections> reflections = new ArrayList<>();
+    private record AddonReflections(MeteorAddon addon, Reflections reflections) {}
+
+    private static final List<AddonReflections> reflections = new CopyOnWriteArrayList<>();
 
     private ReflectInit() {
     }
 
     public static void registerPackages() {
-        List<Reflections> scanned = AddonManager.ADDONS.parallelStream()
-            .map(ReflectInit::scanAddon)
-            .filter(Objects::nonNull)
-            .toList();
-        reflections.addAll(scanned);
+        for (MeteorAddon addon : new ArrayList<>(AddonManager.ADDONS)) {
+            registerPackage(addon);
+        }
+    }
+
+    public static void registerPackage(MeteorAddon addon) {
+        if (addon == null) return;
+        Reflections scanned = scanAddon(addon);
+        if (scanned != null) {
+            reflections.removeIf(entry -> entry.addon() == addon);
+            reflections.add(new AddonReflections(addon, scanned));
+        }
+    }
+
+    public static void unregisterAddon(MeteorAddon addon) {
+        if (addon == null) return;
+        reflections.removeIf(entry -> entry.addon() == addon);
+    }
+
+    public static void resetForTests() {
+        reflections.clear();
     }
 
     private static Reflections scanAddon(MeteorAddon addon) {
@@ -53,7 +72,8 @@ public class ReflectInit {
     }
 
     public static void init(Class<? extends Annotation> annotation) {
-        for (Reflections reflection : reflections) {
+        for (AddonReflections entry : reflections) {
+            Reflections reflection = entry.reflections();
             Set<Method> initTasks;
             try {
                 initTasks = reflection.getMethodsAnnotatedWith(annotation);

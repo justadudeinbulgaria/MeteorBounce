@@ -7,12 +7,14 @@
  */
 package net.ccbluex.liquidbounce.frankenstein.bridge
 
+import net.ccbluex.liquidbounce.config.types.Value
 import net.ccbluex.liquidbounce.config.types.list.Tagged.Companion.asTagged
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleCategories
 import net.ccbluex.liquidbounce.render.engine.type.Color4b
 import net.ccbluex.liquidbounce.utils.client.logger
 import net.wurstclient.Category
+import net.wurstclient.addons.WurstAddonFolderLoader
 import net.wurstclient.hack.Hack
 import net.wurstclient.settings.CheckboxSetting
 import net.wurstclient.settings.ColorSetting
@@ -20,30 +22,39 @@ import net.wurstclient.settings.EnumSetting
 import net.wurstclient.settings.Setting
 import net.wurstclient.settings.SliderSetting
 import net.wurstclient.settings.TextFieldSetting
+import java.util.Locale
 
+@Suppress("TooManyFunctions")
 class WurstHackAdapter(
-    val hack: Hack
+    val hack: Hack,
+    val addonName: String? = WurstAddonFolderLoader.getAddonNameForHack(hack),
 ) : ClientModule(
     name = "${hack.name} - Wurst",
     category = mapCategory(hack.category)
 ) {
 
-    val isCev: Boolean = hack.javaClass.simpleName !in VANILLA_WURST_HACK_CLASSES
+    val isCev: Boolean = addonName == null && hack.javaClass.simpleName !in VANILLA_WURST_HACK_CLASSES
+    private var syncingSetting = false
 
     init {
         this.description = java.util.function.Supplier {
             val base = hack.description.ifBlank { "Wurst Client hack: ${hack.name}" }
-            if (isCev) {
-                "$base [Wurst7-CevAPI by cev]"
-            } else {
-                base
+            when {
+                addonName != null -> "$base [Wurst Add-on: $addonName]"
+                isCev -> "$base [Wurst7-CevAPI by cev]"
+                else -> base
             }
+        }
+
+        val usedNamesLower = HashSet<String>(RESERVED_SETTING_NAMES)
+        for (existing in inner) {
+            usedNamesLower.add(existing.name.lowercase(Locale.ROOT))
         }
 
         // Mirror each Wurst setting into an LB Value. A single broken setting
         // must not take the whole hack adapter down.
         for ((_, setting) in hack.settings) {
-            runCatching { mirrorSetting(setting) }.onFailure {
+            runCatching { mirrorSetting(setting, usedNamesLower) }.onFailure {
                 logger.warn(
                     "[Frankenstein] Skipping broken Wurst setting {} on {}: {}",
                     setting.name, hack.name, it.message
@@ -68,63 +79,31 @@ class WurstHackAdapter(
         }
     }
 
-    @Suppress("LongMethod")
-    private fun mirrorSetting(setting: Setting) {
-        when (setting) {
-            is CheckboxSetting -> {
-                val value = boolean(setting.name, setting.isChecked)
-                value.onChanged { setting.setChecked(it) }
-                if (setting.description.isNotBlank()) {
-                    value.description = java.util.function.Supplier { setting.description }
-                }
-            }
-            is SliderSetting -> {
-                val value = float(
-                    setting.name,
-                    setting.getValue().toFloat(),
-                    setting.getMinimum().toFloat()..setting.getMaximum().toFloat()
+    private fun safeSyncSetting(settingName: String, action: () -> Unit) {
+        if (syncingSetting) return
+        syncingSetting = true
+        try {
+            runCatching(action).onFailure {
+                logger.warn(
+                    "[Frankenstein] Ignoring error syncing Wurst setting '{}' on {}: {}",
+                    settingName,
+                    hack.name,
+                    it.message ?: it.javaClass.simpleName,
                 )
-                value.onChanged { setting.setValue(it.toDouble()) }
-                if (setting.description.isNotBlank()) {
-                    value.description = java.util.function.Supplier { setting.description }
-                }
             }
-            is EnumSetting<*> -> {
-                val values = setting.values
-                val choices = values.map { it.name.asTagged() }.toSet()
-                val defaultTag = setting.getSelected().name.asTagged()
+        } finally {
+            syncingSetting = false
+        }
+    }
 
-                val value = enumChoice(setting.name, defaultTag, choices)
-                value.onChanged { taggedValue ->
-                    // EnumSetting has a String-based setter - no generics needed.
-                    setting.setSelected(taggedValue.tag)
-                    Unit
-                }
-                if (setting.description.isNotBlank()) {
-                    value.description = java.util.function.Supplier { setting.description }
-                }
-            }
-            is ColorSetting -> {
-                val wurstColor = setting.getColor()
-                val value = color(
-                    setting.name,
-                    Color4b(wurstColor.red, wurstColor.green, wurstColor.blue, wurstColor.alpha)
-                )
-                value.onChanged {
-                    setting.setColor(java.awt.Color(it.r, it.g, it.b, it.a))
-                    Unit
-                }
-                if (setting.description.isNotBlank()) {
-                    value.description = java.util.function.Supplier { setting.description }
-                }
-            }
-            is TextFieldSetting -> {
-                val value = text(setting.name, setting.getValue() ?: "")
-                value.onChanged { setting.setValue(it) }
-                if (setting.description.isNotBlank()) {
-                    value.description = java.util.function.Supplier { setting.description }
-                }
-            }
+    private fun mirrorSetting(setting: Setting, usedNamesLower: MutableSet<String>) {
+        val allocName = { MeteorModuleAdapter.resolveUniqueSettingName(null, setting.name, usedNamesLower) }
+        when (setting) {
+            is CheckboxSetting -> mirrorCheckbox(setting, allocName())
+            is SliderSetting -> mirrorSlider(setting, allocName())
+            is EnumSetting<*> -> mirrorEnum(setting, allocName())
+            is ColorSetting -> mirrorColor(setting, allocName())
+            is TextFieldSetting -> mirrorTextField(setting, allocName())
             else -> {
                 // Complex setting types (block lists, book offers, ...) are
                 // left unmirrored, same as in the Meteor adapter.
@@ -136,7 +115,78 @@ class WurstHackAdapter(
         }
     }
 
+    private fun mirrorCheckbox(setting: CheckboxSetting, valueName: String) {
+        val value = boolean(valueName, setting.isChecked)
+        value.onChanged { next ->
+            safeSyncSetting(valueName) { setting.setChecked(next) }
+        }
+        applyDescription(value, setting)
+    }
+
+    private fun mirrorSlider(setting: SliderSetting, valueName: String) {
+        val rawMin = setting.getMinimum().finiteFloatOr(0f)
+        val rawMax = setting.getMaximum().finiteFloatOr(100f)
+        val lo = minOf(rawMin, rawMax)
+        val hi = maxOf(rawMin, rawMax)
+        val initial = setting.getValue().finiteFloatOr(lo).coerceIn(lo, hi)
+        val value = float(valueName, initial, lo..hi)
+        value.onChanged { next ->
+            if (next.isFinite()) {
+                safeSyncSetting(valueName) { setting.setValue(next.toDouble()) }
+            }
+        }
+        applyDescription(value, setting)
+    }
+
+    private fun mirrorEnum(setting: EnumSetting<*>, valueName: String) {
+        val values = setting.values ?: return
+        val selected = setting.getSelected() ?: values.firstOrNull() ?: return
+        val choices = values.mapTo(LinkedHashSet(values.size)) { it.name.asTagged() }
+        if (choices.isEmpty()) return
+        val defaultTag = selected.name.asTagged()
+
+        val value = enumChoice(valueName, defaultTag, choices)
+        value.onChanged { taggedValue ->
+            safeSyncSetting(valueName) {
+                // EnumSetting has a String-based setter - no generics needed.
+                setting.setSelected(taggedValue.tag)
+            }
+        }
+        applyDescription(value, setting)
+    }
+
+    private fun mirrorColor(setting: ColorSetting, valueName: String) {
+        val wurstColor = setting.getColor() ?: java.awt.Color.WHITE
+        val value = color(
+            valueName,
+            Color4b(wurstColor.red, wurstColor.green, wurstColor.blue, wurstColor.alpha),
+        )
+        value.onChanged { next ->
+            safeSyncSetting(valueName) {
+                setting.setColor(java.awt.Color(next.r, next.g, next.b, next.a))
+            }
+        }
+        applyDescription(value, setting)
+    }
+
+    private fun mirrorTextField(setting: TextFieldSetting, valueName: String) {
+        val value = text(valueName, setting.getValue() ?: "")
+        value.onChanged { next ->
+            safeSyncSetting(valueName) { setting.setValue(next) }
+        }
+        applyDescription(value, setting)
+    }
+
+    private fun applyDescription(value: Value<*>, setting: Setting) {
+        val desc = setting.description
+        if (!desc.isNullOrBlank()) {
+            value.description = java.util.function.Supplier { desc }
+        }
+    }
+
     companion object {
+        private val RESERVED_SETTING_NAMES = setOf("enabled", "bind", "hidden")
+
         fun wrap(hack: Hack) {
             val adapter = WurstHackAdapter(hack)
             net.ccbluex.liquidbounce.features.module.ModuleManager.addModule(adapter)

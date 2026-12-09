@@ -33,6 +33,7 @@ import net.ccbluex.liquidbounce.features.module.modules.misc.betterchat.ModuleBe
 import net.ccbluex.liquidbounce.features.module.modules.player.Limit;
 import net.ccbluex.liquidbounce.features.module.modules.player.ModuleAntiExploit;
 import net.ccbluex.liquidbounce.features.module.modules.player.ModuleNoRotateSet;
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleProtocolCompatGuard;
 import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecCounterKind;
 import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecCounters;
 import net.ccbluex.liquidbounce.frankenstein.opsec.defense.OpSecNetworkFilter;
@@ -42,6 +43,7 @@ import net.ccbluex.liquidbounce.utils.client.ServerObserver;
 import net.ccbluex.liquidbounce.utils.kotlin.Priority;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.CommonListenerCookie;
@@ -61,7 +63,6 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyArgs;
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.invoke.arg.Args;
 
@@ -276,15 +277,34 @@ public abstract class MixinClientPacketListener extends ClientCommonPacketListen
         player.setXRot(prevRotation.xRot() + 0.000001f);
     }
 
-    @ModifyVariable(method = "sendChat", at = @At("HEAD"), argsOnly = true, name = "content")
-    private String handleSendMessage(String content) {
+    @WrapMethod(method = "sendChat")
+    private void handleSendMessage(String content, Operation<Void> original) {
         var result = ModuleBetterChat.INSTANCE.modifyMessage(content);
 
         if (DisablerSpigotSpam.INSTANCE.getRunning()) {
-            return DisablerSpigotSpam.INSTANCE.getMessage() + " " + result;
+            result = DisablerSpigotSpam.INSTANCE.getMessage() + " " + result;
         }
 
-        return result;
+        var guarded = ModuleProtocolCompatGuard.INSTANCE.guardOutgoingChat(result);
+        if (guarded == null) {
+            return;
+        }
+
+        original.call(guarded);
+    }
+
+    @Inject(method = "sendCommand", at = @At("HEAD"), cancellable = true)
+    private void protocolCompatGuardSendCommand(String command, CallbackInfo ci) {
+        if (!ModuleProtocolCompatGuard.INSTANCE.guardOutgoingCommand(command)) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "sendUnattendedCommand", at = @At("HEAD"), cancellable = true, require = 0)
+    private void protocolCompatGuardSendUnattendedCommand(String command, @Nullable Screen screen, CallbackInfo ci) {
+        if (!ModuleProtocolCompatGuard.INSTANCE.guardOutgoingCommand(command)) {
+            ci.cancel();
+        }
     }
 
     @WrapWithCondition(

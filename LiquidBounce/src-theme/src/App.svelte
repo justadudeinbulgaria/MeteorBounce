@@ -10,6 +10,7 @@
     import Title from "./routes/menu/title/Title.svelte";
     import Multiplayer from "./routes/menu/multiplayer/Multiplayer.svelte";
     import AltManager from "./routes/menu/altmanager/AltManager.svelte";
+    import ProxyManager from "./routes/menu/proxymanager/ProxyManager.svelte";
     import Singleplayer from "./routes/menu/singleplayer/Singleplayer.svelte";
     import None from "./routes/none/None.svelte";
     import Disconnected from "./routes/menu/disconnected/Disconnected.svelte";
@@ -43,6 +44,7 @@
         "/title": Title,
         "/multiplayer": Multiplayer,
         "/altmanager": AltManager,
+        "/proxymanager": ProxyManager,
         "/singleplayer": Singleplayer,
     };
 

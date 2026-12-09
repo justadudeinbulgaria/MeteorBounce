@@ -409,7 +409,7 @@ export async function setSelectedProtocol(protocol: Protocol) {
         headers: {
             "Content-Type": "application/json"
         },
-        body: JSON.stringify({version: protocol.version})
+        body: JSON.stringify({version: protocol.version, name: protocol.name})
     });
 }
 

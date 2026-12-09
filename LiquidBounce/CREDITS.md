@@ -129,12 +129,18 @@ in the source repository.
 - **License**: MIT
 - **Used for**: the optional native performance HUD in `native/`.
 
+### Mozilla Rhino
+- **Authors**: Mozilla Foundation and Rhino contributors
+- **Repository**: <https://github.com/mozilla/rhino>
+- **License**: MPL-2.0
+- **Used for**: bundled (`include`) sandboxed ES6 JavaScript scripting runtime (`frankenstein/scripts/`) with strict allowlist `ClassShutter`, instruction-budget watchdog, and hot-reloadable user scripts.
+
 ---
 
 ## Bundled libraries
 
 The jar also bundles libraries that keep their own licenses, among them Fabric API and
-Fabric Language Kotlin (Apache-2.0), Meteor's orbit and starscript, and the
+Fabric Language Kotlin (Apache-2.0), Mozilla Rhino (MPL-2.0), Meteor's orbit and starscript, and the
 MCProtocolLib, Adventure and Netty classes that Wurst7-CevAPI ships (MIT / Apache-2.0).
 Their license files are included where the libraries provide them.
 

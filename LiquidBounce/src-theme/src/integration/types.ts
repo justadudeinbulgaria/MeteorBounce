@@ -319,6 +319,17 @@ export interface Server {
     ping: number;
     resourcePackPolicy: string;
     lan?: boolean;
+    forcedProtocol?: {
+        name: string;
+        version: number;
+        isAutoDetect?: boolean;
+        isBedrock?: boolean;
+    } | null;
+    translatingProtocol?: {
+        name: string;
+        version: number;
+        isBedrock?: boolean;
+    } | null;
 }
 
 export interface TextComponent {
@@ -337,6 +348,10 @@ export interface TextComponent {
 export interface Protocol {
     name: string;
     version: number;
+    type?: string;
+    isAutoDetect?: boolean;
+    isBedrock?: boolean;
+    isNative?: boolean;
 }
 
 export interface Account {
@@ -365,14 +380,20 @@ export interface Proxy {
     id: number;
     host: string;
     port: number;
-    type: 'HTTP' | 'SOCKS5';
+    type: 'HTTP' | 'SOCKS4' | 'SOCKS5';
     forwardAuthentication: boolean;
+    resolveDnsRemotely?: boolean;
+    hasCredentials?: boolean;
+    username?: string;
+    lastPingMs?: number | null;
+    bypassed?: boolean;
+    bypassReason?: string | null;
     favorite: boolean;
-    credentials: {
+    credentials?: {
         username: string;
         password: string;
     } | undefined;
-    ipInfo: {
+    ipInfo?: {
         city?: string;
         country?: string;
         ip: string;
@@ -382,6 +403,13 @@ export interface Proxy {
         region?: string;
         timezone?: string;
     } | undefined;
+}
+
+export interface ProxySettings {
+    proxyServerListPings: boolean;
+    allowDirectBedrockBypass: boolean;
+    lookupIpInfo: boolean;
+    probeTarget: string;
 }
 
 export interface GameWindow {

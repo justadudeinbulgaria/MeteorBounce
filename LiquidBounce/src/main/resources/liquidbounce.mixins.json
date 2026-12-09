@@ -6,6 +6,7 @@
   "priority": 1337,
   "mixinPriority": 1337,
   "client": [
+    "authlib.MixinMinecraftClient",
     "authlib.MixinYggdrasilMinecraftSessionService",
     "authlib.MixinYggdrasilMinecraftSessionServiceAccessor",
     "blaze3d.MixinGLX",
@@ -111,6 +112,7 @@
     "minecraft.gui.MixinScreenRectangle",
     "minecraft.gui.MixinSubtitleOverlay",
     "minecraft.gui.custom.MixinConnectScreen",
+    "minecraft.gui.custom.MixinConnectScreenThread",
     "minecraft.gui.custom.MixinDisconnectedScreen",
     "minecraft.gui.custom.MixinGenericMessageScreen",
     "minecraft.gui.custom.MixinLevelLoadingScreen",
@@ -124,6 +126,7 @@
     "minecraft.item.MixinItemInHandRenderer",
     "minecraft.item.MixinItemStack",
     "minecraft.item.MixinTridentItem",
+    "minecraft.multiplayer.MixinServerStatusPinger",
     "minecraft.network.MixinAddressCheck",
     "minecraft.network.MixinClientboundRemoveEntitiesPacket",
     "minecraft.network.MixinClientConfigurationPacketListenerImpl",

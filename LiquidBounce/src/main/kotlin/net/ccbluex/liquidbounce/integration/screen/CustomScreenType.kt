@@ -27,6 +27,7 @@ import net.ccbluex.liquidbounce.integration.screen.impl.CustomStandaloneMinecraf
 import net.ccbluex.liquidbounce.integration.screen.impl.InternetExplorerScreen
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.client.openVfpProtocolSelection
+import net.ccbluex.liquidbounce.utils.client.openVfpSettings
 import net.minecraft.client.gui.screens.ConnectScreen
 import net.minecraft.client.gui.screens.DisconnectedScreen
 import net.minecraft.client.gui.screens.GenericMessageScreen
@@ -65,6 +66,7 @@ enum class CustomScreenType(
     HUD("hud", isInGame = true),
     CLICK_GUI("clickgui"),
     ALT_MANAGER("altmanager"),
+    PROXY_MANAGER("proxymanager"),
     BASIC_MENU("basicmenu"),
     BARITONE("baritone"),
 
@@ -154,6 +156,11 @@ enum class CustomScreenType(
     VIAFABRICPLUS_PROTOCOL_SELECTION("viafabricplus_protocol_selection",
         recognizer = { CompanionModIntegrations.isViaFabricPlusProtocolScreenClassName(it::class.java.name) },
         open = ::openVfpProtocolSelection
+    ),
+
+    VIAFABRICPLUS_SETTINGS("viafabricplus_settings",
+        recognizer = { CompanionModIntegrations.isViaFabricPlusSettingsScreenClassName(it::class.java.name) },
+        open = ::openVfpSettings
     ),
 
     BROWSER("browser",

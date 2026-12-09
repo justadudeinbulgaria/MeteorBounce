@@ -38,9 +38,13 @@ import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatScorer
 import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatSignals
 import net.ccbluex.liquidbounce.frankenstein.anticheat.PingSample
 import net.ccbluex.liquidbounce.frankenstein.anticheat.SetbackHint
+import net.ccbluex.liquidbounce.features.misc.proxy.ProxyManager
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleProtocolAutoAdapter
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.OpSecStatusFeed
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.PassiveFingerprintAnalyzer
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.PingStreamAnalysis
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ProtocolSessionSnapshot
+import net.ccbluex.liquidbounce.frankenstein.opsec.context.ProxySessionSnapshot
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerContextSnapshot
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerPosture
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.ServerSoftware
@@ -1028,14 +1032,24 @@ private class ServerContextTracker(private val lock: Any) {
             elapsedSinceLoginMs = elapsedMs,
             lockOnHardenedAc = feed.lockOnHardenedAc
         )
+        val protocolSnapshot = runCatching {
+            ModuleProtocolAutoAdapter.activeProtocolSnapshot()
+        }.getOrDefault(ProtocolSessionSnapshot())
+        val proxySnapshot = runCatching {
+            ProxyManager.sessionSnapshot()
+        }.getOrDefault(ProxySessionSnapshot())
+        val effectiveSpoofSuspected = spoofSuspected &&
+            !ModuleProtocolAutoAdapter.shouldSuppressLegacyOpSecWarnings(protocolSnapshot)
         val snapshot = assembleSnapshot(
             state = state,
             software = software,
-            spoofSuspected = spoofSuspected,
+            spoofSuspected = effectiveSpoofSuspected,
             pingAnalysis = pingAnalysis,
             detectedAcName = detectedAcName,
             posture = posture,
             feed = feed,
+            protocol = protocolSnapshot,
+            proxy = proxySnapshot,
             nowMs = nowMs
         )
         return GeneratedContextSnapshot(generation = state.generation, snapshot = snapshot)
@@ -1129,6 +1143,8 @@ private class ServerContextTracker(private val lock: Any) {
         detectedAcName: String?,
         posture: ServerPosture,
         feed: OpSecStatusFeed,
+        protocol: ProtocolSessionSnapshot,
+        proxy: ProxySessionSnapshot,
         nowMs: Long
     ): ServerContextSnapshot = ServerContextSnapshot(
         endpointKey = state.endpointKey,
@@ -1155,6 +1171,8 @@ private class ServerContextTracker(private val lock: Any) {
         officialAccount = feed.officialAccount,
         accountProfile = feed.accountProfile,
         blockedProbes = feed.counters,
+        protocol = protocol,
+        proxy = proxy,
         capturedAtMs = nowMs
     )
 

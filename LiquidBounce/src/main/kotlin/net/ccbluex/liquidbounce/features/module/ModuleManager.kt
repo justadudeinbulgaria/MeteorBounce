@@ -66,6 +66,8 @@ import net.ccbluex.liquidbounce.frankenstein.modules.ModuleGoalPlanner
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleHoleSnap
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleJesus
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleOpSec
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleProtocolAutoAdapter
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleProtocolCompatGuard
 import net.ccbluex.liquidbounce.frankenstein.modules.ModulePistonAura
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleThunderCrystal
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleSmartProfiles
@@ -773,6 +775,8 @@ object ModuleManager : EventListener, Collection<ClientModule> by modules {
             ModuleEnchantPredictor,
             ModuleGoalPlanner,
             ModuleOpSec,
+            ModuleProtocolAutoAdapter,
+            ModuleProtocolCompatGuard,
             ModuleBaritone,
 
             // ThunderHack-Recode HvH and PvP modules & optimizations

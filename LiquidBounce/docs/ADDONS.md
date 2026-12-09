@@ -1,17 +1,39 @@
-# Add-ons
+# Add-ons & Scripts
 
-MeteorBounce loads two kinds of add-ons. Both are picked up when the game starts, so restart
-after adding or removing one. `.mb addons` lists what is loaded.
+MeteorBounce loads three kinds of JAR add-ons at startup (restart after adding or removing a jar),
+plus lightweight hot-reloadable JavaScript scripts that reload without restarting. Run `.mb addons`
+in chat or query `GET /api/v1/client/addons` to inspect loaded add-ons and any isolated load
+failures.
 
 | Kind | Where to put the jar | Recognised by |
 |---|---|---|
 | LiquidBounce add-on | `.minecraft/mods/` | a `liquidbounce` entrypoint in `fabric.mod.json` |
 | Meteor add-on | `.minecraft/mods/` or `.minecraft/meteor-addons/` | a `meteor` entrypoint in `fabric.mod.json` |
+| Wurst add-on | `.minecraft/mods/` or `.minecraft/wurst-addons/` | a `wurst` entrypoint in `fabric.mod.json` |
 
-Wurst has no add-on system.
+MeteorBounce declares `"provides": ["meteor-client", "wurst"]` in its `fabric.mod.json`, so
+standard Fabric Meteor and Wurst add-ons that declare `"depends": { "meteor-client": "*" }` or
+`"depends": { "wurst": "*" }` can be dropped directly into `.minecraft/mods/`. The dedicated
+`meteor-addons/` and `wurst-addons/` folders remain available when you want to keep add-ons out of
+`mods/`. If the same add-on jar is present in both `mods/` and a folder directory, MeteorBounce
+deduplicates it by mod `id` and entrypoint class name so it never loads twice.
 
 Add-ons run with the same access as the client itself. Only install add-ons whose source you
 trust.
+
+## Crash isolation & Kotlin `object` entrypoints
+
+- **Per-addon crash isolation:** Meteor and Wurst add-on discovery, entrypoint instantiation,
+  event-bus registration, reflection scanning, category registration, and `onInitialize()` are
+  isolated per add-on. A broken or outdated add-on cannot take down built-in modules or sibling
+  add-ons; its failure stage and error message are recorded and surfaced in `.mb addons` and
+  `GET /api/v1/client/addons`.
+- **Relaxed author metadata:** Meteor and Wurst add-ons whose `fabric.mod.json` omits `authors`
+  (or leaves it empty) default to `["Unknown"]` instead of aborting startup.
+- **Kotlin `object` entrypoints:** Both `meteor-addons/` and `wurst-addons/` folder loaders
+  automatically instantiate Kotlin `object` singletons (via their static `INSTANCE` field) as
+  well as standard Java/Kotlin no-arg constructors, alongside Fabric's `"adapter": "kotlin"` for
+  jars in `mods/`.
 
 ## LiquidBounce add-ons
 
@@ -30,7 +52,7 @@ cd ../examples/liquidbounce-addon
 cp build/libs/example-addon-1.0.0.jar ~/.minecraft/mods/
 ```
 
-To compile against a jar somewhere else: `./gradlew build -PmeteorbounceJar=/path/to/meteorbounce-0.43.1.jar`.
+To compile against a jar somewhere else: `./gradlew build -PmeteorbounceJar=/path/to/meteorbounce-0.43.2.jar`.
 
 What an add-on needs:
 
@@ -78,9 +100,36 @@ add-ons are unaffected: the marketplace only manages jars it downloaded itself (
 Meteor add-ons run inside the Meteor sandbox: their modules are adapted into the ClickGUI
 like the built-in Meteor modules (suffixed `- Meteor`), and their settings are mirrored.
 
-Put the jar in `mods/` or in `meteor-addons/` next to it. The `meteor-addons/` folder lets
-you keep Meteor add-ons out of `mods/`, which matters for add-ons that would otherwise try to
-load alongside a real Meteor Client.
+- **Placement:** Put the jar in `.minecraft/mods/` (supported directly via `"provides": ["meteor-client"]`)
+  or in `.minecraft/meteor-addons/`. Both Java classes and Kotlin `object` entrypoints are supported.
+- **Custom categories:** Modules placed in a custom Meteor `Category` get their own dynamically
+  registered ClickGUI category (`Meteor: <Category>`) instead of being folded into `Misc - Meteor`.
+- **Setting mirroring:** In addition to booleans, numbers, strings, enums, and colors, the adapter
+  mirrors `StringListSetting`, `BlockPosSetting` (`x,y,z` validated text input), `KeybindSetting`,
+  `ItemListSetting`, `BlockListSetting`, and `EntityTypeListSetting`.
+- **Sandbox limits:** Meteor's GUI, HUD, commands and mixins are not loaded in the sandbox, so
+  add-ons that depend on those parts will be missing those features; modules and settings work,
+  and per-addon crash isolation prevents a broken add-on from disrupting the sandbox.
 
-Meteor's GUI, HUD, commands and mixins are not loaded in the sandbox, so add-ons that depend
-on those parts will be missing those features or fail to load; modules and settings work.
+## Wurst add-ons
+
+Wurst add-ons extend `net.wurstclient.addons.WurstAddon` and expose a `wurst` entrypoint in
+`fabric.mod.json`.
+
+- **Placement:** Put the jar in `.minecraft/mods/` (supported directly via `"provides": ["wurst"]`)
+  or in `.minecraft/wurst-addons/` (created automatically on first launch).
+- **Entrypoints:** `entrypoints.wurst` accepts a string, an array of strings, or an array of
+  `{ "value": "..." }` objects, and supports both no-arg constructors and Kotlin `object`
+  `INSTANCE` singletons.
+- **ClickGUI attribution:** Hacks registered by Wurst add-ons are adapted into the ClickGUI
+  (suffixed `- Wurst`) and tagged `[Wurst Add-on: <Addon Name>]` instead of being misattributed
+  to `[Wurst7-CevAPI by cev]`.
+- **Inspection:** Loaded Wurst add-ons and any isolated folder/init failures appear in `.mb addons`
+  and `GET /api/v1/client/addons`.
+
+## Lightweight JS scripts (`scripts/`)
+
+For small modules, chat commands, or quick automations that do not need a compiled Fabric JAR,
+place `.js` files in `.minecraft/LiquidBounce/scripts/`. Scripts run in a sandboxed,
+hot-reloadable JavaScript runtime (managed via `.mb scripts` and the ClickGUI Scripts card) and
+reload live without restarting Minecraft.

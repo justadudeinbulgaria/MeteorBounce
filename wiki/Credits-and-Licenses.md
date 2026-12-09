@@ -20,6 +20,7 @@ MeteorBounce is distributed under the **GNU General Public License v3.0 (GPL-3.0
 | **GrimAC** | GrimAnticheat & contributors | GPL-3.0 | [GrimAnticheat/Grim](https://github.com/GrimAnticheat/Grim) | MC 26.2 movement, collision, boat, elytra & 65,536-entry `ModernVanillaMath` physics parity adapted into `native/src/tungsten/` & Apple Metal kernels |
 | **oxidized-mc/physics** | Dogukan Metan & contributors | MIT | [oxidized-mc/physics](https://github.com/oxidized-mc/physics) | Block speed-factor (`slow_blocks.rs`) and movement/collision parity reference in `native/src/tungsten/PlayerPhysics.cpp` |
 | **MCEF** | CinemaMod, CCBlueX & contributors | LGPL-3.0 | [CCBlueX/mcef](https://github.com/CCBlueX/mcef) | Embedded Chromium browser backend powering the Svelte 5 ClickGUI & WebHUD |
+| **Mozilla Rhino** (`1.8.0`) | Mozilla Foundation & contributors | MPL-2.0 | [mozilla/rhino](https://github.com/mozilla/rhino) | Bundled sandboxed ES6 JavaScript scripting engine with strict allowlist `ClassShutter` and watchdog |
 | **Dear ImGui** | Omar Cornut & contributors | MIT | [ocornut/imgui](https://github.com/ocornut/imgui) | Vendored in `native/` for optional native performance telemetry HUD |
 | **Fabric** | FabricMC | Apache-2.0 | [fabricmc.net](https://fabricmc.net) | Fabric Loader, Fabric API, Fabric Language Kotlin |
 

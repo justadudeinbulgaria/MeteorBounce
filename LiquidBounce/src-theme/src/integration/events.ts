@@ -49,6 +49,7 @@ export interface EventMap {
     accountManagerAddition: AccountManagerAdditionEvent;
     accountManagerRemoval: AccountManagerRemovalEvent;
     proxyCheckResult: ProxyCheckResultEvent;
+    protocolVersionChange: ProtocolVersionChangeEvent;
     virtualScreen: VirtualScreenEvent;
     loadingState: LoadingStateEvent;
     mcpStateChange: McpStateChangeEvent;
@@ -216,6 +217,13 @@ export interface PlayerInventory {
 export interface ProxyCheckResultEvent {
     proxy: Proxy | null;
     error: string | null;
+    checked?: boolean;
+}
+
+export interface ProtocolVersionChangeEvent {
+    oldVersion: string;
+    newVersion: string;
+    protocolId: number;
 }
 
 export interface SpaceSeperatedNamesChangeEvent {

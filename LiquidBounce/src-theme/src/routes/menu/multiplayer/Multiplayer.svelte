@@ -12,6 +12,7 @@
         browse,
         connectToServer,
         getClientInfo,
+        getCurrentProxy,
         getLanServers,
         getModule,
         getProtocols,
@@ -25,7 +26,8 @@
         setSelectedProtocol,
         setSpooferSettings
     } from "../../../integration/rest";
-    import type {ClientInfo, ConfigurableSetting, Protocol, Server} from "../../../integration/types";
+    import type {ClientInfo, ConfigurableSetting, Protocol, Proxy, Server} from "../../../integration/types";
+    import {formatServerPinBadge} from "../../clickgui/tabs/viafabricplus_helpers";
     import {listen} from "../../../integration/ws";
     import TextComponent from "../common/TextComponent.svelte";
     import MenuListItemTag from "../common/menulist/MenuListItemTag.svelte";
@@ -67,10 +69,17 @@
     let lanServers: Server[] = [];
     let renderedServers: Server[] = [];
     let protocols: Protocol[] = [];
+    let activeProxy: Proxy | null = null;
     let selectedProtocol: Protocol = {
         name: "",
         version: -1
     };
+
+    $: proxyChipLabel = !activeProxy
+        ? "Proxy: Direct"
+        : activeProxy.bypassed
+            ? `Proxy: Bypassed (${activeProxy.bypassReason || "Direct"})`
+            : `Proxy: ${activeProxy.type} · ${activeProxy.host}:${activeProxy.port}`;
 
     let lanPollInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -83,6 +92,7 @@
         renderedServers = [...servers, ...lanServers];
         protocols = await getProtocols();
         selectedProtocol = await getSelectedProtocol();
+        activeProxy = await getCurrentProxy().catch(() => null);
 
         // Poll for LAN servers every 3 seconds
         lanPollInterval = setInterval(refreshLanServers, 3000);
@@ -96,6 +106,7 @@
                 clone.id = s.id;
                 clone.name = s.name;
                 clone.resourcePackPolicy = s.resourcePackPolicy;
+                clone.forcedProtocol = server.forcedProtocol ?? s.forcedProtocol;
                 return clone;
             } else {
                 return s;
@@ -157,6 +168,7 @@
         await trackUiTask("SWITCHING VERSION", async () => {
             await setSelectedProtocol(p);
             selectedProtocol = await getSelectedProtocol();
+            await refreshServers(false);
         }, "VERSION SET", "signal");
     }
 
@@ -192,12 +204,14 @@
     }
 </script>
 
-<AddServerModal bind:visible={addServerModalVisible} on:serverAdd={() => refreshServers(true)}/>
+<AddServerModal bind:visible={addServerModalVisible} protocols={clientInfo?.viaFabricPlus ? protocols : []} on:serverAdd={() => refreshServers(true)}/>
 
 {#if currentEditServer}
     <EditServerModal bind:visible={editServerModalVisible} address={currentEditServer.address}
                      name={currentEditServer.name} on:serverEdit={() => refreshServers(true)} id={currentEditServer.id}
-                     resourcePackPolicy={currentEditServer.resourcePackPolicy}/>
+                     resourcePackPolicy={currentEditServer.resourcePackPolicy}
+                     protocols={clientInfo?.viaFabricPlus ? protocols : []}
+                     forcedProtocol={currentEditServer.forcedProtocol ?? null}/>
 {/if}
 
 <DirectConnectModal bind:visible={directConnectModalVisible}/>
@@ -215,9 +229,12 @@
         <SingleSelect title="Version" value={selectedProtocol.name} options={protocols.map(p => p.name)}
                       on:change={changeProtocolVersion}/>
         <ButtonSetting title="ViaFabricPlus" on:click={() => openScreen("viafabricplus_protocol_selection")}/>
+        <ButtonSetting title="VFP Settings" on:click={() => openScreen("viafabricplus_settings")}/>
     {:else}
         <ButtonSetting title="Install ViaFabricPlus" on:click={() => browse("VIAFABRICPLUS")}/>
     {/if}
+    <Divider/>
+    <ButtonSetting title={proxyChipLabel} on:click={() => openScreen("proxymanager")}/>
 </OptionBar>
 
 <MenuList sortable={renderedServers.length === servers.length && lanServers.length === 0} elementCount={servers.length}
@@ -237,6 +254,9 @@
             <svelte:fragment slot="tag">
                 {#if server.lan}
                     <MenuListItemTag text="LAN"/>
+                {/if}
+                {#if formatServerPinBadge(server.forcedProtocol ?? null)}
+                    <MenuListItemTag text={formatServerPinBadge(server.forcedProtocol ?? null) ?? ""}/>
                 {/if}
                 {#if server.ping > 0}
                     <MenuListItemTag text="{server.players.online}/{server.players.max} Players"/>

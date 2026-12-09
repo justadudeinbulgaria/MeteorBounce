@@ -21,6 +21,7 @@ package net.ccbluex.liquidbounce.features.command.commands.client
 
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.BoolArgumentType
+import com.mojang.brigadier.arguments.StringArgumentType
 import meteordevelopment.meteorclient.addons.AddonManager
 import meteordevelopment.meteorclient.systems.modules.Modules
 import net.ccbluex.liquidbounce.features.command.CommandRegistrar
@@ -48,6 +49,8 @@ import net.ccbluex.liquidbounce.frankenstein.interconnect.InterconnectManager
 import net.ccbluex.liquidbounce.frankenstein.modules.GhostFlight
 import net.ccbluex.liquidbounce.frankenstein.modules.GhostKillAura
 import net.ccbluex.liquidbounce.frankenstein.modules.OpSecCommandRegistrar
+import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptManager
+import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptState
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartReports
 import net.ccbluex.liquidbounce.integration.backend.isBrowserDisabled
 import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
@@ -170,6 +173,60 @@ object CommandMeteorBounce : CommandRegistrar {
                 exec {
                     reportAddons()
                     1
+                }
+            }
+            literal("scripts", aliases = listOf("script", "js")) {
+                exec {
+                    reportScripts()
+                    1
+                }
+                literal("reload") {
+                    exec {
+                        val snap = ScriptManager.reloadAll()
+                        val loaded = snap.scripts.count { it.state == ScriptState.LOADED }
+                        say(regular("Reloaded scripts: ").append(variable("$loaded/${snap.scripts.size} loaded")))
+                        1
+                    }
+                }
+                literal("example") {
+                    exec {
+                        val snap = ScriptManager.createStarterScript()
+                        say(regular("Created starter script in ").append(variable(snap.scriptsDir)))
+                        1
+                    }
+                }
+                literal("enable") {
+                    argument("name", ClientStringArgumentType.word()) { nameArg ->
+                        exec { ctx ->
+                            val target = ctx.get(nameArg)
+                            ScriptManager.setScriptEnabled(target, true)
+                            say(regular("Enabled script ").append(variable(target)))
+                            1
+                        }
+                    }
+                }
+                literal("disable") {
+                    argument("name", ClientStringArgumentType.word()) { nameArg ->
+                        exec { ctx ->
+                            val target = ctx.get(nameArg)
+                            ScriptManager.setScriptEnabled(target, false)
+                            say(regular("Disabled script ").append(variable(target)))
+                            1
+                        }
+                    }
+                }
+                literal("run") {
+                    argument("invocation", StringArgumentType.greedyString()) { invocationArg ->
+                        exec { ctx ->
+                            val tokens = ctx.get(invocationArg).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                            if (tokens.isEmpty()) {
+                                say(warning("Usage: .mb scripts run <command> [args...]"))
+                            } else {
+                                runScriptCommand(tokens.first(), tokens.drop(1))
+                            }
+                            1
+                        }
+                    }
                 }
             }
             literal("mods", aliases = listOf("companions", "companion")) {
@@ -364,24 +421,68 @@ object CommandMeteorBounce : CommandRegistrar {
         say(regular("Three clients, one jar.").withStyle(ChatFormatting.ITALIC))
     }
 
+    @Suppress("CognitiveComplexMethod")
     private fun reportAddons() {
-        val liquidBounce = AddonInventory.liquidBounceAddons()
-        val meteor = AddonInventory.meteorAddons()
+        val snap = AddonInventory.snapshot()
         say(regular("=== Add-ons ==="))
-        say(regular("LiquidBounce add-ons (${liquidBounce.size}): ").append(regular("jars with a 'liquidbounce' entrypoint in mods/")))
-        for (addon in liquidBounce) {
+        say(regular("LiquidBounce add-ons (${snap.liquidbounce.size}): ").append(regular("jars with a 'liquidbounce' entrypoint in mods/")))
+        for (addon in snap.liquidbounce) {
             val color = if (addon.state == "LOADED") ChatFormatting.GREEN else ChatFormatting.RED
             say(variable("  ${addon.name} ${addon.detail} ").append(regular("[${addon.state}]").withStyle(color)))
         }
-        say(regular("Meteor add-ons (${meteor.size}): ").append(regular("jars with a 'meteor' entrypoint in mods/ or meteor-addons/")))
-        for (addon in meteor) {
+        say(regular("Meteor add-ons (${snap.meteor.size}): ").append(regular("jars with a 'meteor' entrypoint in mods/ or meteor-addons/")))
+        for (addon in snap.meteor) {
             say(variable("  ${addon.name}").append(regular(if (addon.detail.isEmpty()) "" else " by ${addon.detail}")))
         }
-        AddonInventory.baritone()?.let { baritone ->
+        say(regular("Wurst add-ons (${snap.wurst.size}): ").append(regular("jars with a 'wurst' entrypoint in mods/ or wurst-addons/")))
+        for (addon in snap.wurst) {
+            say(variable("  ${addon.name}").append(regular(if (addon.detail.isEmpty()) "" else " (${addon.detail})")))
+        }
+        snap.baritone?.let { baritone ->
             say(regular("Baritone: ").append(variable("${baritone.name} ${baritone.detail} ")).append(regular("[${baritone.state}]")))
         }
-        if (liquidBounce.isEmpty() && meteor.isEmpty()) {
+        if (snap.failed.isNotEmpty()) {
+            say(warning("Isolated add-on failures (${snap.failed.size}):"))
+            for (failure in snap.failed) {
+                say(regular("  [${failure.ecosystem}] ${failure.name} (${failure.stage}): ${failure.error}").withStyle(ChatFormatting.RED))
+            }
+        }
+        if (snap.liquidbounce.isEmpty() && snap.meteor.isEmpty() && snap.wurst.isEmpty() && snap.failed.isEmpty()) {
             say(warning("No add-ons loaded. Add-ons are picked up at start, so restart after adding one."))
+        }
+    }
+
+    private fun reportScripts() {
+        val snap = ScriptManager.snapshot()
+        say(regular("=== Rhino JS Scripts ==="))
+        say(regular("Directory: ").append(variable(snap.scriptsDir))
+            .append(regular(if (snap.watchActive) " [Hot-Reload ON]" else " [Watcher OFF]")))
+        if (snap.scripts.isEmpty()) {
+            say(warning("No scripts found. Run '.mb scripts example' to generate a starter script."))
+            return
+        }
+        for (script in snap.scripts) {
+            val color = when (script.state) {
+                ScriptState.LOADED -> ChatFormatting.GREEN
+                ScriptState.DISABLED -> ChatFormatting.GRAY
+                ScriptState.ERROR -> ChatFormatting.RED
+            }
+            val summary = " (${script.moduleNames.size} mod, ${script.commandNames.size} cmd)"
+            say(variable("  ${script.name}").append(regular(summary)).append(regular(" [${script.state}]").withStyle(color)))
+            script.error?.let { err ->
+                say(regular("    error: $err").withStyle(ChatFormatting.RED))
+            }
+        }
+    }
+
+    private fun runScriptCommand(cmdName: String, args: List<String>) {
+        val result = ScriptManager.executeScriptCommand(cmdName, args)
+        if (!result.found) {
+            say(warning("Unknown script command '$cmdName'. Use '.mb scripts' to inspect loaded scripts."))
+        } else if (!result.success) {
+            say(markAsError(result.message ?: "Script command '$cmdName' failed."))
+        } else if (!result.message.isNullOrBlank()) {
+            say(regular(result.message))
         }
     }
 

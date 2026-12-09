@@ -20,6 +20,15 @@ from playwright.sync_api import sync_playwright
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS_DIR = REPO_ROOT / "docs"
+GRADLE_PROPS = REPO_ROOT / "LiquidBounce" / "gradle.properties"
+CURRENT_VERSION = next(
+    (
+        line.split("=", 1)[1].strip()
+        for line in GRADLE_PROPS.read_text(encoding="utf-8").splitlines()
+        if line.startswith("mod_version=")
+    ),
+    "0.43.2",
+) if GRADLE_PROPS.exists() else "0.43.2"
 SHOTS_DIR = Path(
     os.environ.get("MB_SITE_SHOTS_DIR", str(REPO_ROOT / "scripts" / "artifacts" / "site-verify"))
 )
@@ -304,8 +313,11 @@ def main() -> int:
             feat_modal.wait_for(state="visible", timeout=3000)
             feat_text = feat_modal.inner_text()
             check(
-                "Anti-Cheat" in feat_text and "Tungsten" in feat_text and "51" in feat_text,
-                "Engines & Features modal highlights Anti-Cheat, Tungsten, and 51-tool MCP",
+                "Anti-Cheat" in feat_text
+                and "Tungsten" in feat_text
+                and "59" in feat_text
+                and "ViaFabricPlus" in feat_text,
+                "Engines & Features modal highlights Anti-Cheat, Tungsten, ViaFabricPlus, and 59-tool MCP",
             )
             page.keyboard.press("Escape")
             feat_modal.wait_for(state="hidden", timeout=3000)
@@ -367,8 +379,8 @@ def main() -> int:
                 f"pointerEvents={overlay_pe}",
             )
             check(
-                "0.43.0" in dl_fallback and "v0.43.0" in pill_fallback and len(err_403) == 0,
-                "GitHub API 403 falls back cleanly to v0.43.0 with zero page errors",
+                CURRENT_VERSION in dl_fallback and f"v{CURRENT_VERSION}" in pill_fallback and len(err_403) == 0,
+                f"GitHub API 403 falls back cleanly to v{CURRENT_VERSION} with zero page errors",
                 f"href={dl_fallback}, pill={pill_fallback!r}, errs={err_403}",
             )
             ctx_403.close()

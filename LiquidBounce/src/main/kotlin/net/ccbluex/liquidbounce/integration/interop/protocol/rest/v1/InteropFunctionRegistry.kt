@@ -22,6 +22,7 @@ package net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.accountRoutes
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.addonRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.antiCheatRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.bridgeRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.baritoneRoutes
@@ -35,7 +36,9 @@ import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.loca
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.marketplaceRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.mcpControlRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.moduleRoutes
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.proxyRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.screenRoutes
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.scriptRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.sessionRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.spooferRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.themeRoutes
@@ -65,6 +68,9 @@ internal fun Route.registerInteropFunctions() = route("/api/v1/client") {
     componentRoutes()
     sessionRoutes()
     accountRoutes()
+    proxyRoutes()
+    addonRoutes()
+    scriptRoutes()
     browserRoutes()
     protocolRoutes()
     reconnectRoutes()

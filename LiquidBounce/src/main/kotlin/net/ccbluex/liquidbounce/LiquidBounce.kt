@@ -47,6 +47,7 @@ import net.ccbluex.liquidbounce.event.events.ClientStartEvent
 import net.ccbluex.liquidbounce.event.events.ScreenEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.account.AccountManager
+import net.ccbluex.liquidbounce.features.misc.proxy.ProxyManager
 import net.ccbluex.liquidbounce.features.blink.BlinkManager
 import net.ccbluex.liquidbounce.features.command.CommandManager
 import net.ccbluex.liquidbounce.features.cosmetic.ClientAccountManager
@@ -65,6 +66,9 @@ import net.ccbluex.liquidbounce.frankenstein.anticheat.AntiCheatService
 import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
 import net.ccbluex.liquidbounce.frankenstein.goals.planner.ChestMemoryStore
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleOpSec
+import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptManager
+import net.ccbluex.liquidbounce.utils.client.isServerAutoDetect
+import net.ccbluex.liquidbounce.utils.client.isServerBedrock
 import net.ccbluex.liquidbounce.integration.audio.MenuMusicManager
 import net.ccbluex.liquidbounce.integration.backend.BrowserBackendManager
 import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
@@ -249,6 +253,7 @@ object LiquidBounce : EventListener {
 
         // Load all configurations
         ConfigSystem.loadAll()
+        ScriptManager.init()
         AddonManager.notifyStarted()
 
         isInitialized = true
@@ -295,6 +300,10 @@ object LiquidBounce : EventListener {
         ConfigSystem.root(ConfigTracker)
         PostRotationExecutor
         ServerObserver
+        ProxyManager.ensureRegistered()
+        ProxyManager.bedrockTargetDetector = { serverData -> isServerBedrock(serverData) }
+        ProxyManager.autoDetectTargetDetector = { serverData -> isServerAutoDetect(serverData) }
+        ProxyManager.onProxyChanged = { ServerObserver.refreshServerContext() }
         ModuleOpSec.installBridges()
         AntiCheatService.ensureInitialized()
         McpChatHistory
@@ -420,6 +429,7 @@ object LiquidBounce : EventListener {
         logger.info("Shutting down client...")
 
         // Unregister all event listener and stop all running tasks
+        ScriptManager.shutdown()
         ChunkScanner.stopThread()
         FontManager.closeGlyphManager()
         EventManager.unregisterAll()

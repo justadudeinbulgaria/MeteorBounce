@@ -26,6 +26,7 @@ import net.ccbluex.liquidbounce.event.events.PacketEvent
 import net.ccbluex.liquidbounce.event.events.TransferOrigin
 import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
+import net.ccbluex.liquidbounce.frankenstein.modules.ModuleProtocolAutoAdapter
 import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.Timer
 import net.ccbluex.liquidbounce.utils.client.inGame
@@ -755,7 +756,7 @@ private object OutgoingPacketSanitizer {
             is ServerboundInteractPacket, is ServerboundAttackPacket, is ServerboundSpectatorActionPacket ->
                 handleLegacyInteraction(InteractionHand.MAIN_HAND, engine)
             is ServerboundSwingPacket -> {
-                if (engine.onOutgoingSwing(isOlderThanOrEqual1_8) == PacketDecision.CANCEL) {
+                if (engine.onOutgoingSwing(isLegacyOrConservativeProtocol()) == PacketDecision.CANCEL) {
                     event.cancelEvent()
                 }
             }
@@ -852,8 +853,11 @@ private object OutgoingPacketSanitizer {
         engine.onOtherOutgoingPacket()
     }
 
+    private fun isLegacyOrConservativeProtocol(): Boolean =
+        isOlderThanOrEqual1_8 || ModuleProtocolAutoAdapter.shouldUseConservativeInteractionOrder()
+
     private fun handleLegacyInteraction(hand: InteractionHand, engine: PacketHygieneEngine) {
-        if (engine.onOutgoingInteraction(isOlderThanOrEqual1_8) == InteractionDecision.PREPEND_SWING_THEN_ALLOW) {
+        if (engine.onOutgoingInteraction(isLegacyOrConservativeProtocol()) == InteractionDecision.PREPEND_SWING_THEN_ALLOW) {
             engine.withSyntheticSwingGuard {
                 mc.connection?.send(ServerboundSwingPacket(hand))
             }

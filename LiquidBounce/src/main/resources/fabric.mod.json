@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "liquidbounce",
+  "provides": [
+    "meteor-client",
+    "wurst"
+  ],
   "version": "${version}",
   "name": "MeteorBounce",
   "description": "A merged client built on LiquidBounce (CCBlueX), Meteor Client (Meteor Development), Wurst (Wurst-Imperium), Wurst7-CevAPI (cev), ThunderHack-Recode (Pan4ur), and Anubis (4ldenz). All credit for the underlying clients goes to their respective authors.",

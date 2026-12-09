@@ -50,6 +50,7 @@ import net.ccbluex.liquidbounce.integration.theme.component.components.frankenst
 import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.SmartAutomationHudComponent
 import net.ccbluex.liquidbounce.frankenstein.bridge.EngineGuard
 import net.ccbluex.liquidbounce.frankenstein.AddonInventory
+import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptManager
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
 import net.ccbluex.liquidbounce.frankenstein.goals.model.GoalStatusSnapshot
@@ -129,6 +130,27 @@ private fun bridgeStatus(): JsonObject {
             }
             add("liquidbounce", list(AddonInventory.liquidBounceAddons()))
             add("meteor", list(AddonInventory.meteorAddons()))
+            add("wurst", list(AddonInventory.wurstAddons()))
+            add("failed", JsonArray().apply {
+                AddonInventory.failedAddons().forEach { failure ->
+                    add(JsonObject().apply {
+                        addProperty("ecosystem", failure.ecosystem)
+                        addProperty("id", failure.id)
+                        addProperty("name", failure.name)
+                        addProperty("source", failure.source)
+                        addProperty("stage", failure.stage)
+                        addProperty("error", failure.error)
+                    })
+                }
+            })
+        })
+
+        add("scripts", JsonObject().apply {
+            val snap = ScriptManager.snapshot()
+            addProperty("scriptsDir", snap.scriptsDir)
+            addProperty("watchActive", snap.watchActive)
+            addProperty("total", snap.scripts.size)
+            addProperty("loaded", snap.scripts.count { it.state.name == "LOADED" })
         })
 
         add("baritone", JsonObject().apply {
