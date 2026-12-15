@@ -60,7 +60,7 @@ object CommandClientDestructSubcommand {
             )
         }
 
-        destructClient()
+        destructClient(wipe)
         chat(
             regular("LiquidBounce has been destructed from your client. " +
                 "You can clear your chat using F3+D. If wipe was enabled, the chat will be cleared automatically.")

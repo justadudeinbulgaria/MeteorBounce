@@ -1,6 +1,6 @@
 # MeteorBounce {{VERSION}}
 
-Patch & hardening release of **MeteorBounce 0.43** for **Minecraft 26.2** (Fabric Loader 0.18.4+, Java 25) — delivering deep **ViaFabricPlus / ViaVersion** client & UI integration, a restored and privacy-hardened **SOCKS4 / SOCKS5 / HTTP Proxy Manager**, crash-isolated **Meteor & Wurst Add-on** loading, and a sandboxed, hot-reloadable **Mozilla Rhino 1.8.0 JavaScript Script Layer**.
+Feature revision of **MeteorBounce 0.43** for **Minecraft 26.2** (Fabric Loader 0.18.4+, Java 25) — introducing **Split Client (PlayStation-Style Solo Multiboxing)** with an isolated secondary JVM launcher, native GLFW split-screen tiling & Focus-Follows-Audio, authenticated `127.0.0.1` companion telemetry & Baritone/Tungsten goal delegation, loopback-only local world sharing, and single-source `ServerAuthVault` + cascading `SelfDestruct`.
 
 - **Repository:** <https://github.com/justadudeinbulgaria/MeteorBounce>
 - **Documentation & Wiki:** <https://github.com/justadudeinbulgaria/MeteorBounce/wiki>
@@ -15,24 +15,21 @@ This release is cryptographically signed with our official Ed25519 release key a
 
 ## What's New in {{VERSION}}
 
-### Deep ViaFabricPlus & ViaVersion Client Integration
-- **Accurate Native 26.2 & Active-Connection Protocol Resolution:** Fixed `ProtocolUtil` for Minecraft 26.2 (protocol `776`), preferring live connection protocol over global dropdown state, with full support for `Auto Detect`, `Bedrock`, and 51 releases.
-- **Two-Way Per-Server Protocol Pinning & Embedded UI:** Pin servers to a specific protocol right from **Multiplayer** (`Add / Edit Server`) with auto-reping, inspect and mutate all live ViaFabricPlus settings groups directly inside **ClickGUI → Settings → ViaFabricPlus** (`ViaFabricPlusCard`), and track active translation state in the new **Protocol** HUD element.
-- **Safe Cross-Version Modules & Deep Telemetry:** Added **ProtocolCompatGuard** (UTF-16 surrogate-safe chat clamping, WorldEdit `//` wire-length checks, unsupported item/enchant/effect inspection) and **ProtocolAutoAdapter**, feeding live protocol & compatibility state into `ServerObserver`, `OpSec`, `AntiCheatPacketHygiene`, `Tungsten`, and MCP `getServerContext`.
+### Split Client — PlayStation-Style Solo Multiboxing
+- **In-Client Secondary JVM Spawner & Slot Isolation:** Launch a second isolated MeteorBounce instance (`P2`) directly from your main client (`P1`) into `<gameDir>/split/alt-1/`, sharing read-only Minecraft assets, mods, and JCEF browser libraries while stripping debug/MCP/session/quickPlay flags and automatically injecting `-XstartOnFirstThread` on macOS.
+- **Native GLFW Split-Screen Tiling & Focus-Follows-Audio:** Tile `P1` and `P2` across **50/50 Side-by-Side**, **50/50 Top/Bottom**, or **70/30 Main + Alt** layouts with side-swapping, borderless mode, fullscreen/maximized baseline restoration, one-key focus switching (`Right Alt` or `.mb split swap` with clean cursor release), and transient Focus-Follows-Audio muting via `MixinSoundEngine` without modifying `options.txt`.
+- **Authenticated `127.0.0.1` Companion Link & Goal Delegation:** Constant-time `X-MB-Split-Secret` + loopback-verified `/api/v1/client/split-peer/*` transport (isolated from `P1`'s `lb_code`, with an `8`-char single-use `5 min` manual pairing fallback), `5 Hz` live telemetry, and safe Baritone/Tungsten goal delegation (`Follow Me`, `Come Here`, `Hold`, `Stop All`, `.mb split cmd`) — zero raw 1:1 tick-identical input mirroring.
+- **Security, Proxy, Vault & SelfDestruct Hardening:**
+  - Enforces same-account collision rejection and `OpSecHardenedLock` when an official Microsoft/Mojang account is active on `P2`.
+  - Delivers live `SAVED_ALT` sessions over `127.0.0.1` memory only (zero CLI credential leaks), routes `P2` game traffic through its dedicated proxy, and fails closed on unsupported `SOCKS4`/credentialed `SOCKS5` `forwardAuthentication`.
+  - **Open LAN & Join Alt** binds strictly to `127.0.0.1:<port>` (zero `0.0.0.0`, zero `LanServerPinger` UDP multicast), bypasses `P2`'s external proxy on loopback, preserves Mojang online UUID verification for online `P2` accounts, and allows loopback offline login only for the authorized offline `P2` username.
+  - Keeps `P1`'s `ServerAuthVault` as the single source of truth (non-persisting transient auth on `P2` syncing auto-registrations back to `P1`) and cascades `SelfDestruct` to wipe `<gameDir>/split/*/` client artifacts while preserving `saves/` and `screenshots/`.
+- **Cosmic Console UI, HUD Card & CLI:** Accessible from the **Title Screen**, **Multiplayer**, and **ClickGUI → Settings → Split Client**, paired with a `140px` native **Split Client** HUD card (auto-hidden when standalone) and 17 `.mb split` CLI subcommands.
 
-### Restored & Privacy-Hardened Proxy Manager (SOCKS4 / SOCKS5 / HTTP)
-- **Zero-Leak Routing & Remote DNS:** Restored the Proxy Manager (`ProxyManager`, `ProxyValidator`, Cosmic Console **Proxy Manager** screen, and REST API) with `InetSocketAddress.createUnresolved` + `NoopAddressResolverGroup` for remote DNS over SOCKS5/HTTP, plus an authenticated `OkHttp` bridge (`ProxiedHttpBridge`) for Mojang/Yggdrasil and HTTP download paths.
-- **Fail-Closed Defaults & Zero Unsolicited Phone-Home:** Bedrock UDP/RakNet and ViaFabricPlus `Auto Detect` connections fail closed when a proxy is active (with explicit opt-in Bedrock bypass), zero CCBlueX or unproxied `ipinfo.io` calls, strictly scoped server-join `forwardAuthentication`, credential redaction across UI/logs/REST, and password preservation on proxy edits.
-
-### Meteor & Wurst Add-on Loader Hardening
-- **Per-Addon Crash Isolation & Kotlin Entrypoints:** Quarantines failing Fabric and folder add-ons (`meteor-addons/` and new `wurst-addons/`) without taking down sibling add-ons or the client, supports Kotlin `object` `INSTANCE` entrypoints, checks assignability with `Class.forName(..., false, cl)` prior to `<clinit>`, and declares Fabric `"provides": ["meteor-client", "wurst"]`.
-- **Richer Setting Mirroring & Unified Inventory:** Hardened `MeteorModuleAdapter` and `WurstHackAdapter` (constant-body enum resolution, `NaN`/inverted slider bounds, fresh `SettingColor` instances, duplicate/reserved setting disambiguation, reentrant/throwing listener isolation, and dynamic custom Meteor categories) with unified `.mb addons` CLI and `GET /api/v1/client/addons` inspection.
-
-### Sandboxed Hot-Reloadable Rhino 1.8.0 JS Script Layer
-- **Strict Sandbox & Watchdog:** Bundled Mozilla Rhino `1.8.0` (`org.mozilla:rhino:1.8.0`, MPL-2.0) with an allowlist-only `ClassShutter`, hardened `SandboxedJavaObject` / `SandboxedWrapFactory`, removal of `BigInt` / typed arrays, bounded `repeat`/`padStart`/`padEnd`/`join`/`JSON.parse`, and a `250k`-op / `250ms` non-catchable `ScriptTimeoutException` watchdog.
-- **Live Hot-Reload & UI Controls:** Debounced NIO `WatchService` with SHA-256 deduplication auto-reloads edits in `Meteor Bounce/scripts/`, paired with `.mb scripts`, REST `/api/v1/client/scripts/*`, and the **ClickGUI → Settings → Rhino JS Scripts** card (`+ Starter Script`, `.js` / `.js.disabled` toggles, live error diagnostics).
-
-## Carried Forward from v0.43.1 & v0.43.0
+## Carried Forward from v0.43.2, v0.43.1 & v0.43.0
+- **Deep ViaFabricPlus & ViaVersion Client Integration:** Native MC 26.2 (`776`) + active-connection protocol resolution, two-way per-server protocol pinning, embedded ClickGUI **ViaFabricPlus** settings editor, **Protocol** HUD, and safe `ProtocolCompatGuard` / `ProtocolAutoAdapter`.
+- **Restored & Privacy-Hardened Proxy Manager (SOCKS4 / SOCKS5 / HTTP):** Remote DNS over SOCKS5/HTTP, authenticated `OkHttp` bridge, fail-closed Bedrock/Auto-Detect leak guards, and credential redaction.
+- **Hardened Meteor & Wurst Add-on Loaders + Sandboxed Rhino 1.8.0 JS Script Layer:** Per-addon crash isolation (`meteor-addons/`, `wurst-addons/`), Kotlin `object` entrypoints, `"provides": ["meteor-client", "wurst"]`, and hot-reloadable ES6 scripts (`Meteor Bounce/scripts/`) with strict `ClassShutter` + `250k`-op/`250ms` watchdog.
 - **Account-Aware `OpSec` (Official Vanilla Blend) & One-Time Per-UUID ClickGUI Safety Warning**
 - **Two-Tier AES-256-GCM Server Auth Vault (`.mb auth`, `AuthVaultScreen`) & Blind MCP Auto-Auth (59 MCP Tools)**
 - **Clean-Room Procedural ASCII/CRT UI Activity Indicators (`ProceduralCrt` / `LesterActivityIndicator`)**

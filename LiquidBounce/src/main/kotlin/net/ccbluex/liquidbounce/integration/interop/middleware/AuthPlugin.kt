@@ -47,13 +47,7 @@ val AuthPlugin = createApplicationPlugin(name = "AuthPlugin", createConfiguratio
         val code = pluginConfig.authCode ?: return@onCall
         val mcpToken = pluginConfig.mcpAuthToken?.takeIf { it.isNotBlank() }
 
-        val codeParam = call.request.queryParameters[AuthConfig.AUTH_CODE_PARAM]
-
-        if (codeParam != null && codeParam == code ||
-            isAuthenticated(call, code) ||
-            isMcpTokenAuthenticated(call, mcpToken) ||
-            isTrustedExternalThemeCall(call)
-        ) {
+        if (isCallAuthorized(call, code, mcpToken)) {
             return@onCall
         }
 
@@ -83,6 +77,15 @@ val AuthPlugin = createApplicationPlugin(name = "AuthPlugin", createConfiguratio
             )
         }
     }
+}
+
+private fun isCallAuthorized(call: ApplicationCall, code: String, mcpToken: String?): Boolean {
+    val codeParam = call.request.queryParameters[AuthConfig.AUTH_CODE_PARAM]
+    return (codeParam != null && codeParam == code) ||
+        isAuthenticated(call, code) ||
+        isMcpTokenAuthenticated(call, mcpToken) ||
+        isSplitPeerRoute(call.request.local.uri) ||
+        isTrustedExternalThemeCall(call)
 }
 
 private fun isAuthenticated(call: ApplicationCall, authCode: String): Boolean {
@@ -115,6 +118,14 @@ fun isWebSocketAuthenticated(session: WebSocketServerSession, authCode: String):
 internal fun isMcpOnlyRoute(uri: String): Boolean =
     uri.substringBefore('?').substringBefore('#').trimEnd('/').equals("/mcp", ignoreCase = true)
 
+internal fun isSplitPeerRoute(uri: String): Boolean {
+    val rawPath = uri.substringBefore('?').substringBefore('#')
+    if (rawPath.contains('%') || rawPath.contains("..") || rawPath.contains('\\')) {
+        return false
+    }
+    return rawPath == "/split-peer" || rawPath.startsWith("/split-peer/")
+}
+
 private fun isMcpTokenAuthenticated(call: ApplicationCall, mcpToken: String?): Boolean {
     if (mcpToken.isNullOrBlank() || !isMcpOnlyRoute(call.request.local.uri)) {
         return false
@@ -141,7 +152,7 @@ private fun isMcpTokenAuthenticated(call: ApplicationCall, mcpToken: String?): B
 private val SENSITIVE_SEGMENTS = setOf(
     "command", "exit", "browse", "browsepath", "filedialog", "clipboard",
     "session", "login", "logout", "cracked", "chat", "mcp", "update",
-    "companions", "anticheat"
+    "companions", "anticheat", "split"
 )
 
 internal fun isSensitiveInteropUri(uri: String): Boolean {

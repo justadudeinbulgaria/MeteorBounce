@@ -35,6 +35,11 @@ import type {
     RegistryItem,
     Server,
     Session,
+    SplitCommandResult,
+    SplitLaunchRequest,
+    SplitLayoutUpdateRequest,
+    SplitPeerCommand,
+    SplitStatusSnapshot,
     Theme,
     VirtualScreen,
     World
@@ -1201,5 +1206,102 @@ export async function killMcpAgent(): Promise<McpStatusSnapshot> {
 export async function resumeMcpAgent(): Promise<McpStatusSnapshot> {
     return requestMcpStatus("/client/mcp/resume", {
         method: "POST"
+    });
+}
+
+async function requestSplitJson<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await fetch(`${API_BASE}${path}`, init);
+    if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+            const text = await response.text();
+            if (text) {
+                try {
+                    const payload = JSON.parse(text) as { reason?: string; error?: string; message?: string };
+                    detail = payload.reason || payload.error || payload.message || text;
+                } catch {
+                    detail = text;
+                }
+            }
+        } catch {
+            // Fall back to HTTP status when error body cannot be read
+        }
+        throw new Error(`Split request failed (${detail})`);
+    }
+    return await response.json() as T;
+}
+
+export async function getSplitStatus(): Promise<SplitStatusSnapshot> {
+    return requestSplitJson<SplitStatusSnapshot>("/client/split/status");
+}
+
+export async function launchSplitClient(req: SplitLaunchRequest): Promise<SplitStatusSnapshot> {
+    return requestSplitJson<SplitStatusSnapshot>("/client/split/launch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req),
+    });
+}
+
+export async function updateSplitLayout(req: SplitLayoutUpdateRequest): Promise<SplitStatusSnapshot> {
+    return requestSplitJson<SplitStatusSnapshot>("/client/split/layout", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req),
+    });
+}
+
+export async function swapSplitFocus(): Promise<SplitCommandResult> {
+    return requestSplitJson<SplitCommandResult>("/client/split/swap-focus", {
+        method: "POST",
+    });
+}
+
+export async function joinCurrentWorldOnSplit(
+    openLocalLanIfSingleplayer = false,
+): Promise<SplitCommandResult> {
+    return requestSplitJson<SplitCommandResult>("/client/split/join-current", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ openLocalLanIfSingleplayer }),
+    });
+}
+
+export async function vaultLoginOnSplit(): Promise<SplitCommandResult> {
+    return requestSplitJson<SplitCommandResult>("/client/split/vault-login", {
+        method: "POST",
+    });
+}
+
+export async function sendSplitCommand(cmd: SplitPeerCommand): Promise<SplitCommandResult> {
+    return requestSplitJson<SplitCommandResult>("/client/split/command", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cmd),
+    });
+}
+
+export async function createSplitPairCode(): Promise<SplitStatusSnapshot> {
+    return requestSplitJson<SplitStatusSnapshot>("/client/split/pair/create", {
+        method: "POST",
+    });
+}
+
+export async function redeemSplitPairCode(
+    primaryPort: number,
+    code: string,
+): Promise<SplitCommandResult> {
+    return requestSplitJson<SplitCommandResult>("/client/split/pair/redeem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ primaryPort, code }),
+    });
+}
+
+export async function closeSplitClient(killProcess = true): Promise<SplitStatusSnapshot> {
+    return requestSplitJson<SplitStatusSnapshot>("/client/split/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ killProcess }),
     });
 }

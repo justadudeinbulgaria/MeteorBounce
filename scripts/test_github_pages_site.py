@@ -27,8 +27,8 @@ CURRENT_VERSION = next(
         for line in GRADLE_PROPS.read_text(encoding="utf-8").splitlines()
         if line.startswith("mod_version=")
     ),
-    "0.43.2",
-) if GRADLE_PROPS.exists() else "0.43.2"
+    "0.43.3",
+) if GRADLE_PROPS.exists() else "0.43.3"
 SHOTS_DIR = Path(
     os.environ.get("MB_SITE_SHOTS_DIR", str(REPO_ROOT / "scripts" / "artifacts" / "site-verify"))
 )
@@ -316,8 +316,9 @@ def main() -> int:
                 "Anti-Cheat" in feat_text
                 and "Tungsten" in feat_text
                 and "59" in feat_text
-                and "ViaFabricPlus" in feat_text,
-                "Engines & Features modal highlights Anti-Cheat, Tungsten, ViaFabricPlus, and 59-tool MCP",
+                and "ViaFabricPlus" in feat_text
+                and "Split Client" in feat_text,
+                "Engines & Features modal highlights Anti-Cheat, Tungsten, ViaFabricPlus, Split Client, and 59-tool MCP",
             )
             page.keyboard.press("Escape")
             feat_modal.wait_for(state="hidden", timeout=3000)

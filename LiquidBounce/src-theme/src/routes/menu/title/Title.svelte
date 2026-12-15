@@ -450,6 +450,7 @@
         <div class="additional-buttons" transition:fly|global={{duration: 700, y: 100}}>
             <ButtonContainer>
                 <IconTextButton icon="icon-proxymanager.svg" title="Proxies" on:click={() => openScreen("proxymanager")}/>
+                <IconTextButton icon="icon-splitclient.svg" title="Split Client" on:click={() => openScreen("splitclient")}/>
                 <IconTextButton icon="icon-book.svg" title="Guide & Help" on:click={() => openScreen("guide")}/>
                 <IconTextButton icon="icon-info.svg" title="Credits" on:click={openCredits}/>
                 <IconTextButton icon="icon-exit.svg" title="Exit" on:click={exitClient}/>

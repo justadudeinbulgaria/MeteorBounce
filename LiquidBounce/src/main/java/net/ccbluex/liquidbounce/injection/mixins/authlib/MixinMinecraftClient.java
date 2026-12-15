@@ -71,11 +71,7 @@ public abstract class MixinMinecraftClient {
             return original.call(url, originalProxy);
         }
 
-        if (activeProxy.toJavaProxyForHttp() == null) {
-            ProxyManager.INSTANCE.warnUnsupportedHttpProxy("server-join auth", activeProxy);
-            return original.call(url, originalProxy);
-        }
-
+        ProxiedHttpBridge.ensureAuthForwardingSupported(activeProxy);
         return ProxiedHttpBridge.openProxiedUrlConnection(url, activeProxy);
     }
 

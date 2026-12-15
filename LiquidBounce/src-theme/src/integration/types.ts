@@ -817,3 +817,144 @@ export interface McpConfigUpdate {
     allowedDenylistModules?: string[];
     extraBlockedModules?: string[];
 }
+
+export type SplitRole = "STANDALONE" | "PRIMARY" | "SECONDARY";
+
+export type SplitLayout =
+    | "SIDE_BY_SIDE_50_50"
+    | "TOP_BOTTOM_50_50"
+    | "MAIN_70_ALT_30";
+
+export type SplitLifecycleState =
+    | "IDLE"
+    | "SPAWNING"
+    | "HANDSHAKING"
+    | "LINKED"
+    | "DISCONNECTED"
+    | "ERROR";
+
+export type SplitCompanionMode =
+    | "IDLE"
+    | "FOLLOW_MAIN"
+    | "HOLD_POSITION"
+    | "CUSTOM_TASK";
+
+export type SplitAccountMode = "CRACKED" | "SAVED_ALT";
+
+export interface SplitRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+export interface SplitLaunchRequest {
+    slotId?: string;
+    layout?: SplitLayout;
+    swapSides?: boolean;
+    borderless?: boolean;
+    focusFollowsAudio?: boolean;
+    secondaryHeapMb?: number;
+    accountMode: SplitAccountMode;
+    offlineUsername?: string | null;
+    savedAccountId?: number | null;
+    proxyId?: number | null;
+    autoJoinCurrentWorld?: boolean;
+    autoVaultLogin?: boolean;
+}
+
+export interface SplitLayoutUpdateRequest {
+    layout: SplitLayout;
+    swapSides: boolean;
+    borderless: boolean;
+    focusFollowsAudio: boolean;
+    focusSwapKey?: string | null;
+}
+
+export interface SplitPeerTelemetry {
+    pid: number;
+    username: string;
+    onlineAccount: boolean;
+    connectedServer?: string | null;
+    isLanWorld: boolean;
+    dimension?: string | null;
+    x?: number | null;
+    y?: number | null;
+    z?: number | null;
+    health?: number | null;
+    maxHealth?: number | null;
+    absorption?: number | null;
+    hunger?: number | null;
+    companionMode: SplitCompanionMode;
+    activeTaskLabel?: string | null;
+    proxySummary?: string | null;
+    protocolSummary?: string | null;
+    opSecLocked: boolean;
+    windowFocused: boolean;
+    updatedAtMs: number;
+}
+
+export type SplitCommandType =
+    | "JOIN_SERVER"
+    | "JOIN_LAN"
+    | "VAULT_LOGIN"
+    | "FOLLOW_MAIN"
+    | "COME_HERE"
+    | "HOLD_POSITION"
+    | "STOP_ALL"
+    | "BARITONE_CMD"
+    | "GOAL_CMD"
+    | "TOGGLE_MODULE"
+    | "SEND_CHAT"
+    | "UPDATE_WINDOW"
+    | "FOCUS_WINDOW"
+    | "DISCONNECT"
+    | "SHUTDOWN"
+    | "PEER_DETACH"
+    | "PEER_SELF_DESTRUCT";
+
+export interface SplitPeerCommand {
+    type: SplitCommandType;
+    serverAddress?: string | null;
+    forcedProtocolVersion?: number | null;
+    lanPort?: number | null;
+    targetX?: number | null;
+    targetY?: number | null;
+    targetZ?: number | null;
+    targetDimension?: string | null;
+    followRadius?: number | null;
+    textArg?: string | null;
+    boolArg?: boolean | null;
+    layout?: SplitLayout | null;
+    swapSides?: boolean | null;
+    borderless?: boolean | null;
+    focusFollowsAudio?: boolean | null;
+    targetRect?: SplitRect | null;
+    vaultUsername?: string | null;
+    vaultPassword?: string | null;
+}
+
+export interface SplitCommandResult {
+    ok: boolean;
+    status: string;
+    message: string;
+    registeredPassword?: string | null;
+}
+
+export interface SplitStatusSnapshot {
+    role: SplitRole;
+    state: SplitLifecycleState;
+    slotId: string;
+    layout: SplitLayout;
+    swapSides: boolean;
+    borderless: boolean;
+    focusFollowsAudio: boolean;
+    focusSwapKey: string;
+    secondaryHeapMb: number;
+    childPid?: number | null;
+    pairingCode?: string | null;
+    pairingExpiresAtMs?: number | null;
+    lastError?: string | null;
+    recentLogs: string[];
+    peer?: SplitPeerTelemetry | null;
+}

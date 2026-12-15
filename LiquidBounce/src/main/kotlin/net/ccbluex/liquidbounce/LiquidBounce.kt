@@ -67,6 +67,7 @@ import net.ccbluex.liquidbounce.frankenstein.goals.GoalTaskManager
 import net.ccbluex.liquidbounce.frankenstein.goals.planner.ChestMemoryStore
 import net.ccbluex.liquidbounce.frankenstein.modules.ModuleOpSec
 import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptManager
+import net.ccbluex.liquidbounce.frankenstein.split.SplitClientManager
 import net.ccbluex.liquidbounce.utils.client.isServerAutoDetect
 import net.ccbluex.liquidbounce.utils.client.isServerBedrock
 import net.ccbluex.liquidbounce.integration.audio.MenuMusicManager
@@ -257,6 +258,7 @@ object LiquidBounce : EventListener {
         AddonManager.notifyStarted()
 
         isInitialized = true
+        SplitClientManager.onClientInitialized()
         logger.info("$CLIENT_NAME has been successfully initialized.")
         null
     }.exceptionally { throwable ->
@@ -306,6 +308,7 @@ object LiquidBounce : EventListener {
         ProxyManager.onProxyChanged = { ServerObserver.refreshServerContext() }
         ModuleOpSec.installBridges()
         AntiCheatService.ensureInitialized()
+        SplitClientManager.ensureInitialized()
         McpChatHistory
         McpBlueprintBuilder
         McpNativeIndicator
@@ -429,6 +432,7 @@ object LiquidBounce : EventListener {
         logger.info("Shutting down client...")
 
         // Unregister all event listener and stop all running tasks
+        SplitClientManager.onClientShutdown()
         ScriptManager.shutdown()
         ChunkScanner.stopThread()
         FontManager.closeGlyphManager()

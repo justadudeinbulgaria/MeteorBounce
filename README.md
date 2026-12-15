@@ -19,7 +19,7 @@
 
 <p>
   <a href="https://justadudeinbulgaria.github.io/MeteorBounce/"><strong>Website</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.43.2</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.43.3</strong></a> &nbsp;·&nbsp;
   <a href="#visual-showcase"><strong>Showcase</strong></a> &nbsp;·&nbsp;
   <a href="#quick-install"><strong>Quick Install</strong></a> &nbsp;·&nbsp;
   <a href="#genuine-release-verification-ed25519"><strong>Verify Signature</strong></a> &nbsp;·&nbsp;
@@ -39,7 +39,6 @@
 > **Dev Post-It — Actively Working On Next**
 > - **User Experience & Everyday Clarity:** Making menus, modules, automatic configurators, and overall workflows easier to understand for regular users.
 > - **Module Interconnectivity & Interoperability:** Tighter cross-engine coordination, smarter automatic configurators, and refined Tungsten movement/pathfinding logic.
-> - **Split Client (Dual-Instance Split-Screen):** PlayStation-style split-screen launcher with tiled windows and companion/gamepad coordination.
 
 ## Visual Showcase
 
@@ -86,6 +85,7 @@
 | **Anti-Cheat Adapter (Opt-In)** | Passive multi-signal fingerprinting (**GrimAC**, **Updated-NCP**, **Spartan**, **Vulcan**, **Matrix**, **Intave**, **Polar**, **Verus**, **Hypixel**, **Anarchy**, **Vanilla**), ClickGUI **AC** toolbar chip beside **Baritone**, reversible **Active Adaptation** with exact restore & user pins, 5 opt-in **Approach C Packet Hygiene** guards, and smart per-module `SetbackWatchdog` with Ender Pearl / Chorus Fruit immunity. |
 | **Tungsten, Baritone & Autopilot** | **Unified Tungsten Physics Engine** (ported from **UnionClef / Tungsten** into native C++20 SIMD + Apple Metal `20 Hz` MPPI & macro A*, on by default) driving Baritone `.b` / `#` movement, Rules & Safe mode, area hazard evaluation, custom GPL-3.0 **Nether Elytra Pilot**, **Boat Pilot**, **Cruise Mode**, and native chunk caching. |
 | **Companion Mod Downloader** | Ed25519-verified curated catalog (23 performance/QoL Fabric mods) + live Modrinth search in the Cosmic Console UI and `.mb mods`, with SHA-512 verification, JAR collision guards, Windows locked-JAR staging, and Mod Menu / ViaFabricPlus / Dynamic FPS integration. |
+| **Split Client (Solo Multiboxing)** | Launch an isolated secondary MeteorBounce JVM (`P2`) directly from your main client (`P1`) with native GLFW split-screen tiling (`50/50 Side`, `50/50 Top`, `70/30 Main+Alt`), `Right Alt` focus swap, Focus-Follows-Audio, authenticated `127.0.0.1` companion telemetry & Baritone/Tungsten goal delegation, loopback-only local world sharing, single-source `ServerAuthVault`, cascading `SelfDestruct`, native **Split Client** HUD card, and `.mb split`. |
 | **ViaFabricPlus & Proxy Manager** | Native MC `26.2` (`776`) + active-connection protocol resolution (`Auto Detect`, `Bedrock`, 51 releases), two-way per-server protocol pinning, embedded ClickGUI **ViaFabricPlus** settings editor, safe **ProtocolCompatGuard** & **ProtocolAutoAdapter**, plus a privacy-hardened **SOCKS4 / SOCKS5 / HTTP Proxy Manager** with Remote DNS, authenticated `OkHttp` bridge, and fail-closed Bedrock/Auto-Detect leak guards. |
 | **Add-ons & Rhino JS Scripting** | Per-addon crash-isolated **Meteor** (`meteor-addons/`) & **Wurst** (`wurst-addons/`) loaders with Kotlin `object` entrypoints, `"provides": ["meteor-client", "wurst"]`, and `.mb addons`, paired with a bundled sandboxed **Mozilla Rhino 1.8.0 ES6** script engine (`Meteor Bounce/scripts/`) featuring a strict allowlist `ClassShutter`, `250k`-op/`250ms` watchdog, live `WatchService` hot-reload, `.mb scripts`, and ClickGUI management. |
 | **Native C++20 SIMD & Metal** | Cross-compiled libraries bundled for **macOS (arm64 + x86_64 + Metal)**, **Linux (x86_64 & arm64)**, and **Windows (x86_64)** via Java 25 FFM (294/294 native tests passing), with automatic Kotlin fallbacks everywhere else. |
@@ -101,7 +101,7 @@
 
 ### Steps
 1. Create a **Minecraft 26.2** Fabric profile configured to run on **Java 25**.
-2. Download `meteorbounce-0.43.2.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
+2. Download `meteorbounce-0.43.3.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
 3. Drop the JAR into your `mods` folder and launch:
 
 | Platform | Default `mods` Folder |
@@ -128,7 +128,7 @@ java tools/ReleaseSigner.java verify \
   --pubkey "MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=" \
   --manifest release-manifest.json \
   --sig release-manifest.json.sig \
-  --jar meteorbounce-0.43.2.jar
+  --jar meteorbounce-0.43.3.jar
 ```
 
 On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Windows (when the active JAR is file-locked), it stages the verified JAR safely inside `mods/meteorbounce-updates/` to prevent duplicate-mod-ID crashes. Pass `-Dmeteorbounce.disableUpdater=true` to disable update checks completely. See [Signed Auto-Updater & Verification](https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Signed-Auto-Updater-and-Verification) for full security details.
@@ -143,6 +143,7 @@ On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Wind
 | <kbd>Tab</kbd> *(in ClickGUI)* | Switch between ClickGUI, Interconnect Hub, Smart, HUD Editor, and Settings |
 | <kbd>G</kbd> | Open interactive MeteorBounce Guide & Quick Presets |
 | `.help` / `.mb` | List commands / show multi-engine & native acceleration status |
+| <kbd>Right Alt</kbd> / `.mb split` | Swap focus between Primary & Secondary windows / launch, tile, and command Split Client |
 | `.mb smart` / `.mb opsec` / `.mb goal` / `.mb ac` / `.mb mcp` | Inspect Smart Layer context / ServerContext & OpSec lock / autonomous Survival goals / anti-cheat adaptation / live AI Agent MCP permissions |
 | `.b goto` / `.b mine` / `.b tungsten` / `.b elytra` / `.b gui` | Drive built-in Baritone & Tungsten physics pathfinder, Rules & Safe mode, and Nether Elytra Pilot |
 

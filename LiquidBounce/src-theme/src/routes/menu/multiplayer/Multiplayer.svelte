@@ -235,6 +235,7 @@
     {/if}
     <Divider/>
     <ButtonSetting title={proxyChipLabel} on:click={() => openScreen("proxymanager")}/>
+    <ButtonSetting title="Split Client" on:click={() => openScreen("splitclient")}/>
 </OptionBar>
 
 <MenuList sortable={renderedServers.length === servers.length && lanServers.length === 0} elementCount={servers.length}

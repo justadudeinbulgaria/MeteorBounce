@@ -36,6 +36,7 @@ import io.ktor.server.websocket.webSocket
 import net.ccbluex.liquidbounce.LiquidBounce
 import net.ccbluex.liquidbounce.config.gson.interopGson
 import net.ccbluex.liquidbounce.features.marketplace.MarketplaceManager
+import net.ccbluex.liquidbounce.frankenstein.split.SplitClientManager
 import net.ccbluex.liquidbounce.integration.interop.mcp.McpAccessPolicy
 import net.ccbluex.liquidbounce.integration.interop.mcp.McpBlueprintBuilder
 import net.ccbluex.liquidbounce.integration.interop.mcp.McpChatHistory
@@ -46,6 +47,7 @@ import net.ccbluex.liquidbounce.integration.interop.middleware.isWebSocketAuthen
 import net.ccbluex.liquidbounce.integration.interop.protocol.event.SocketEventListener
 import net.ccbluex.liquidbounce.integration.interop.protocol.event.WebSocketSessionManager
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.installMcpPolicyChangeListener
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.splitPeerRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.registerInteropFunctions
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.respondJsonWriter
 import net.ccbluex.liquidbounce.integration.theme.Theme
@@ -123,6 +125,7 @@ object ClientInteropServer {
         McpNativeIndicator
         installMcpPolicyChangeListener()
         SocketEventListener.registerAll()
+        SplitClientManager.onInteropServerReady(this.PORT)
     }
 
     suspend fun stop() {
@@ -160,40 +163,7 @@ object ClientInteropServer {
                 }
 
                 routing {
-                    // WebSocket endpoint
-                    webSocket("/") {
-                        val authenticated = isWebSocketAuthenticated(this, authCode)
-                        if (!authenticated) {
-                            logger.warn("[Interop] Unauthenticated web socket upgrade request")
-                            return@webSocket
-                        }
-
-                        WebSocketSessionManager.add(this)
-
-                        try {
-                            this.closeReason.await()
-                        } finally {
-                            WebSocketSessionManager.remove(this)
-                        }
-                    }
-
-                    rootResponse()
-
-                    mcpRoutes()
-
-                    registerInteropFunctions()
-
-                    // Static file serving
-                    staticFiles("/local", ThemeManager.themesFolder)
-                    staticFiles("/marketplace", MarketplaceManager.marketplaceRoot)
-
-                    singlePageApplication {
-                        // Use a fixed route/path for the bundled theme; the display client name may contain
-                        // spaces or other characters that are invalid in URLs/resource paths.
-                        applicationRoute = "/${Theme.Origin.RESOURCE.tag}/liquidbounce"
-                        filesPath = "resources/liquidbounce/themes/liquidbounce"
-                        useResources = true
-                    }
+                    configureRouting(authCode)
                 }
             }
 
@@ -211,6 +181,45 @@ object ClientInteropServer {
             startServer((15001..17000).random(), authCode, mcpToken)
         } catch (exception: Exception) {
             ErrorHandler.fatal(exception, additionalMessage = "Start interop server")
+        }
+    }
+
+    private fun Route.configureRouting(authCode: String) {
+        // WebSocket endpoint
+        webSocket("/") {
+            val authenticated = isWebSocketAuthenticated(this, authCode)
+            if (!authenticated) {
+                logger.warn("[Interop] Unauthenticated web socket upgrade request")
+                return@webSocket
+            }
+
+            WebSocketSessionManager.add(this)
+
+            try {
+                this.closeReason.await()
+            } finally {
+                WebSocketSessionManager.remove(this)
+            }
+        }
+
+        rootResponse()
+
+        mcpRoutes()
+
+        splitPeerRoutes()
+
+        registerInteropFunctions()
+
+        // Static file serving
+        staticFiles("/local", ThemeManager.themesFolder)
+        staticFiles("/marketplace", MarketplaceManager.marketplaceRoot)
+
+        singlePageApplication {
+            // Use a fixed route/path for the bundled theme; the display client name may contain
+            // spaces or other characters that are invalid in URLs/resource paths.
+            applicationRoute = "/${Theme.Origin.RESOURCE.tag}/liquidbounce"
+            filesPath = "resources/liquidbounce/themes/liquidbounce"
+            useResources = true
         }
     }
 

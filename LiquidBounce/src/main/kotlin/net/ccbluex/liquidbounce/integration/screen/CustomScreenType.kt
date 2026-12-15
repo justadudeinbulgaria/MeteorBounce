@@ -169,6 +169,8 @@ enum class CustomScreenType(
 
     COMPANION_MODS("companion_mods"),
 
+    SPLIT_CLIENT("splitclient"),
+
     GUIDE("guide",
         recognizer = { it is net.ccbluex.liquidbounce.frankenstein.screens.FrankensteinGuideScreen },
         open = { mc.gui.setScreen(net.ccbluex.liquidbounce.frankenstein.screens.FrankensteinGuideScreen(mc.gui.screen())) }

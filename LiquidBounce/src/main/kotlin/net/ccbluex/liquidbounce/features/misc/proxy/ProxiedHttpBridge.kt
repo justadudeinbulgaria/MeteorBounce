@@ -123,6 +123,22 @@ object ProxiedHttpBridge {
     }
 
     /**
+     * Fails closed if [proxy] requests Mojang auth forwarding (`forwardAuthentication = true`)
+     * using a proxy type unsupported by Java/OkHttp HTTP tunneling (`SOCKS4` or authenticated `SOCKS5`).
+     */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun ensureAuthForwardingSupported(proxy: Proxy) {
+        if (proxy.forwardAuthentication && proxy.toJavaProxyForHttp() == null) {
+            throw IOException(
+                "Split/Proxy fail-closed: Proxy type ${proxy.effectiveType} does not support HTTPS Mojang " +
+                    "authentication forwarding (fail-closed) for /session/minecraft/join. " +
+                    "Use an HTTP proxy, unauthenticated SOCKS5, or disable forwardAuthentication."
+            )
+        }
+    }
+
+    /**
      * Opens an [HttpURLConnection] backed by [OkHttpClient] so callers like authlib
      * `MinecraftClient`, `HttpUtil.downloadFile`, and `OpSecResourcePackGuard` can route over
      * authenticated HTTP/HTTPS or unauthenticated SOCKS5 proxies without ever attaching

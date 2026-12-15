@@ -132,6 +132,7 @@ import net.ccbluex.liquidbounce.event.events.ServerPingedEvent
 import net.ccbluex.liquidbounce.event.events.SessionEvent
 import net.ccbluex.liquidbounce.event.events.SmartAutomationEvent
 import net.ccbluex.liquidbounce.event.events.SpaceSeperatedNamesChangeEvent
+import net.ccbluex.liquidbounce.event.events.SplitStateChangeEvent
 import net.ccbluex.liquidbounce.event.events.SprintEvent
 import net.ccbluex.liquidbounce.event.events.TagEntityEvent
 import net.ccbluex.liquidbounce.event.events.TargetChangeEvent
@@ -290,6 +291,7 @@ internal val ALL_EVENT_CLASSES: Array<Class<out Event>> = arrayOf(
     LoadingStateEvent::class.java,
     CompanionModsProgressEvent::class.java,
     McpStateChangeEvent::class.java,
+    SplitStateChangeEvent::class.java,
 )
 
 inline fun <reified E : Event> eventFlow(): SharedFlow<E> =

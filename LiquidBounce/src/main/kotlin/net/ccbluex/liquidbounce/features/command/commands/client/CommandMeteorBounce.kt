@@ -19,8 +19,11 @@
 
 package net.ccbluex.liquidbounce.features.command.commands.client
 
+import com.mojang.blaze3d.platform.InputConstants
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.BoolArgumentType
+import com.mojang.brigadier.arguments.DoubleArgumentType
+import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import meteordevelopment.meteorclient.addons.AddonManager
 import meteordevelopment.meteorclient.systems.modules.Modules
@@ -52,11 +55,21 @@ import net.ccbluex.liquidbounce.frankenstein.modules.OpSecCommandRegistrar
 import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptManager
 import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptState
 import net.ccbluex.liquidbounce.frankenstein.smart.SmartReports
+import net.ccbluex.liquidbounce.frankenstein.split.SplitAccountMode
+import net.ccbluex.liquidbounce.frankenstein.split.SplitClientManager
+import net.ccbluex.liquidbounce.frankenstein.split.SplitCommandResult
+import net.ccbluex.liquidbounce.frankenstein.split.SplitCommandType
+import net.ccbluex.liquidbounce.frankenstein.split.SplitLaunchRequest
+import net.ccbluex.liquidbounce.frankenstein.split.SplitLayout
+import net.ccbluex.liquidbounce.frankenstein.split.SplitPeerCommand
+import net.ccbluex.liquidbounce.frankenstein.split.SplitRole
+import net.ccbluex.liquidbounce.frankenstein.split.SplitStatusSnapshot
 import net.ccbluex.liquidbounce.integration.backend.isBrowserDisabled
 import net.ccbluex.liquidbounce.integration.interop.ClientInteropServer
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.McpStatusView
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.buildMcpStatusView
 import net.ccbluex.liquidbounce.integration.screen.CustomScreenType
+import net.ccbluex.liquidbounce.integration.theme.component.components.frankenstein.SplitHudComponent
 import net.ccbluex.liquidbounce.utils.client.MessageMetadata
 import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.chat
@@ -66,6 +79,7 @@ import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.client.regular
 import net.ccbluex.liquidbounce.utils.client.variable
 import net.ccbluex.liquidbounce.utils.client.warning
+import net.ccbluex.liquidbounce.utils.input.inputByName
 import net.ccbluex.liquidbounce.utils.text.asText
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
@@ -277,6 +291,7 @@ object CommandMeteorBounce : CommandRegistrar {
             GoalCommandRegistrar.register(this, ::say)
             OpSecCommandRegistrar.register(this, ::say)
             AuthCommandRegistrar.register(this, ::say)
+            SplitCliRegistrar.register(this, ::say)
             cevShortcuts()
         }
     }
@@ -690,4 +705,395 @@ object CommandMeteorBounce : CommandRegistrar {
 
     internal fun buildMcpStatusLines(status: McpStatusView = buildMcpStatusView()): List<String> =
         buildMcpStatusLinesInternal(status)
+}
+
+@Suppress("TooManyFunctions")
+internal object SplitCliRegistrar {
+
+    private val layoutSuggestions = suggestions<ClientCommandSource> { listOf("side", "top", "pip") }
+    private val swapSuggestions = suggestions<ClientCommandSource> { listOf("swap", "true", "false") }
+    private val joinSuggestions = suggestions<ClientCommandSource> { listOf("lan") }
+
+    fun buildStatusLines(snapshot: SplitStatusSnapshot): List<String> = buildList {
+        add("=== Split Client ===")
+        add("Role: ${snapshot.role.name} | State: ${snapshot.state.name} | Slot: ${snapshot.slotId}")
+        add(
+            "Layout: ${snapshot.layout.name} | Swap: ${snapshot.swapSides} | " +
+                "Borderless: ${snapshot.borderless} | FocusAudio: ${snapshot.focusFollowsAudio}",
+        )
+        add("FocusSwapKey: ${snapshot.focusSwapKey} | Heap: ${snapshot.secondaryHeapMb} MB")
+        snapshot.childPid?.let { add("Peer PID: $it") }
+        snapshot.pairingCode?.let { code ->
+            add("Pairing Code: $code (port ${ClientInteropServer.PORT})")
+        }
+        snapshot.lastError?.takeIf { it.isNotBlank() }?.let { add("Last Error: $it") }
+        SplitHudComponent.formatSummaryLines(snapshot).forEach { add("Summary: $it") }
+        snapshot.peer?.let { peer ->
+            val worldLabel = when {
+                peer.isLanWorld -> "LAN"
+                !peer.connectedServer.isNullOrBlank() -> peer.connectedServer
+                else -> "Menu"
+            }
+            add(
+                "Peer: ${peer.username} | World: $worldLabel | Mode: ${peer.companionMode.name}" +
+                    (if (peer.opSecLocked) " [OPSEC LOCK]" else ""),
+            )
+        }
+    }
+
+    fun register(scope: CmdLiteralScope, say: (Component) -> Unit) {
+        scope.literal("split") {
+            exec {
+                reportStatus(say)
+                1
+            }
+            literal("status") {
+                exec {
+                    reportStatus(say)
+                    1
+                }
+            }
+            literal("gui") {
+                exec {
+                    openSplitClientScreen(say)
+                    1
+                }
+            }
+            registerSessionSubcommands(say)
+            registerCompanionSubcommands(say)
+            registerControlSubcommands(say)
+        }
+    }
+
+    private fun CmdLiteralScope.registerSessionSubcommands(say: (Component) -> Unit) {
+        literal("launch") {
+            optional("username", ClientStringArgumentType.word()) { usernameArg ->
+                optional("layout", ClientStringArgumentType.word(), suggests = layoutSuggestions) { layoutArg ->
+                    exec { ctx ->
+                        executeLaunch(ctx.get(usernameArg), ctx.get(layoutArg), say)
+                        1
+                    }
+                }
+            }
+        }
+        literal("layout") {
+            argument("mode", ClientStringArgumentType.word(), suggests = layoutSuggestions) { modeArg ->
+                optional("swap", ClientStringArgumentType.word(), suggests = swapSuggestions) { swapArg ->
+                    exec { ctx ->
+                        executeLayout(ctx.get(modeArg), ctx.get(swapArg), say)
+                        1
+                    }
+                }
+            }
+        }
+        literal("swap") {
+            exec {
+                reportResult(SplitClientManager.swapFocus(), say)
+                1
+            }
+        }
+        literal("bind") {
+            argument("key", ClientStringArgumentType.word()) { keyArg ->
+                exec { ctx ->
+                    executeBind(ctx.get(keyArg), say)
+                    1
+                }
+            }
+        }
+        literal("pair") {
+            optional("port", IntegerArgumentType.integer(1, 65535)) { portArg ->
+                optional("code", ClientStringArgumentType.word()) { codeArg ->
+                    exec { ctx ->
+                        executePair(ctx.get(portArg), ctx.get(codeArg), say)
+                        1
+                    }
+                }
+            }
+        }
+        literal("close") {
+            exec {
+                SplitClientManager.closeSecondary(killProcess = true)
+                say(regular("[Split] Closed Split Client session and restored window layout."))
+                1
+            }
+        }
+    }
+
+    private fun CmdLiteralScope.registerCompanionSubcommands(say: (Component) -> Unit) {
+        literal("join") {
+            optional("mode", ClientStringArgumentType.word(), suggests = joinSuggestions) { modeArg ->
+                exec { ctx ->
+                    executeJoin(ctx.get(modeArg), say)
+                    1
+                }
+            }
+        }
+        literal("login") {
+            exec {
+                reportResult(SplitClientManager.triggerVaultLoginOnSecondary(), say)
+                1
+            }
+        }
+        literal("follow") {
+            optional("radius", DoubleArgumentType.doubleArg(1.0, 64.0), default = 3.0) { radiusArg ->
+                exec { ctx ->
+                    val cmd = SplitPeerCommand(
+                        type = SplitCommandType.FOLLOW_MAIN,
+                        followRadius = ctx.get(radiusArg),
+                    )
+                    reportResult(SplitClientManager.sendCommandToPeer(cmd), say)
+                    1
+                }
+            }
+        }
+        literal("come") {
+            exec {
+                reportResult(SplitClientManager.sendCommandToPeer(SplitPeerCommand(type = SplitCommandType.COME_HERE)), say)
+                1
+            }
+        }
+        literal("hold") {
+            exec {
+                reportResult(
+                    SplitClientManager.sendCommandToPeer(SplitPeerCommand(type = SplitCommandType.HOLD_POSITION)),
+                    say,
+                )
+                1
+            }
+        }
+        literal("stop") {
+            exec {
+                reportResult(SplitClientManager.sendCommandToPeer(SplitPeerCommand(type = SplitCommandType.STOP_ALL)), say)
+                1
+            }
+        }
+    }
+
+    private fun CmdLiteralScope.registerControlSubcommands(say: (Component) -> Unit) {
+        literal("baritone") {
+            argument("command", StringArgumentType.greedyString()) { cmdArg ->
+                exec { ctx ->
+                    executeBaritone(ctx.get(cmdArg), say)
+                    1
+                }
+            }
+        }
+        literal("say") {
+            argument("text", StringArgumentType.greedyString()) { textArg ->
+                exec { ctx ->
+                    executeSay(ctx.get(textArg), say)
+                    1
+                }
+            }
+        }
+        literal("toggle") {
+            argument("module", ClientStringArgumentType.word()) { moduleArg ->
+                exec { ctx ->
+                    val cmd = SplitPeerCommand(
+                        type = SplitCommandType.TOGGLE_MODULE,
+                        textArg = ctx.get(moduleArg),
+                    )
+                    reportResult(SplitClientManager.sendCommandToPeer(cmd), say)
+                    1
+                }
+            }
+        }
+    }
+
+    private fun reportStatus(say: (Component) -> Unit) {
+        val snapshot = SplitClientManager.statusSnapshot()
+        for (line in buildStatusLines(snapshot)) {
+            say(regular(line))
+        }
+    }
+
+    private fun openSplitClientScreen(say: (Component) -> Unit) {
+        if (SelfDestruct.isDestructed) {
+            say(warning("[Split] Split Client is disabled after SelfDestruct."))
+            return
+        }
+        if (ClientInteropServer.isSkipping || isBrowserDisabled) {
+            say(warning("[Split] Browser UI is unavailable; use '.mb split status' or CLI subcommands."))
+            return
+        }
+        val screenType = CustomScreenType.byName("splitclient")
+        if (screenType == null) {
+            say(
+                warning(
+                    "[Split] Split Client theme screen is not registered yet; " +
+                        "use '.mb split status' or CLI subcommands.",
+                ),
+            )
+            return
+        }
+        say(regular("[Split] Opening Split Client control screen..."))
+        mc.schedule {
+            if (!SelfDestruct.isDestructed) {
+                screenType.open()
+            }
+        }
+    }
+
+    private fun executeLaunch(rawUsername: String?, rawLayout: String?, say: (Component) -> Unit) {
+        val current = SplitClientManager.statusSnapshot()
+        val parsedLayout = if (rawLayout == null) {
+            current.layout
+        } else {
+            parseLayout(rawLayout) ?: run {
+                say(warning("[Split] Unknown layout '$rawLayout'. Use side, top, or pip."))
+                return
+            }
+        }
+        val username = rawUsername?.trim()?.takeIf { it.isNotEmpty() } ?: defaultSecondaryUsername()
+        val req = SplitLaunchRequest(
+            slotId = current.slotId,
+            layout = parsedLayout,
+            swapSides = current.swapSides,
+            borderless = current.borderless,
+            focusFollowsAudio = current.focusFollowsAudio,
+            secondaryHeapMb = current.secondaryHeapMb,
+            accountMode = SplitAccountMode.CRACKED,
+            offlineUsername = username,
+        )
+        runCatching { SplitClientManager.launchSecondary(req) }
+            .onSuccess { snap ->
+                say(
+                    regular("[Split] Launched Secondary ")
+                        .append(variable(username))
+                        .append(regular(" (PID ${snap.childPid ?: "?"}, layout ${snap.layout.name})")),
+                )
+            }
+            .onFailure { err ->
+                say(markAsError("[Split] Launch failed: ${err.message ?: err.javaClass.simpleName}"))
+            }
+    }
+
+    private fun executeLayout(rawLayout: String, rawSwap: String?, say: (Component) -> Unit) {
+        val parsedLayout = parseLayout(rawLayout) ?: run {
+            say(warning("[Split] Unknown layout '$rawLayout'. Use side, top, or pip."))
+            return
+        }
+        val current = SplitClientManager.statusSnapshot()
+        val nextSwap = when (rawSwap?.lowercase(Locale.ROOT)) {
+            null -> current.swapSides
+            "swap" -> !current.swapSides
+            "true", "on" -> true
+            "false", "off", "noswap" -> false
+            else -> {
+                say(warning("[Split] Invalid swap option '$rawSwap'. Use swap, true, or false."))
+                return
+            }
+        }
+        val updated = SplitClientManager.updateLayout(
+            layout = parsedLayout,
+            swapSides = nextSwap,
+            borderless = current.borderless,
+            focusFollowsAudio = current.focusFollowsAudio,
+        )
+        say(
+            regular("[Split] Layout set to ")
+                .append(variable(updated.layout.name))
+                .append(regular(" (swap=${updated.swapSides})")),
+        )
+    }
+
+    private fun executeBind(rawKey: String, say: (Component) -> Unit) {
+        val trimmed = rawKey.trim()
+        if (!trimmed.equals("none", ignoreCase = true) && inputByName(trimmed) == InputConstants.UNKNOWN) {
+            say(warning("[Split] Unknown key '$trimmed'. Use a key name like 'f8' or 'none'."))
+            return
+        }
+        val current = SplitClientManager.statusSnapshot()
+        val updated = SplitClientManager.updateLayout(
+            layout = current.layout,
+            swapSides = current.swapSides,
+            borderless = current.borderless,
+            focusFollowsAudio = current.focusFollowsAudio,
+            focusSwapKey = trimmed,
+        )
+        say(regular("[Split] Focus-swap key set to ").append(variable(updated.focusSwapKey)))
+    }
+
+    private fun executeJoin(rawMode: String?, say: (Component) -> Unit) {
+        val openLan = when (rawMode?.lowercase(Locale.ROOT)) {
+            null -> false
+            "lan" -> true
+            else -> {
+                say(warning("[Split] Usage: .mb split join [lan]"))
+                return
+            }
+        }
+        reportResult(SplitClientManager.joinCurrentWorldOnSecondary(openLocalLanIfSingleplayer = openLan), say)
+    }
+
+    private fun executeBaritone(rawCmd: String, say: (Component) -> Unit) {
+        val trimmed = rawCmd.trim()
+        if (trimmed.isEmpty()) {
+            say(warning("[Split] Usage: .mb split baritone <cmd...>"))
+            return
+        }
+        val cmd = SplitPeerCommand(type = SplitCommandType.BARITONE_CMD, textArg = trimmed)
+        reportResult(SplitClientManager.sendCommandToPeer(cmd), say)
+    }
+
+    private fun executeSay(rawText: String, say: (Component) -> Unit) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) {
+            say(warning("[Split] Usage: .mb split say <text...>"))
+            return
+        }
+        val cmd = SplitPeerCommand(type = SplitCommandType.SEND_CHAT, textArg = trimmed)
+        reportResult(SplitClientManager.sendCommandToPeer(cmd), say)
+    }
+
+    private fun executePair(port: Int?, code: String?, say: (Component) -> Unit) {
+        if (port == null && code == null) {
+            runCatching { SplitClientManager.createManualPairingCode() }
+                .onSuccess { snap ->
+                    val created = snap.pairingCode ?: "?"
+                    say(
+                        regular("[Split] Pairing code ")
+                            .append(variable(created))
+                            .append(regular(" ready on port ${ClientInteropServer.PORT} (valid 5 min).")),
+                    )
+                }
+                .onFailure { err ->
+                    say(markAsError("[Split] ${err.message ?: "Cannot create pairing code"}"))
+                }
+            return
+        }
+        if (port == null || code.isNullOrBlank()) {
+            say(warning("[Split] Usage: .mb split pair [port] [code]"))
+            return
+        }
+        runCatching { SplitClientManager.redeemManualPairingCode(port, code) }
+            .onSuccess { reportResult(it, say) }
+            .onFailure { err ->
+                say(markAsError("[Split] Pair failed: ${err.message ?: err.javaClass.simpleName}"))
+            }
+    }
+
+    private fun reportResult(result: SplitCommandResult, say: (Component) -> Unit) {
+        if (result.ok) {
+            say(regular("[Split] ${result.message}"))
+        } else {
+            say(warning("[Split] ${result.status}: ${result.message}"))
+        }
+    }
+
+    private fun parseLayout(raw: String): SplitLayout? = when (raw.trim().lowercase(Locale.ROOT)) {
+        "side", "50", "side_by_side", "side_by_side_50_50" -> SplitLayout.SIDE_BY_SIDE_50_50
+        "top", "top_bottom", "top_bottom_50_50" -> SplitLayout.TOP_BOTTOM_50_50
+        "pip", "70", "70_30", "main_70_alt_30" -> SplitLayout.MAIN_70_ALT_30
+        else -> null
+    }
+
+    private fun defaultSecondaryUsername(): String {
+        val primaryName = NullableBypass.mc()?.user?.name?.trim().orEmpty()
+        if (primaryName.isEmpty()) {
+            return "SplitAlt"
+        }
+        val candidate = "${primaryName.take(12)}_Alt"
+        return if (candidate.equals(primaryName, ignoreCase = true)) "SplitAlt" else candidate
+    }
 }

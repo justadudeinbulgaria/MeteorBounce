@@ -35,6 +35,8 @@ import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthController
 import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthVaults
 import net.ccbluex.liquidbounce.frankenstein.companions.CompanionModManager
 import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptManager
+import net.ccbluex.liquidbounce.frankenstein.split.SplitClientManager
+import net.ccbluex.liquidbounce.frankenstein.split.SplitProfileIsolator
 import net.ccbluex.liquidbounce.integration.interop.BridgeSessionDiscovery
 import net.ccbluex.liquidbounce.integration.interop.mcp.McpBlueprintBuilder
 import net.ccbluex.liquidbounce.integration.screen.ScreenManager
@@ -59,7 +61,8 @@ object SelfDestruct {
     /**
      * Attempt to destruct the client
      */
-    fun destructClient() {
+    @JvmOverloads
+    fun destructClient(wipe: Boolean = false) {
         isDestructed = true
         mc.schedule(::restoreVanilla)
 
@@ -72,6 +75,8 @@ object SelfDestruct {
         mc.gui.hud.chat.recentChat.removeIf {
             it.startsWith(CommandManager.GlobalSettings.prefix)
         }
+
+        runCatching { SplitClientManager.onSelfDestruct(wipe = wipe) }
 
         // Cancel all async tasks and stop the script watcher daemon before wiping disk
         ioScope.cancel()
@@ -151,6 +156,7 @@ object SelfDestruct {
         AddonInstaller.wipeManagedJars()
         UpdateInstaller.wipeManagedFiles()
         CompanionModManager.wipeStagingFiles()
+        runCatching { SplitProfileIsolator.wipeSplitClientArtifacts(mc.gameDirectory.toPath()) }
 
         // History clear
         mc.gui.hud.chat.clearMessages(true)

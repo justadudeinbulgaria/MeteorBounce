@@ -34,6 +34,7 @@ import net.ccbluex.liquidbounce.event.events.GameTickEvent
 import net.ccbluex.liquidbounce.event.events.PipelineEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.frankenstein.opsec.context.ProxySessionSnapshot
+import net.ccbluex.liquidbounce.frankenstein.split.SplitPeerAuth
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.ActiveServerList
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.game.servers
 import net.ccbluex.liquidbounce.utils.client.clientLogger
@@ -311,6 +312,9 @@ object ProxyManager : Config("proxy") {
         if (!active.effectiveResolveDnsRemotely) {
             return false
         }
+        if (isLoopbackTargetHost(serverData?.ip)) {
+            return false
+        }
         return evaluateBedrockPolicy(serverData) == BedrockProxyPolicy.ALLOW_PROXIED
     }
 
@@ -322,6 +326,9 @@ object ProxyManager : Config("proxy") {
         if (currentProxy == null || !proxyServerListPings) {
             return false
         }
+        if (isLoopbackTargetHost(serverData?.ip)) {
+            return false
+        }
         return evaluateBedrockPolicy(serverData) == BedrockProxyPolicy.ALLOW_PROXIED
     }
 
@@ -330,7 +337,42 @@ object ProxyManager : Config("proxy") {
      * directly with an unresolved [InetSocketAddress].
      */
     fun shouldUseUnresolvedBootstrap(remoteAddress: InetSocketAddress): Boolean =
-        remoteAddress.isUnresolved && currentProxy != null && !isCurrentConnectBypassed()
+        remoteAddress.isUnresolved &&
+            currentProxy != null &&
+            !isCurrentConnectBypassed() &&
+            !isLoopbackSocketAddress(remoteAddress)
+
+    /**
+     * Returns `true` when [host] (optionally with a `:port` suffix) targets loopback
+     * (`localhost`, `127.0.0.1`, `::1`, `[::1]`, or any loopback IP literal).
+     */
+    @JvmStatic
+    fun isLoopbackTargetHost(host: String?): Boolean {
+        val trimmed = host?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (SplitPeerAuth.isLoopbackHost(trimmed)) {
+            return true
+        }
+        val extracted = extractHostWithoutPort(trimmed)
+        val lower = extracted.lowercase(Locale.ROOT)
+        if (lower == "localhost" || lower == "localhost." || lower.endsWith(".localhost")) {
+            return true
+        }
+        return SplitPeerAuth.isLoopbackHost(extracted)
+    }
+
+    /**
+     * Returns `true` when [address] resolves to or targets a loopback host.
+     */
+    @JvmStatic
+    fun isLoopbackSocketAddress(address: InetSocketAddress?): Boolean {
+        if (address == null) {
+            return false
+        }
+        if (!address.isUnresolved && address.address?.isLoopbackAddress == true) {
+            return true
+        }
+        return isLoopbackTargetHost(address.hostString)
+    }
 
     /**
      * Creates a [ResolvedServerAddress] wrapping an unresolved [InetSocketAddress] without
@@ -629,6 +671,9 @@ object ProxyManager : Config("proxy") {
         if (channel?.attr(SKIP_PROXY_ATTR)?.get() == true) {
             return false
         }
+        if (isLoopbackSocketAddress(channel?.remoteAddress() as? InetSocketAddress)) {
+            return false
+        }
         if (isNonTcpChannel(channel)) {
             return false
         }
@@ -658,7 +703,10 @@ object ProxyManager : Config("proxy") {
         return object : ChannelInitializer<Channel>() {
             override fun initChannel(channel: Channel) {
                 val pipeline = channel.pipeline()
-                if (!isNonTcpChannel(channel) && pipeline.get(PROXY_HANDLER_NAME) == null) {
+                if (!isNonTcpChannel(channel) &&
+                    !isLoopbackSocketAddress(channel.remoteAddress() as? InetSocketAddress) &&
+                    pipeline.get(PROXY_HANDLER_NAME) == null
+                ) {
                     pipeline.addFirst(PROXY_HANDLER_NAME, active.handler())
                 }
                 pipeline.addLast(delegate)
@@ -739,6 +787,20 @@ object ProxyManager : Config("proxy") {
             localHostPrefixes.any { host.startsWith(it) } ||
             localHostSuffixes.any { host.endsWith(it) } ||
             isPrivate172(host)
+    }
+
+    private fun extractHostWithoutPort(trimmed: String): String {
+        if (trimmed.startsWith('[')) {
+            val closeIdx = trimmed.indexOf(']')
+            if (closeIdx > 1) {
+                return trimmed.substring(1, closeIdx).trim()
+            }
+        }
+        val firstColon = trimmed.indexOf(':')
+        if (firstColon > 0 && firstColon == trimmed.lastIndexOf(':')) {
+            return trimmed.substring(0, firstColon).trim()
+        }
+        return trimmed
     }
 
     private fun isPrivate172(host: String): Boolean {

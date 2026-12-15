@@ -86,7 +86,8 @@ public abstract class MixinServerStatusPinger {
         Operation<Optional<ResolvedServerAddress>> original,
         @Local(argsOnly = true) ServerData data
     ) {
-        if (ProxyManager.INSTANCE.shouldProxyServerListPing(data)
+        if (!ProxyManager.isLoopbackTargetHost(address.getHost())
+            && ProxyManager.INSTANCE.shouldProxyServerListPing(data)
             && ProxyManager.INSTANCE.shouldResolveDnsRemotely(data)) {
             return Optional.of(
                 ProxyManager.INSTANCE.unresolvedServerAddress(address.getHost(), address.getPort())
@@ -109,7 +110,8 @@ public abstract class MixinServerStatusPinger {
         Operation<Connection> original,
         @Local(argsOnly = true) ServerData data
     ) {
-        if (ProxyManager.INSTANCE.shouldProxyServerListPing(data)) {
+        if (!ProxyManager.isLoopbackSocketAddress(address)
+            && ProxyManager.INSTANCE.shouldProxyServerListPing(data)) {
             return original.call(address, groupHolder, logger);
         }
         ProxyManager.INSTANCE.enterConnectBypass();
@@ -156,7 +158,9 @@ public abstract class MixinServerStatusPinger {
         @Local(argsOnly = true) InetSocketAddress address,
         @Local(argsOnly = true) ServerData data
     ) {
-        if (address.isUnresolved() && ProxyManager.INSTANCE.shouldProxyServerListPing(data)) {
+        if (address.isUnresolved()
+            && !ProxyManager.isLoopbackSocketAddress(address)
+            && ProxyManager.INSTANCE.shouldProxyServerListPing(data)) {
             bootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
             return bootstrap.connect(address);
         }

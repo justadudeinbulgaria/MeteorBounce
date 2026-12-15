@@ -162,9 +162,11 @@ public abstract class MixinConnection {
     private static AbstractBootstrap<Bootstrap, Channel> hookProxyBootstrapAttributes(
         Bootstrap bootstrap,
         ChannelHandler handler,
-        Operation<AbstractBootstrap<Bootstrap, Channel>> original
+        Operation<AbstractBootstrap<Bootstrap, Channel>> original,
+        @Local(argsOnly = true) InetSocketAddress remoteAddress
     ) {
-        if (ProxyManager.INSTANCE.isCurrentConnectBypassed()) {
+        if (ProxyManager.INSTANCE.isCurrentConnectBypassed()
+            || ProxyManager.isLoopbackSocketAddress(remoteAddress)) {
             bootstrap.attr(ProxyManager.SKIP_PROXY_ATTR, Boolean.TRUE);
         }
         return original.call(bootstrap, handler);

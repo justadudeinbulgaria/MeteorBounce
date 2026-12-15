@@ -49,6 +49,7 @@ class HudDefaultsTest {
                 "Elytra Flight Telemetry",
                 "Baritone",
                 "Automation Simulation",
+                "SplitClient",
             ),
             on,
         )

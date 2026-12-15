@@ -107,7 +107,7 @@ object HudDefaults {
 
     // Under the web module list's corner; compact placeholder height until first frame measures active rows
     val ACTIVE_MODULES = Spec(
-        "Unified Active Modules", false, ScreenAxisX.RIGHT, 16, ScreenAxisY.TOP, 64, 140f, 48f,
+        "Unified Active Modules", false, ScreenAxisX.RIGHT, 16, ScreenAxisY.TOP, 64, 140f, 24f,
     )
 
     // Right column below Automation Simulation; compact idle height keeps crowded 640x360 packing overlap-free
@@ -125,10 +125,15 @@ object HudDefaults {
         "Protocol Diagnostics", false, ScreenAxisX.RIGHT, 16, ScreenAxisY.TOP, 344, 160f, 36f,
     )
 
+    // Top center above Baritone; compact pre-frame height keeps 640x360 packing overlap-free
+    val SPLIT_CLIENT = Spec(
+        "SplitClient", true, ScreenAxisX.CENTER_TRANSLATED, 0, ScreenAxisY.TOP, 8, 140f, 24f,
+    )
+
     val all: Map<String, Spec> = listOf(
         PERFORMANCE, MEMORY, FRAME_TIME, SERVER, FPS_GRAPH, STATUS, ANTI_CHEAT, WORLD, DIAGNOSTICS, MINIMAP,
         SMART,
         DURABILITY, ELYTRA, BARITONE, TARGET, AUTOMATION, ACTIVE_MODULES, CRUISE, GOALS, SERVER_CONTEXT,
-        PROTOCOL_DIAGNOSTICS,
+        PROTOCOL_DIAGNOSTICS, SPLIT_CLIENT,
     ).associateBy { it.name }
 }

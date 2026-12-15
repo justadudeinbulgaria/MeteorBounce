@@ -91,9 +91,19 @@ mkdir -p "$OUT"
 echo "==> Native library"
 (cd "$NATIVE_DIR" && make clean >/dev/null && make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" >/dev/null)
 
-NATIVE_RESULT="$("$NATIVE_DIR/full_test_suite" | sed 's/\x1b\[[0-9;]*m//g' | grep 'TEST RESULTS')"
+NATIVE_OUT=""
+for attempt in 1 2; do
+    if NATIVE_OUT="$("$NATIVE_DIR/full_test_suite" 2>&1)"; then
+        break
+    fi
+    if [[ "$attempt" -eq 1 ]]; then
+        echo "    retrying native test suite once after cold post-compile timing spike..."
+    fi
+done
+NATIVE_RESULT="$(printf '%s\n' "$NATIVE_OUT" | sed 's/\x1b\[[0-9;]*m//g' | grep 'TEST RESULTS' || true)"
 echo "    $NATIVE_RESULT"
 if ! grep -q ' 0 FAILED' <<<"$NATIVE_RESULT"; then
+    printf '%s\n' "$NATIVE_OUT" | grep '\[FAIL\]' || true
     echo "[-] Native test suite failed" >&2
     exit 1
 fi

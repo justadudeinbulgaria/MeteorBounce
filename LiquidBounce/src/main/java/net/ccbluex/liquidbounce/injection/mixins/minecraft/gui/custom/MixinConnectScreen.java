@@ -216,6 +216,9 @@ public abstract class MixinConnectScreen extends MixinScreen implements LoadingS
 
         if (bedrockPolicy == ProxyManager.BedrockProxyPolicy.BYPASS_BEDROCK) {
             ProxyManager.INSTANCE.markSessionBypass("Bedrock UDP");
+        } else if (ProxyManager.INSTANCE.getCurrentProxy() != null
+            && ProxyManager.isLoopbackTargetHost(address.getHost())) {
+            ProxyManager.INSTANCE.markSessionBypass("Loopback");
         } else {
             ProxyManager.INSTANCE.clearSessionBypass();
         }
@@ -329,7 +332,8 @@ abstract class MixinConnectScreenThread {
         ServerAddress address,
         Operation<Optional<ResolvedServerAddress>> original
     ) {
-        if (ProxyManager.INSTANCE.shouldResolveDnsRemotely(this.val$server)) {
+        if (!ProxyManager.isLoopbackTargetHost(address.getHost())
+            && ProxyManager.INSTANCE.shouldResolveDnsRemotely(this.val$server)) {
             return Optional.of(
                 ProxyManager.INSTANCE.unresolvedServerAddress(address.getHost(), address.getPort())
             );
@@ -351,7 +355,8 @@ abstract class MixinConnectScreenThread {
         Operation<ChannelFuture> original
     ) {
         if (ProxyManager.INSTANCE.evaluateBedrockPolicy(this.val$server)
-            != ProxyManager.BedrockProxyPolicy.BYPASS_BEDROCK) {
+            != ProxyManager.BedrockProxyPolicy.BYPASS_BEDROCK
+            && !ProxyManager.isLoopbackSocketAddress(address)) {
             return original.call(address, groupHolder, connection);
         }
 

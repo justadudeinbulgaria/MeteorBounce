@@ -13,6 +13,7 @@ import type {
     Server,
     Session,
     Setting,
+    SplitStatusSnapshot,
     StatusEffect,
     TextComponent,
 } from "./types";
@@ -53,6 +54,7 @@ export interface EventMap {
     virtualScreen: VirtualScreenEvent;
     loadingState: LoadingStateEvent;
     mcpStateChange: McpStateChangeEvent;
+    splitStateChange: SplitStateChangeEvent;
     companionModsProgress: CompanionModsProgressEvent;
     serverPinged: ServerPingedEvent;
     componentsUpdate: ComponentsUpdateEvent;
@@ -355,4 +357,8 @@ export interface CompanionModsProgressEvent {
 
 export interface McpStateChangeEvent {
     status: McpStatusSnapshot;
+}
+
+export interface SplitStateChangeEvent {
+    status: SplitStatusSnapshot;
 }

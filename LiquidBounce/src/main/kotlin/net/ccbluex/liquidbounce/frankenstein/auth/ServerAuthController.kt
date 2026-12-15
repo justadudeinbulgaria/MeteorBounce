@@ -152,6 +152,7 @@ internal data class PendingAuthAttempt(
     val source: AuthSource,
     val targetTier: VaultTier,
     val startedAtMs: Long,
+    val transientNoPersist: Boolean = false,
     var usageRetries: Int = 0,
     var rateRetries: Int = 0,
     var retryAtMs: Long? = null,
@@ -169,6 +170,7 @@ internal data class OutgoingAuthParse(
  * Enforces commit-on-success, zero brute-force retries, single usage/rate-limit retry, and passive
  * capture of manual `/login`, `/register`, and `/changepassword` commands.
  */
+@Suppress("LargeClass")
 internal class ServerAuthEngine(
     private val vaultProvider: () -> ServerAuthVault,
 ) {
@@ -478,6 +480,92 @@ internal class ServerAuthEngine(
         cmd to null
     }
 
+    /**
+     * Prepares an in-memory, non-persisting Split Client Secondary auth submission so `P2` never
+     * creates local vault files inside `split/<slot>/`.
+     */
+    @Suppress("LongParameterList")
+    fun prepareTransientSplitSubmission(
+        providedPassword: String?,
+        allowAutoRegister: Boolean,
+        defaultLoginCmd: String = "login",
+        defaultRegisterCmd: String = "register",
+        defaultRepeatOnRegister: Boolean = true,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<AuthSubmissionCommand?, AuthExecutionReport?> = synchronized(lock) {
+        val preconditionError = checkSubmissionPreconditionsLocked("auto")
+        if (preconditionError != null) return@synchronized null to preconditionError
+
+        val srv = serverKey!!
+        val usr = username!!
+        val resolved = resolveTransientSplitCredential(usr, providedPassword, allowAutoRegister)
+            ?: return@synchronized null to earlyReportLocked(
+                "NO_CREDENTIAL",
+                "No credential stored on Primary and server prompt is not registration",
+            )
+        val (resolvedAction, resolvedPassword, resolvedSource) = resolved
+
+        val rejectKey = "$srv|${usr.lowercase(Locale.ENGLISH)}|$resolvedPassword"
+        if (rejectKey in rejectedCredentials) {
+            return@synchronized null to earlyReportLocked(
+                "FAILED",
+                "This credential was already rejected during this connection; update it on Primary.",
+                lastFailureKind ?: AuthFailureKind.WRONG_PASSWORD,
+            )
+        }
+
+        val cmdName = resolveSplitCommandName(resolvedAction, defaultLoginCmd, defaultRegisterCmd)
+        val repeat = detectedRepeatHint ?: defaultRepeatOnRegister
+        pendingAttempt = PendingAuthAttempt(
+            serverKey = srv,
+            username = usr,
+            action = resolvedAction,
+            password = resolvedPassword,
+            repeatPassword = repeat,
+            commandName = cmdName,
+            source = resolvedSource,
+            targetTier = VaultTier.MCP,
+            startedAtMs = nowMs,
+            transientNoPersist = true,
+        )
+        lastFailureKind = null
+        phase = AuthPhase.AWAITING_RESULT
+        AuthSubmissionCommand(resolvedAction, cmdName, resolvedPassword, repeat, dialogOpen) to null
+    }
+
+    private fun resolveTransientSplitCredential(
+        usr: String,
+        providedPassword: String?,
+        allowAutoRegister: Boolean,
+    ): Triple<AuthActionKind, String, AuthSource>? {
+        if (!providedPassword.isNullOrEmpty()) {
+            val action = if (detectedPrompt == AuthPromptKind.REGISTER) {
+                AuthActionKind.REGISTER
+            } else {
+                AuthActionKind.LOGIN
+            }
+            return Triple(action, providedPassword, AuthSource.USER_VAULT)
+        }
+        if (!allowAutoRegister || detectedPrompt == AuthPromptKind.LOGIN) {
+            return null
+        }
+        return Triple(
+            AuthActionKind.REGISTER,
+            AuthVaultCrypto.generateCompliantPassword(usr),
+            AuthSource.GENERATED,
+        )
+    }
+
+    private fun resolveSplitCommandName(
+        action: AuthActionKind,
+        defaultLoginCmd: String,
+        defaultRegisterCmd: String,
+    ): String {
+        val hintPrefix = if (action == AuthActionKind.REGISTER) "r" else "l"
+        val fallback = if (action == AuthActionKind.REGISTER) defaultRegisterCmd else defaultLoginCmd
+        return detectedCommandHint?.takeIf { it.startsWith(hintPrefix) } ?: fallback
+    }
+
     private fun checkSubmissionPreconditionsLocked(mode: String): AuthExecutionReport? = when {
         phase == AuthPhase.AWAITING_RESULT ->
             earlyReportLocked("IN_PROGRESS", "An authentication attempt is already in flight")
@@ -642,17 +730,22 @@ internal class ServerAuthEngine(
         message: String,
         nowMs: Long,
     ): AuthExecutionReport {
-        val vault = vaultProvider()
-        val commit = vault.recordSuccessfulLogin(
-            server = attempt.serverKey,
-            username = attempt.username,
-            usedPassword = attempt.password,
-            preferredTier = attempt.targetTier,
-            preferredCommand = attempt.commandName.takeIf { attempt.action == AuthActionKind.LOGIN },
-            repeatOnRegister = attempt.repeatPassword.takeIf { attempt.action == AuthActionKind.REGISTER },
-            lastResult = "AUTHENTICATED",
-            nowMs = nowMs,
-        )
+        val saved = if (attempt.transientNoPersist) {
+            false
+        } else {
+            val vault = vaultProvider()
+            val commit = vault.recordSuccessfulLogin(
+                server = attempt.serverKey,
+                username = attempt.username,
+                usedPassword = attempt.password,
+                preferredTier = attempt.targetTier,
+                preferredCommand = attempt.commandName.takeIf { attempt.action == AuthActionKind.LOGIN },
+                repeatOnRegister = attempt.repeatPassword.takeIf { attempt.action == AuthActionKind.REGISTER },
+                lastResult = "AUTHENTICATED",
+                nowMs = nowMs,
+            )
+            commit.status != VaultCommitStatus.STAGED_PENDING_UNLOCK
+        }
         pendingAttempt = null
         phase = AuthPhase.AUTHENTICATED
         lastFailureKind = null
@@ -662,7 +755,7 @@ internal class ServerAuthEngine(
         val report = buildReportLocked(
             status = "AUTHENTICATED",
             action = attempt.action,
-            saved = commit.status != VaultCommitStatus.STAGED_PENDING_UNLOCK,
+            saved = saved,
             source = attempt.source,
             failureKind = null,
             message = message,
@@ -737,7 +830,12 @@ internal class ServerAuthEngine(
         if (attempt != null && signal.kind in NON_RETRYABLE_FAILURES) {
             rejectedCredentials.add("${attempt.serverKey}|${attempt.username.lowercase(Locale.ENGLISH)}|${attempt.password}")
         }
-        if (recordInVault && attempt != null && attempt.source != AuthSource.GENERATED && attempt.source != AuthSource.MANUAL) {
+        if (recordInVault &&
+            attempt != null &&
+            !attempt.transientNoPersist &&
+            attempt.source != AuthSource.GENERATED &&
+            attempt.source != AuthSource.MANUAL
+        ) {
             vaultProvider().recordLastResult(attempt.serverKey, attempt.username, signal.kind.name)
         }
         val report = buildReportLocked(
@@ -935,6 +1033,65 @@ internal object ServerAuthController : EventListener {
         return withTimeoutOrNull(boundedTimeoutSec * 1_000L) {
             deferred.await()
         } ?: engine.onWaitTimeout()
+    }
+
+    /**
+     * Executes a vault-granted or auto-generated Split Secondary authentication attempt in memory
+     * without persisting any vault files into Secondary's `split/<slot>/` directory.
+     */
+    suspend fun executeTransientSplitAuth(
+        providedPassword: String?,
+        allowAutoRegister: Boolean = true,
+        timeoutSeconds: Int = 12,
+    ): Pair<AuthExecutionReport, String?> {
+        val boundedTimeoutSec = timeoutSeconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
+
+        withContext(Dispatchers.Minecraft) {
+            refreshConnectionContext()
+            inspectCurrentScreen()
+        }
+
+        if (engine.detectedPrompt == AuthPromptKind.PREMIUM_CHOICE) {
+            clickPremiumNoAction()
+            waitForPromptAfterPremium()
+        }
+
+        val (cmd, early, deferred) = withContext(Dispatchers.Minecraft) {
+            refreshConnectionContext()
+            inspectCurrentScreen()
+            val (submission, earlyReport) = engine.prepareTransientSplitSubmission(
+                providedPassword = providedPassword,
+                allowAutoRegister = allowAutoRegister,
+                defaultLoginCmd = ModuleAutoAccount.loginCommandSetting,
+                defaultRegisterCmd = ModuleAutoAccount.registerCommandSetting,
+                defaultRepeatOnRegister = ModuleAutoAccount.repeatPasswordOnRegisterSetting,
+            )
+            if (earlyReport != null) {
+                Triple(null, earlyReport, null)
+            } else {
+                val waiter = engine.attachWaiter()
+                submitCommandOnGameThread(submission!!)
+                Triple(submission, null, waiter)
+            }
+        }
+
+        if (early != null) return early to null
+        if (cmd == null || deferred == null) return engine.onWaitTimeout() to null
+
+        val report = withTimeoutOrNull(boundedTimeoutSec * 1_000L) {
+            deferred.await()
+        } ?: engine.onWaitTimeout()
+
+        val newlyRegistered = if (
+            report.status == "AUTHENTICATED" &&
+            cmd.action == AuthActionKind.REGISTER &&
+            providedPassword.isNullOrEmpty()
+        ) {
+            cmd.password
+        } else {
+            null
+        }
+        return report to newlyRegistered
     }
 
     @Suppress("unused")

@@ -130,6 +130,8 @@
   "meteorbounce.command.coordinates.copy.success": "Successfully copied your coordinates to your clipboard.",
   "meteorbounce.command.coordinates.description": "Shows your coordinates, copies them to your clipboard or sends them to other players using /msg.",
   "meteorbounce.command.meteorbounce.description": "Shows the status of the Meteor and Wurst sandbox bridges.",
+  "meteorbounce.command.meteorbounce.split.description": "Manages Split Client dual-window companion sessions.",
+  "meteorbounce.hud.splitClient.description": "Shows linked Split Client companion status, vitals, distance, proxy, and OpSec lock.",
   "meteorbounce.command.anubis.description": "Inspects ported Anubis 0.9.9 modules and displays GPL-3.0 upstream attribution.",
   "meteorbounce.command.anubis.status.description": "Lists all 19 Anubis modules and their current enabled state.",
   "meteorbounce.command.anubis.credits.description": "Prints GPL-3.0 upstream attribution for Anubis 0.9.9 (4ldenz).",

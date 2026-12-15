@@ -27,7 +27,11 @@ import net.ccbluex.liquidbounce.event.Event
 import net.ccbluex.liquidbounce.integration.interop.protocol.event.WebSocketEvent
 import net.ccbluex.liquidbounce.features.addon.AddonApi
 import net.ccbluex.liquidbounce.features.blink.BlinkManager
+import net.ccbluex.liquidbounce.frankenstein.split.SplitStatusSnapshot
 import net.minecraft.network.protocol.Packet
+
+@Tag("splitStateChange")
+class SplitStateChangeEvent(val status: SplitStatusSnapshot) : Event(), WebSocketEvent
 
 @Tag("pipeline")
 class PipelineEvent(val channelPipeline: ChannelPipeline, val local: Boolean) : Event()

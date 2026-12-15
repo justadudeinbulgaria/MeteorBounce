@@ -40,6 +40,7 @@ import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.prox
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.screenRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.scriptRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.sessionRoutes
+import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.splitUiRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.spooferRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.themeRoutes
 import net.ccbluex.liquidbounce.integration.interop.protocol.rest.v1.client.userRoutes
@@ -84,6 +85,7 @@ internal fun Route.registerInteropFunctions() = route("/api/v1/client") {
     screenshotRoutes()
     bridgeRoutes()
     mcpControlRoutes()
+    splitUiRoutes()
     antiCheatRoutes()
     interconnectRoutes()
     smartRoutes()

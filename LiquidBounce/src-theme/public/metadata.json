@@ -17,7 +17,8 @@
     "singleplayer",
     "baritone",
     "baritone-left",
-    "companion_mods"
+    "companion_mods",
+    "splitclient"
   ],
   "overlays": [
     "basicmenu",
