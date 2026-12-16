@@ -42,7 +42,7 @@ import net.minecraft.client.gui.screens.TitleScreen
 private fun Route.getVirtualScreenInfo() = get("/virtualScreen") {
     call.respond(JsonObject().apply {
         addProperty("name", ScreenManager.screen?.type?.routeName)
-        addProperty("showingSplash", mc.gui.overlay() is LoadingOverlay)
+        addProperty("showingSplash", mc.gui.overlay()?.let { it is LoadingOverlay && it.isPausing() } == true)
     })
 }
 

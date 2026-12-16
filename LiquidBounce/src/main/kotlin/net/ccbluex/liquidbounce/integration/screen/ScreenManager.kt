@@ -37,6 +37,7 @@ import net.ccbluex.liquidbounce.event.waitMatchesWithTimeout
 import net.ccbluex.liquidbounce.features.module.modules.render.ModuleClickGui
 import net.ccbluex.liquidbounce.features.module.modules.render.ModuleHud
 import net.ccbluex.liquidbounce.integration.backend.BrowserBackendManager
+import net.ccbluex.liquidbounce.integration.backend.isBrowserDisabled
 import net.ccbluex.liquidbounce.integration.backend.browser.Browser
 import net.ccbluex.liquidbounce.integration.backend.browser.BrowserState
 import net.ccbluex.liquidbounce.integration.backend.browser.GlobalBrowserSettings
@@ -74,11 +75,11 @@ object ScreenManager : EventListener {
      * [BrowserBackendManager.isSkipping] is true.
      */
     var mainBrowser: Browser? = null
-        private set
+        internal set
     val browserSettings = IntegrationBrowserSettings(0, ::restart)
 
     var theme: Theme? = null
-        private set
+        internal set
     var screen: CustomScreen? = null
         private set
 
@@ -261,6 +262,7 @@ object ScreenManager : EventListener {
     @Suppress("unused")
     private val screenUpdater = handler<GameTickEvent> {
         handleCurrentScreen(mc.gui.screen())
+        ScreenRecoveryCoordinator.tick()
     }
 
     @Suppress("unused")
@@ -334,7 +336,7 @@ object ScreenManager : EventListener {
             return false
         }
 
-        if (ClientInteropServer.isSkipping) {
+        if (ScreenRecoveryCoordinator.shouldBypassCustomScreens(ClientInteropServer.isSkipping, isBrowserDisabled)) {
             return if (screen is CustomSharedMinecraftScreen) {
                 val original = screen.originalScreen
                 if (original is CustomSharedMinecraftScreen) {

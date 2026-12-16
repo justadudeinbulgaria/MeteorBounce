@@ -1,8 +1,9 @@
 <script lang="ts">
     import Router, {location} from "svelte-spa-router";
     import Hud from "./routes/hud/Hud.svelte";
-    import {getMetadata, getTheme, getVirtualScreen} from "./integration/rest";
-    import {cleanupListeners, listenAlways} from "./integration/ws";
+    import {confirmVirtualScreen, getMetadata, getTheme, getVirtualScreen} from "./integration/rest";
+    import {cleanupListeners, listenAlways, socketOpen} from "./integration/ws";
+    import {bootstrapApp} from "./integration/app_bootstrap";
     import {onMount} from "svelte";
     import {insertPersistentData} from "./integration/persistent_storage";
     import {isStatic} from "./integration/host";
@@ -25,7 +26,6 @@
     import MeteorBounceLoader from "./components/MeteorBounceLoader.svelte";
     import LesterActivityIndicator from "./components/LesterActivityIndicator.svelte";
     import {intToRgba, rgbaToHex} from "./integration/util";
-    import type {ThemeColorChangeEvent} from "./integration/events";
     import Menu from "./routes/menu/common/Menu.svelte";
     import MenuContent from "./routes/menu/common/MenuContent.svelte";
     import {push} from "./integration/router";
@@ -108,56 +108,19 @@
 
     onMount(async () => {
         try {
-            let metadata = await getMetadata();
-            let defaultSurfaceColor = metadata.colors.Tint;
-
-            let theme = await getTheme(metadata.id);
-
-            applyAccentColor(theme.colors.accent);
-            applyTintColor(defaultSurfaceColor, theme.colors.tint);
-
-            await insertPersistentData();
-
-            listenAlways("themeColorChange", async (event: ThemeColorChangeEvent) => {
-                if (event.themeId !== metadata?.id) {
-                    return;
-                }
-
-                switch (event.name) {
-                    case "Accent":
-                        applyAccentColor(event.value);
-                        break;
-                    case "Tint":
-                        applyTintColor(defaultSurfaceColor, event.value);
-                        break;
-                }
+            await bootstrapApp({
+                isStatic,
+                socketOpen,
+                listenAlways,
+                getMetadata,
+                getTheme,
+                insertPersistentData,
+                applyAccentColor,
+                applyTintColor,
+                getVirtualScreen,
+                changeRoute,
+                confirmVirtualScreen,
             });
-
-            if (isStatic) {
-                return;
-            }
-
-            listenAlways("socketReady", async () => {
-                const virtualScreen = await getVirtualScreen();
-                await changeRoute(virtualScreen.name || "none");
-            });
-
-            listenAlways("virtualScreen", async (event: any) => {
-                console.log(`[Router] Virtual screen change to ${event.screenName}`);
-                const action = event.action;
-
-                switch (action) {
-                    case "close":
-                        await changeRoute("none");
-                        break;
-                    case "open":
-                        await changeRoute(event.screenName || "none");
-                        break;
-                }
-            });
-
-            const virtualScreen = await getVirtualScreen();
-            await changeRoute(virtualScreen.name || "none");
         } finally {
             try {
                 if (typeof sessionStorage !== "undefined") {

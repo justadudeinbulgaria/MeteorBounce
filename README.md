@@ -19,7 +19,7 @@
 
 <p>
   <a href="https://justadudeinbulgaria.github.io/MeteorBounce/"><strong>Website</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.43.3</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.43.4</strong></a> &nbsp;·&nbsp;
   <a href="#visual-showcase"><strong>Showcase</strong></a> &nbsp;·&nbsp;
   <a href="#quick-install"><strong>Quick Install</strong></a> &nbsp;·&nbsp;
   <a href="#genuine-release-verification-ed25519"><strong>Verify Signature</strong></a> &nbsp;·&nbsp;
@@ -101,7 +101,7 @@
 
 ### Steps
 1. Create a **Minecraft 26.2** Fabric profile configured to run on **Java 25**.
-2. Download `meteorbounce-0.43.3.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
+2. Download `meteorbounce-0.43.4.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
 3. Drop the JAR into your `mods` folder and launch:
 
 | Platform | Default `mods` Folder |
@@ -128,7 +128,7 @@ java tools/ReleaseSigner.java verify \
   --pubkey "MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=" \
   --manifest release-manifest.json \
   --sig release-manifest.json.sig \
-  --jar meteorbounce-0.43.3.jar
+  --jar meteorbounce-0.43.4.jar
 ```
 
 On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Windows (when the active JAR is file-locked), it stages the verified JAR safely inside `mods/meteorbounce-updates/` to prevent duplicate-mod-ID crashes. Pass `-Dmeteorbounce.disableUpdater=true` to disable update checks completely. See [Signed Auto-Updater & Verification](https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Signed-Auto-Updater-and-Verification) for full security details.

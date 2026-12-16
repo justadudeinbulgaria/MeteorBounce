@@ -120,7 +120,8 @@ internal object LoadingScreenTracker : EventListener {
         overlayIsLoading: Boolean,
         screenIsTaskProgress: Boolean,
         selfDestructed: Boolean,
-    ): Boolean = !selfDestructed && (overlayIsLoading || screenIsTaskProgress)
+        overlayIsPausing: Boolean = true,
+    ): Boolean = !selfDestructed && ((overlayIsLoading && overlayIsPausing) || screenIsTaskProgress)
 
     fun shouldSkipInvalidate(
         prevType: CustomScreenType?,

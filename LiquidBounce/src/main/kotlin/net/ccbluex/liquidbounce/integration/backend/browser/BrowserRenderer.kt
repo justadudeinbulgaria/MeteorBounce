@@ -113,9 +113,11 @@ class BrowserRenderer(val browser: Browser) : EventListener, AutoCloseable {
         ) {
             return true
         }
+        val overlay = mc.gui.overlay()
         return isMainBrowser &&
             LoadingScreenTracker.shouldHideMainBrowserForNativeSplash(
-                overlayIsLoading = mc.gui.overlay() is LoadingOverlay,
+                overlayIsLoading = overlay is LoadingOverlay,
+                overlayIsPausing = overlay?.isPausing() ?: false,
                 screenIsTaskProgress = mc.gui.screen() is TaskProgressScreen,
                 selfDestructed = SelfDestruct.isDestructed,
             )

@@ -27,8 +27,8 @@ CURRENT_VERSION = next(
         for line in GRADLE_PROPS.read_text(encoding="utf-8").splitlines()
         if line.startswith("mod_version=")
     ),
-    "0.43.3",
-) if GRADLE_PROPS.exists() else "0.43.3"
+    "0.43.4",
+) if GRADLE_PROPS.exists() else "0.43.4"
 SHOTS_DIR = Path(
     os.environ.get("MB_SITE_SHOTS_DIR", str(REPO_ROOT / "scripts" / "artifacts" / "site-verify"))
 )

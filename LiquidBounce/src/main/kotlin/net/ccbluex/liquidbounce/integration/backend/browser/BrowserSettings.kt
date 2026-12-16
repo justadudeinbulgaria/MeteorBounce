@@ -30,6 +30,7 @@ import net.ccbluex.liquidbounce.integration.backend.BrowserBackendManager.backen
 import net.ccbluex.liquidbounce.integration.backend.isBrowserAccelerationDisabled
 import net.ccbluex.liquidbounce.integration.screen.ScreenManager
 import net.ccbluex.liquidbounce.utils.client.mc
+import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention
 import net.ccbluex.liquidbounce.utils.render.refreshRate
 import kotlin.math.max
 
@@ -53,7 +54,9 @@ object GlobalBrowserSettings : ValueGroup("GuiRenderer"), EventListener {
         private set
 
     @Suppress("unused")
-    private val browserReadyHandler = handler<BrowserReadyEvent> { event ->
+    private val browserReadyHandler = handler<BrowserReadyEvent>(
+        priority = (EventPriorityConvention.FIRST_PRIORITY + 1).toShort(),
+    ) { _ ->
         val accelerationFlags = backend?.accelerationFlags ?: BrowserAccelerationFlags.UNSUPPORTED
 
         if (!isBrowserAccelerationDisabled && accelerationFlags.isSupported) {
