@@ -38,6 +38,11 @@
 > [!TIP]
 > **New in v0.44.0:** **Quick Setup** (reversible context-aware Automatic Configurator), **Simple View**, **7-Engine Interconnect (106 families) + 1-Click Conflict Resolution**, **Tungsten stall/pause/door/step polish**, **Split Client hotkey capture & 61-tool MCP**, and updated Wiki documentation!
 
+> [!NOTE]
+> **Dev Post-It — Known Issue & Fix In Progress**
+> - **Tungsten / Baritone Pathfinding:** We are aware of inaccurate pathfinding edge cases and are actively working on a fix.
+> - **Automation Stability:** General reliability and recovery improvements across autopilot and autonomous tasks are also underway.
+
 ## Visual Showcase
 
 <table>

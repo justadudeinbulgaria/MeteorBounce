@@ -795,6 +795,45 @@ button {
         inset 0 1px 0 rgba(254, 240, 138, 0.34);
 }
 
+.dev-postit-alt {
+    background: linear-gradient(
+        158deg,
+        rgba(249, 115, 22, 0.18),
+        rgba(38, 17, 22, 0.88) 54%,
+        rgba(18, 11, 24, 0.92)
+    );
+    border-color: rgba(251, 146, 60, 0.48);
+    box-shadow:
+        0 14px 28px rgba(4, 2, 12, 0.56),
+        0 0 18px rgba(249, 115, 22, 0.14),
+        inset 0 1px 0 rgba(254, 215, 170, 0.24);
+    transform: rotate(1.1deg);
+}
+
+.dev-postit-alt:hover {
+    transform: rotate(0deg) translateY(-2px);
+    border-color: rgba(253, 186, 116, 0.76);
+    box-shadow:
+        0 18px 34px rgba(4, 2, 12, 0.64),
+        0 0 24px rgba(249, 115, 22, 0.22),
+        inset 0 1px 0 rgba(254, 215, 170, 0.34);
+}
+
+.dev-postit-alt .postit-tape {
+    transform: translateX(-50%) rotate(-1.5deg);
+    background: linear-gradient(180deg, rgba(254, 215, 170, 0.36), rgba(249, 115, 22, 0.18));
+    border-color: rgba(254, 215, 170, 0.30);
+}
+
+.dev-postit-alt .postit-pin {
+    background: #fb923c;
+    box-shadow: 0 0 8px rgba(251, 146, 60, 0.85);
+}
+
+.dev-postit-alt .postit-label {
+    color: #fdba74;
+}
+
 .postit-tape {
     position: absolute;
     top: -7px;
