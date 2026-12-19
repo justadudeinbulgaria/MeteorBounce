@@ -12,6 +12,7 @@ import type {
     SplitLifecycleState,
     SplitPeerCommand,
     SplitPeerTelemetry,
+    SplitRole,
     SplitStatusSnapshot,
 } from "../../../integration/types";
 
@@ -428,6 +429,136 @@ export function buildQuickSplitCommand(rawInput: string): SplitPeerCommand | nul
         return arg ? { type: "TOGGLE_MODULE", textArg: arg } : null;
     }
     return { type: "SEND_CHAT", textArg: trimmed };
+}
+
+export const SPLIT_UNBOUND_KEY = "key.keyboard.unknown";
+
+const DOM_CODE_TO_MC_KEY: Readonly<Record<string, string>> = {
+    AltLeft: "key.keyboard.left.alt",
+    AltRight: "key.keyboard.right.alt",
+    ControlLeft: "key.keyboard.left.control",
+    ControlRight: "key.keyboard.right.control",
+    ShiftLeft: "key.keyboard.left.shift",
+    ShiftRight: "key.keyboard.right.shift",
+    MetaLeft: "key.keyboard.left.win",
+    OSLeft: "key.keyboard.left.win",
+    MetaRight: "key.keyboard.right.win",
+    OSRight: "key.keyboard.right.win",
+    Tab: "key.keyboard.tab",
+    Space: "key.keyboard.space",
+    Enter: "key.keyboard.enter",
+    CapsLock: "key.keyboard.caps.lock",
+    Insert: "key.keyboard.insert",
+    Delete: "key.keyboard.delete",
+    Home: "key.keyboard.home",
+    End: "key.keyboard.end",
+    PageUp: "key.keyboard.page.up",
+    PageDown: "key.keyboard.page.down",
+    ArrowUp: "key.keyboard.up",
+    ArrowDown: "key.keyboard.down",
+    ArrowLeft: "key.keyboard.left",
+    ArrowRight: "key.keyboard.right",
+    Backquote: "key.keyboard.grave.accent",
+    Minus: "key.keyboard.minus",
+    Equal: "key.keyboard.equal",
+    BracketLeft: "key.keyboard.left.bracket",
+    BracketRight: "key.keyboard.right.bracket",
+    Backslash: "key.keyboard.backslash",
+    Semicolon: "key.keyboard.semicolon",
+    Quote: "key.keyboard.apostrophe",
+    Comma: "key.keyboard.comma",
+    Period: "key.keyboard.period",
+    Slash: "key.keyboard.slash",
+    NumpadAdd: "key.keyboard.keypad.add",
+    NumpadSubtract: "key.keyboard.keypad.subtract",
+    NumpadMultiply: "key.keyboard.keypad.multiply",
+    NumpadDivide: "key.keyboard.keypad.divide",
+    NumpadDecimal: "key.keyboard.keypad.decimal",
+    NumpadEnter: "key.keyboard.keypad.enter",
+};
+
+const MC_KEY_PRETTY_LABELS: Readonly<Record<string, string>> = {
+    "key.keyboard.left.alt": "Left Alt",
+    "key.keyboard.right.alt": "Right Alt",
+    "key.keyboard.left.control": "Left Ctrl",
+    "key.keyboard.right.control": "Right Ctrl",
+    "key.keyboard.left.shift": "Left Shift",
+    "key.keyboard.right.shift": "Right Shift",
+    "key.keyboard.left.win": "Left Super",
+    "key.keyboard.right.win": "Right Super",
+    "key.keyboard.grave.accent": "Grave (`)",
+    "key.keyboard.left.bracket": "[",
+    "key.keyboard.right.bracket": "]",
+    "key.keyboard.backslash": "\\",
+    "key.keyboard.semicolon": ";",
+    "key.keyboard.apostrophe": "'",
+    "key.keyboard.comma": ",",
+    "key.keyboard.period": ".",
+    "key.keyboard.slash": "/",
+    "key.keyboard.minus": "-",
+    "key.keyboard.equal": "=",
+    "key.keyboard.caps.lock": "Caps Lock",
+    "key.keyboard.page.up": "Page Up",
+    "key.keyboard.page.down": "Page Down",
+};
+
+/**
+ * Translates a browser DOM `KeyboardEvent.code` into a Minecraft `InputConstants` translation key.
+ * Returns `null` for Escape (cancel), Backspace (handled as unbind), or unsupported codes.
+ */
+export function domCodeToMcTranslationKey(code: string | null | undefined): string | null {
+    if (!code) {
+        return null;
+    }
+    const trimmed = code.trim();
+    if (!trimmed || trimmed === "Escape" || trimmed === "Backspace") {
+        return null;
+    }
+    const direct = DOM_CODE_TO_MC_KEY[trimmed];
+    if (direct) {
+        return direct;
+    }
+    const letter = /^Key([A-Z])$/.exec(trimmed);
+    if (letter) {
+        return `key.keyboard.${letter[1].toLowerCase()}`;
+    }
+    const digit = /^Digit([0-9])$/.exec(trimmed);
+    if (digit) {
+        return `key.keyboard.${digit[1]}`;
+    }
+    const fnKey = /^F([1-9]|1[0-9]|2[0-5])$/.exec(trimmed);
+    if (fnKey) {
+        return `key.keyboard.f${fnKey[1]}`;
+    }
+    const numpad = /^Numpad([0-9])$/.exec(trimmed);
+    if (numpad) {
+        return `key.keyboard.keypad.${numpad[1]}`;
+    }
+    return null;
+}
+
+export function formatFocusSwapKeyLabel(mcKey: string | null | undefined): string {
+    const trimmed = (mcKey ?? "").trim().toLowerCase();
+    if (!trimmed || trimmed === SPLIT_UNBOUND_KEY || trimmed === "none") {
+        return "Unbound";
+    }
+    const pretty = MC_KEY_PRETTY_LABELS[trimmed];
+    if (pretty) {
+        return pretty;
+    }
+    const stripped = trimmed.replace(/^key\.keyboard\./, "");
+    if (/^f([1-9]|1[0-9]|2[0-5])$/.test(stripped) || /^[a-z0-9]$/.test(stripped)) {
+        return stripped.toUpperCase();
+    }
+    return stripped
+        .split(".")
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(" ");
+}
+
+export function formatFocusSwapButtonLabel(role: SplitRole | null | undefined): string {
+    return role === "SECONDARY" ? "Focus Main" : "Focus Alt";
 }
 
 export function formatPairingExpiry(

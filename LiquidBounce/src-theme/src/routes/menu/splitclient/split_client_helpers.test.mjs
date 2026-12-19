@@ -33,7 +33,11 @@ function loadHelpersModule(restBase = "http://127.0.0.1:15000") {
         return {
             SPLIT_LAYOUT_OPTIONS,
             SPLIT_MEMORY_OPTIONS,
+            SPLIT_UNBOUND_KEY,
             OFFLINE_USERNAME_REGEX,
+            domCodeToMcTranslationKey,
+            formatFocusSwapKeyLabel,
+            formatFocusSwapButtonLabel,
             shouldSyncSetupFromStatus,
             normalizeUuid,
             isSessionOfficial,
@@ -464,6 +468,27 @@ test("Distance, vitals, proxy, command, and companion badge formatters handle of
         textArg: "hello alt",
     });
     assert.equal(mod.buildQuickSplitCommand("   "), null);
+
+    // Focus-swap key translation, pretty label, and role-aware button text
+    assert.equal(mod.domCodeToMcTranslationKey("AltRight"), "key.keyboard.right.alt");
+    assert.equal(mod.domCodeToMcTranslationKey("ControlLeft"), "key.keyboard.left.control");
+    assert.equal(mod.domCodeToMcTranslationKey("F8"), "key.keyboard.f8");
+    assert.equal(mod.domCodeToMcTranslationKey("KeyV"), "key.keyboard.v");
+    assert.equal(mod.domCodeToMcTranslationKey("Digit4"), "key.keyboard.4");
+    assert.equal(mod.domCodeToMcTranslationKey("Numpad7"), "key.keyboard.keypad.7");
+    assert.equal(mod.domCodeToMcTranslationKey("Backquote"), "key.keyboard.grave.accent");
+    assert.equal(mod.domCodeToMcTranslationKey("Escape"), null);
+    assert.equal(mod.domCodeToMcTranslationKey("Backspace"), null);
+
+    assert.equal(mod.formatFocusSwapKeyLabel("key.keyboard.right.alt"), "Right Alt");
+    assert.equal(mod.formatFocusSwapKeyLabel("key.keyboard.f8"), "F8");
+    assert.equal(mod.formatFocusSwapKeyLabel("key.keyboard.unknown"), "Unbound");
+    assert.equal(mod.formatFocusSwapKeyLabel(""), "Unbound");
+    assert.equal(mod.formatFocusSwapKeyLabel("key.keyboard.keypad.0"), "Keypad 0");
+
+    assert.equal(mod.formatFocusSwapButtonLabel("SECONDARY"), "Focus Main");
+    assert.equal(mod.formatFocusSwapButtonLabel("PRIMARY"), "Focus Alt");
+    assert.equal(mod.formatFocusSwapButtonLabel("STANDALONE"), "Focus Alt");
 });
 
 test("REST helpers call exact /api/v1/client/split/* endpoints and surface HTTP errors", async () => {
@@ -573,6 +598,11 @@ test("SplitClient.svelte, SplitClientCard.svelte, and icon-splitclient.svg pass 
     }
     assert.match(cardSrc, /\$props\(/, "SplitClientCard.svelte must use Svelte 5 $props()");
     assert.match(screenSrc, /class="workspace-scroll-host"/, "SplitClient.svelte must wrap workspace-grid in .workspace-scroll-host");
+    assert.match(screenSrc, /capturingSwapKey/, "SplitClient.svelte must support interactive focusSwapKey capture");
+    assert.match(screenSrc, /domCodeToMcTranslationKey\(/, "SplitClient.svelte must map DOM KeyboardEvent.code to MC translation key");
+    assert.match(screenSrc, /focusSwapKey:\s*nextKey/, "SplitClient.svelte must persist focusSwapKey via updateSplitLayout");
+    assert.match(screenSrc, /formatFocusSwapButtonLabel\(/, "SplitClient.svelte must render role-aware Focus Main / Focus Alt label");
+    assert.match(cardSrc, /formatFocusSwapButtonLabel\(/, "SplitClientCard.svelte must render role-aware Focus Main / Focus Alt label");
     assert.match(screenSrc, /\.workspace-scroll-host\s*\{[^}]*position:\s*relative;[^}]*flex:\s*1;[^}]*min-height:\s*0;/s);
     assert.match(screenSrc, /\.workspace-scroll\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;[^}]*overflow-y:\s*auto;/s);
 

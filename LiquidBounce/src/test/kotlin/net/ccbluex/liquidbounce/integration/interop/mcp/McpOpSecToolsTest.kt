@@ -68,7 +68,7 @@ class McpOpSecToolsTest {
     fun `getServerContext is registered as OBSERVE tool and serializes complete ServerContextSnapshot`() =
         runBlocking {
             val allTools = McpToolCatalog.buildTools()
-            assertEquals(59, allTools.size, "Expected 59 total MCP tools including getServerContext, auth, and interaction tools")
+            assertEquals(61, allTools.size, "Expected 61 total MCP tools including getServerContext, auth, interaction, and split tools")
             val tool = allTools.firstOrNull { it.name == "getServerContext" }
             assertNotNull(tool, "getServerContext must be registered in McpToolCatalog")
             assertEquals(setOf(McpScope.OBSERVE), tool!!.requiredScopes)

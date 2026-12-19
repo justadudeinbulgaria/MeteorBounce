@@ -1053,7 +1053,7 @@ export function effectTextureUrl(effectId: string) {
 
 export interface InterconnectMember {
     name: string;
-    engine: "LIQUIDBOUNCE" | "METEOR" | "WURST";
+    engine: "LIQUIDBOUNCE" | "METEOR" | "WURST" | "CEV" | "THUNDER" | "ANUBIS" | "SCRIPT";
     enabled: boolean;
 }
 

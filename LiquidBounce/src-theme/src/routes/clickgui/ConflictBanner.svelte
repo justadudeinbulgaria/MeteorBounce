@@ -1,15 +1,19 @@
 <script lang="ts">
     import {onDestroy, onMount} from "svelte";
     import {getSmartStatus, type SmartStatus} from "../../integration/rest";
+    import {resolveConflict} from "../../integration/autoconfig";
     import {listen} from "../../integration/ws";
 
     interface Issue {
         title: string;
         detail: string;
+        resource?: string;
+        fixable?: boolean;
     }
 
     let status = $state<SmartStatus | null>(null);
     let expanded = $state(false);
+    let fixing = $state(false);
 
     let issues = $derived.by<Issue[]>(() => {
         if (!status) return [];
@@ -17,7 +21,9 @@
         for (const conflict of status.conflicts) {
             list.push({
                 title: `${conflict.resource.charAt(0)}${conflict.resource.slice(1).toLowerCase()} conflict`,
-                detail: `${conflict.modules.join(", ")}: ${conflict.effect}`
+                detail: `${conflict.modules.join(", ")}: ${conflict.effect}`,
+                resource: conflict.resource,
+                fixable: true,
             });
         }
         for (const conflict of status.keybindConflicts) {
@@ -25,7 +31,8 @@
                 title: `Key ${conflict.key}`,
                 detail: conflict.togglesTwice
                     ? `${conflict.bindings.join(", ")}: bound in both LiquidBounce and Meteor, so a press toggles it twice`
-                    : `${conflict.bindings.join(", ")}: one press toggles all of them`
+                    : `${conflict.bindings.join(", ")}: one press toggles all of them`,
+                fixable: conflict.togglesTwice,
             });
         }
         for (const [module, reason] of Object.entries(status.quarantined)) {
@@ -33,6 +40,19 @@
         }
         return list;
     });
+
+    let hasFixable = $derived(issues.some((i) => i.fixable));
+
+    async function handleFixAll() {
+        if (fixing) return;
+        fixing = true;
+        try {
+            await resolveConflict({all: true});
+            await refresh();
+        } finally {
+            fixing = false;
+        }
+    }
 
     async function refresh() {
         status = await getSmartStatus();
@@ -64,6 +84,14 @@
     <div class="conflicts" class:expanded>
         {#if expanded}
             <ul class="list">
+                {#if hasFixable}
+                    <li class="fix-row">
+                        <span class="title">Auto-fix fighting modules &amp; double keybinds</span>
+                        <button type="button" class="fix-btn" disabled={fixing} onclick={handleFixAll}>
+                            {fixing ? "Fixing..." : "Fix All"}
+                        </button>
+                    </li>
+                {/if}
                 {#each issues as issue (issue.title + issue.detail)}
                     <li>
                         <span class="title">{issue.title}</span>
@@ -154,6 +182,32 @@
       font-size: 11px;
       line-height: 1.4;
       color: var(--clickgui-text-dimmed-color);
+    }
+
+    .fix-row {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .fix-btn {
+      border: 1px solid color-mix(in srgb, var(--warning-color) 60%, transparent);
+      background: color-mix(in srgb, var(--warning-color) 20%, transparent);
+      color: var(--clickgui-text-color);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+
+      &:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
     }
   }
 </style>

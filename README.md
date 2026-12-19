@@ -19,7 +19,7 @@
 
 <p>
   <a href="https://justadudeinbulgaria.github.io/MeteorBounce/"><strong>Website</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.43.4</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest"><strong>Download v0.44.0</strong></a> &nbsp;·&nbsp;
   <a href="#visual-showcase"><strong>Showcase</strong></a> &nbsp;·&nbsp;
   <a href="#quick-install"><strong>Quick Install</strong></a> &nbsp;·&nbsp;
   <a href="#genuine-release-verification-ed25519"><strong>Verify Signature</strong></a> &nbsp;·&nbsp;
@@ -35,10 +35,8 @@
 
 > **Unofficial Community Merge:** MeteorBounce combines multiple open-source Minecraft clients into one Fabric mod. It is not affiliated with or endorsed by any upstream project. Full credit belongs to the upstream authors — see [Acknowledgements](#acknowledgements--licenses).
 
-> [!NOTE]
-> **Dev Post-It — Actively Working On Next**
-> - **User Experience & Everyday Clarity:** Making menus, modules, automatic configurators, and overall workflows easier to understand for regular users.
-> - **Module Interconnectivity & Interoperability:** Tighter cross-engine coordination, smarter automatic configurators, and refined Tungsten movement/pathfinding logic.
+> [!TIP]
+> **New in v0.44.0:** **Quick Setup** (reversible context-aware Automatic Configurator), **Simple View**, **7-Engine Interconnect (106 families) + 1-Click Conflict Resolution**, **Tungsten stall/pause/door/step polish**, **Split Client hotkey capture & 61-tool MCP**, and updated Wiki documentation!
 
 ## Visual Showcase
 
@@ -79,7 +77,7 @@
 | **Cosmic Console Glass UI** | Obsidian-violet translucent HUD cards with live OpenGL HUD blur, full bundled Inter font scale (`300–800`), 42 redrawn geometric cosmic SVGs, animated boot loader & GLSL shader background, and non-overlapping default HUD anchors. |
 | **Generative Dark-Cosmic Audio** | Synthesized live on the JVM (`CosmicAmbientSynth`, ~0.5% CPU): 3 Cosmic Realms, 12 consonant open voicings, dissonance-free 4-voice voice leading, harmony-synchronized releases, and `380 Hz` submenu low-pass ducking — zero copyrighted audio files. |
 | **Ed25519-Signed Auto-Updater** | Checks official releases over an isolated non-caching HTTPS client with per-hop GitHub host validation, verifies Ed25519 manifest signatures against a pinned key before parsing, enforces MC `26.2` compatibility & JAR SHA-256 integrity, and installs safely into `mods/`. |
-| **Interconnect & Smart Layer** | **97 Interconnect families** (exclusive or multi-deploy with safe option sync), `SmartVisuals`, `SmartUtility`, `SmartProfiles`, and live cross-engine conflict detection for aim, movement, hotbar, timer, and keybinds. |
+| **7-Engine Interconnect, Quick Setup & Smart Layer** | **106 Interconnect families across all 7 engines** (`LB`, `METEOR`, `WURST`, `CEV`, `THUNDER`, `ANUBIS`, `SCRIPT`), exclusive or stacked multi-deploy with safe option sync, **Quick Setup** reversible Automatic Configurator (5 plain-English setups, `.mb autoconfig`), **Simple View** toolbar toggle, **1-click Conflict Resolution (`Fix All`)**, and `SmartVisuals` / `SmartUtility` / `SmartProfiles`. |
 | **ServerContext & Client OpSec** | Zero-packet passive server/anti-cheat fingerprinting (`ServerObserver`), account-aware **Official Vanilla Blend** vs. **Offline Anti-Tracking** (`OpSec → AccountProfileMode`) with a one-time per-UUID ClickGUI safety notice on official accounts, default `VANILLA_STEALTH` stripping non-vanilla `KnownPack`s & Fabric channels, locale-aware Sign/Anvil/Dialog `VanillaTranslationSandbox`, OkHttp DNS-pinned Resource Pack SSRF & per-server cache isolation, transfer cookie isolation, telemetry blocking, opportunistic unsigned chat, default Hardened-AC passive-only locking (`.mb opsec override on`), and a Two-Tier AES-256-GCM **Server Auth Vault** (`.mb auth`). |
 | **Autonomy, GoalPlanner & EnchantPredictor** | Hierarchical Survival `GoalPlanner` + SMP-safe `ChestMemoryStore` + mob hunting + smelting (`.mb goal`), `SurvivalSupervisor` + `ResourceLeaseArbiter`, exact GrimAC + `oxidized-mc/physics` native parity, and cross-platform pure-Kotlin `EnchantPredictor` (BitSet narrowing + 48-bit LCG sync + `EnchantmentScreen` Cosmic Console overlay). |
 | **Anti-Cheat Adapter (Opt-In)** | Passive multi-signal fingerprinting (**GrimAC**, **Updated-NCP**, **Spartan**, **Vulcan**, **Matrix**, **Intave**, **Polar**, **Verus**, **Hypixel**, **Anarchy**, **Vanilla**), ClickGUI **AC** toolbar chip beside **Baritone**, reversible **Active Adaptation** with exact restore & user pins, 5 opt-in **Approach C Packet Hygiene** guards, and smart per-module `SetbackWatchdog` with Ender Pearl / Chorus Fruit immunity. |
@@ -101,7 +99,7 @@
 
 ### Steps
 1. Create a **Minecraft 26.2** Fabric profile configured to run on **Java 25**.
-2. Download `meteorbounce-0.43.4.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
+2. Download `meteorbounce-0.44.0.jar` from the [**Latest Release**](https://github.com/justadudeinbulgaria/MeteorBounce/releases/latest).
 3. Drop the JAR into your `mods` folder and launch:
 
 | Platform | Default `mods` Folder |
@@ -128,7 +126,7 @@ java tools/ReleaseSigner.java verify \
   --pubkey "MCowBQYDK2VwAyEAp6nGradZjrwYCryGSCL/l4A9PrtpwcuXaz8bjbhMM9o=" \
   --manifest release-manifest.json \
   --sig release-manifest.json.sig \
-  --jar meteorbounce-0.43.4.jar
+  --jar meteorbounce-0.44.0.jar
 ```
 
 On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Windows (when the active JAR is file-locked), it stages the verified JAR safely inside `mods/meteorbounce-updates/` to prevent duplicate-mod-ID crashes. Pass `-Dmeteorbounce.disableUpdater=true` to disable update checks completely. See [Signed Auto-Updater & Verification](https://github.com/justadudeinbulgaria/MeteorBounce/wiki/Signed-Auto-Updater-and-Verification) for full security details.
@@ -144,7 +142,7 @@ On macOS/Linux, the in-client updater swaps the verified JAR atomically; on Wind
 | <kbd>G</kbd> | Open interactive MeteorBounce Guide & Quick Presets |
 | `.help` / `.mb` | List commands / show multi-engine & native acceleration status |
 | <kbd>Right Alt</kbd> / `.mb split` | Swap focus between Primary & Secondary windows / launch, tile, and command Split Client |
-| `.mb smart` / `.mb opsec` / `.mb goal` / `.mb ac` / `.mb mcp` | Inspect Smart Layer context / ServerContext & OpSec lock / autonomous Survival goals / anti-cheat adaptation / live AI Agent MCP permissions |
+| `.mb autoconfig` / `.mb smart` / `.mb opsec` / `.mb goal` / `.mb ac` / `.mb mcp` | Quick Setup & conflict fixer / Smart Layer context / ServerContext & OpSec lock / autonomous Survival goals / anti-cheat adaptation / live AI Agent MCP permissions |
 | `.b goto` / `.b mine` / `.b tungsten` / `.b elytra` / `.b gui` | Drive built-in Baritone & Tungsten physics pathfinder, Rules & Safe mode, and Nether Elytra Pilot |
 
 ---
@@ -155,7 +153,7 @@ MeteorBounce includes a **flag-gated, visually transparent Model Context Protoco
 
 - **Default-OFF Security:** Normal launches reject `/mcp` with `403 Forbidden` and write no discovery beacons. Enable explicitly with `-Dmeteorbounce.mcp=observe|survival|assisted|full` (JVM arg), `./launch_test.sh --mcp survival`, or `./launch_agentic.sh` (Full Agentic mode).
 - **Scoped Tiers & Live Kill Switch:** **4 tiers** (`OBSERVE`, `SURVIVAL`, `ASSISTED`, `FULL`) and **7 toggleable scopes**, protected 11-module denylist (including `OpSec`) + always-on credential redaction, automatic Hardened-AC passive-only gate blocking non-`OBSERVE` MCP tools, persistent Title/HUD status pills (with native fallback), **Global Settings → AI Agent / MCP Bridge** (including a session-only red **`Enable All (No Denylist) — This Session`** override), and `.mb mcp` controls.
-- **59 MCP Tools:** World/block/entity/inventory/chat/screen/anti-cheat (`getAntiCheatStatus`, `getSmartStatus`, `getServerContext`, `getOpenScreen`, `getAuthStatus`) perception, multimodal `takeScreenshot(includeImage=true)`, 2×2 & 3×3 `craftItem`, multi-tick Survival `mineBlock` & `placeBlock`, batched `buildBlueprint`, hierarchical `planGoal`/`startGoal`/`goalStatus`/`pauseGoal`/`resumeGoal`/`cancelGoal`, `getChestMemory`/`withdrawFromChest`/`smeltItem`/`huntMob`, UI/chat/input interaction (`clickScreenButton`, `typeScreenText`, `closeScreen`, `clickChatAction`, `moveInput`), blind `serverAuth` via the encrypted Server Auth Vault, `gotoXYZ`, `smartGoto`, `executeBaritone`, `setSmartAutomation`, and all 6 module engines (`lb`, `meteor`, `wurst`, `cev`, `thunder`, `anubis`).
+- **61 MCP Tools:** World/block/entity/inventory/chat/screen/anti-cheat (`getAntiCheatStatus`, `getSmartStatus`, `getServerContext`, `getOpenScreen`, `getAuthStatus`, `getSplitStatus`) perception, multimodal `takeScreenshot(includeImage=true)`, 2×2 & 3×3 `craftItem`, multi-tick Survival `mineBlock` & `placeBlock`, batched `buildBlueprint`, hierarchical `planGoal`/`startGoal`/`goalStatus`/`pauseGoal`/`resumeGoal`/`cancelGoal`, `getChestMemory`/`withdrawFromChest`/`smeltItem`/`huntMob`, UI/chat/input interaction (`clickScreenButton`, `typeScreenText`, `closeScreen`, `clickChatAction`, `moveInput`), blind `serverAuth` via the encrypted Server Auth Vault, allowlisted Split Client companion control (`dispatchSplitCommand`), `gotoXYZ`, `smartGoto`, `executeBaritone`, `setSmartAutomation`, and all 7 module engines (`lb`, `meteor`, `wurst`, `cev`, `thunder`, `anubis`, `script`).
 
 Read the full plug-in configs, safety model, tool reference, and Survival building loop in [`docs/AGENT_MCP_GUIDE.md`](docs/AGENT_MCP_GUIDE.md) and the wiki page [`wiki/AI-Agent-MCP.md`](wiki/AI-Agent-MCP.md).
 

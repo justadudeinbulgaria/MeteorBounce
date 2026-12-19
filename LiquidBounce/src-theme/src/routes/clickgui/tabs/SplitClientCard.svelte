@@ -26,6 +26,8 @@
         evaluateSplitOpSecAdvisory,
         filterEligibleAltAccounts,
         formatCompanionModeBadge,
+        formatFocusSwapButtonLabel,
+        formatFocusSwapKeyLabel,
         formatPeerDimension,
         formatPeerDistance,
         formatPeerLocation,
@@ -104,6 +106,8 @@
     );
     const isLinked = $derived(status?.state === "LINKED");
     const isSecondary = $derived(status?.role === "SECONDARY");
+    const focusSwapLabel = $derived(formatFocusSwapButtonLabel(status?.role));
+    const swapKeyLabel = $derived(formatFocusSwapKeyLabel(status?.focusSwapKey));
 
     const stateBadge = $derived(formatSplitStateBadge(status));
     const peer = $derived(status?.peer ?? null);
@@ -355,6 +359,9 @@
                 {#if status?.childPid}
                     <span class="meta-pill">PID {status.childPid}</span>
                 {/if}
+                {#if status && (isSessionActive || isSecondary)}
+                    <span class="meta-pill">Swap: {swapKeyLabel}</span>
+                {/if}
             </div>
             <p class="header-desc">
                 Spawn an isolated Secondary client mid-session, tile GLFW windows, and control
@@ -375,7 +382,7 @@
                             () => swapSplitFocus(),
                         )}
                 >
-                    {isSecondary ? "Focus Main" : "Focus Alt"}
+                    {focusSwapLabel}
                 </button>
             {/if}
             <button

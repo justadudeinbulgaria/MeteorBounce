@@ -33,6 +33,7 @@ import net.ccbluex.liquidbounce.utils.aiming.RotationTarget
 import net.ccbluex.liquidbounce.utils.aiming.data.Rotation
 import net.ccbluex.liquidbounce.utils.aiming.features.MovementCorrection
 import net.ccbluex.liquidbounce.utils.aiming.features.processors.RotationProcessor
+import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.mc
 import net.ccbluex.liquidbounce.utils.kotlin.EventPriorityConvention.CRITICAL_MODIFICATION
 import net.ccbluex.liquidbounce.utils.kotlin.Priority
@@ -378,7 +379,7 @@ internal object TungstenExecutor : EventListener {
             latchedHeadingPitch = if (inWater) desiredPitch else null
             return
         }
-        val p = mc.player
+        val p = NullableBypass.mc()?.player
         val rawYaw = p?.yRot ?: baseYaw
         val rawPitch = p?.xRot ?: basePitch
         val target = resolveMppiCameraTarget(

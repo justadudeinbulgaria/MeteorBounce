@@ -2,17 +2,21 @@
     import {
         antiCheatPanelOpen,
         arrangeRequest,
+        autoConfigPanelOpen,
         configsPanelOpen,
         enabledOnly,
         engineFilter,
         type EngineFilter,
         setEnabledOnly,
-        shortcutsOpen
+        setSimpleView,
+        shortcutsOpen,
+        simpleView
     } from "./clickgui_store";
     import {setItem} from "../../integration/persistent_storage";
     import BaritoneChip from "./BaritoneChip.svelte";
     import AntiCheatChip from "./AntiCheatChip.svelte";
     import ConfigsChip from "./ConfigsChip.svelte";
+    import AutoConfigChip from "./AutoConfigChip.svelte";
 
     interface Props {
         counts: Record<EngineFilter, number>;
@@ -79,6 +83,16 @@
 
     <button
             class="arrange"
+            class:active={$simpleView}
+            aria-pressed={$simpleView}
+            title="Everyday Simple View: hide duplicate and niche modules unless enabled or starred"
+            onclick={() => setSimpleView(!$simpleView)}
+    >
+        Simple
+    </button>
+
+    <button
+            class="arrange"
             title="Tile all panels into a tidy grid"
             onclick={() => $arrangeRequest++}
     >
@@ -94,6 +108,7 @@
                 if (next) {
                     $antiCheatPanelOpen = false;
                     $configsPanelOpen = false;
+                    $autoConfigPanelOpen = false;
                 }
                 $shortcutsOpen = next;
             }}
@@ -122,6 +137,7 @@
         </svg>
         <span>ESP</span>
     </button>
+    <AutoConfigChip/>
 </div>
 
 <style lang="scss">

@@ -248,12 +248,13 @@
                 <div class="banner-info">
                     <div class="banner-title">
                         <span class="lightning-bolt">SYNC</span>
-                        <h3>Frankenstein Interconnect Hub</h3>
-                        <span class="version-tag">TRIPLE-ENGINE HYBRID</span>
+                        <h3>Module Interconnect Hub</h3>
+                        <span class="version-tag">7-ENGINE HYBRID</span>
                     </div>
                     <p class="banner-subtitle">
-                        Coordinating shared modules, simultaneous multi-deploy combinations, and bidirectional setting sync across
-                        <strong>LiquidBounce</strong>, <strong>Meteor</strong>, and <strong>Wurst</strong>.
+                        Keep duplicate modules from fighting, run engines together when you want, and sync shared settings across
+                        <strong>LiquidBounce</strong>, <strong>Meteor</strong>, <strong>Wurst</strong>, <strong>CEV</strong>,
+                        <strong>Thunder</strong>, <strong>Anubis</strong>, and <strong>Rhino JS</strong>.
                     </p>
                 </div>
 
@@ -381,24 +382,24 @@
                             <!-- Controls Row -->
                             <div class="family-controls">
                                 <div class="control-col">
-                                    <label class="control-label" title="Enable multiple engines running simultaneously">
+                                    <label class="control-label" title="Allow multiple engines in this family to stay on at the same time">
                                         <input
                                                 type="checkbox"
                                                 checked={fam.multiDeploy}
                                                 onchange={() => handleToggleMultiDeploy(fam)}
                                                 disabled={isBusy}
                                         />
-                                        <span>Deploy Together (Overwrite)</span>
+                                        <span>Run Together (Stack Engines)</span>
                                     </label>
 
-                                    <label class="control-label" title="Auto-synchronize parameters across all engines">
+                                    <label class="control-label" title="Copy shared sliders and toggles across sister engines automatically">
                                         <input
                                                 type="checkbox"
                                                 checked={fam.syncOptions}
                                                 onchange={() => handleToggleSync(fam)}
                                                 disabled={isBusy}
                                         />
-                                        <span>Auto-Sync Options</span>
+                                        <span>Sync Shared Settings</span>
                                     </label>
                                 </div>
 
@@ -446,17 +447,17 @@
                                         <span class="engine-tag">
                                             {member.engine === "LIQUIDBOUNCE" ? "LB" : member.engine}
                                         </span>
-                                        {#if $moduleEngines.get(member.name) === "cev"}
+                                        {#if member.engine !== "CEV" && $moduleEngines.get(member.name) === "cev"}
                                             <span class="badge-cev">CEV</span>
                                         {/if}
-                                        {#if $moduleEngines.get(member.name) === "thunder"}
+                                        {#if member.engine !== "THUNDER" && $moduleEngines.get(member.name) === "thunder"}
                                             <span class="badge-th">THUNDER</span>
                                         {/if}
-                                        {#if $moduleEngines.get(member.name) === "anubis"}
+                                        {#if member.engine !== "ANUBIS" && $moduleEngines.get(member.name) === "anubis"}
                                             <span class="badge-anubis">ANUBIS</span>
                                         {/if}
                                         <!-- The engine tag already says which engine it is -->
-                                        <span class="member-module-name">{member.name.replace(/ - (Meteor|Wurst)$/, "")}</span>
+                                        <span class="member-module-name">{member.name.replace(/ - (Meteor|Wurst|Script)$/, "")}</span>
                                         <span class="toggle-status-dot" class:on={member.enabled}></span>
                                     </button>
                                 {/each}

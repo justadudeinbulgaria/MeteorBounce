@@ -85,24 +85,24 @@ python3 ~/.frankenstein/meteorbounce_mcp_bridge.py --status
 
 ---
 
-## Complete 51-Tool MCP Catalog
+## Complete 61-Tool MCP Catalog
 
 | Scope | Tools |
 |---|---|
-| **`OBSERVE`** *(22)* | `getMcpPolicy`, `getGameState`, `getInventory`, `getNearbyEntities`, `getBlockAt`, `getSurfaceMap`, `findBlocks`, `scanBlocks`, `getChatHistory`, `takeScreenshot` *(supports `includeImage: true`)*, `getTungstenStatus`, `getAntiCheatStatus`, `getSmartStatus`, `getServerContext`, `planGoal`, `goalStatus`, `getChestMemory`, `listModules`, `getModuleSettings`, `listWorlds`, `pathStatus`, `buildStatus` |
-| **`INVENTORY`** *(3)* | `selectHotbarSlot`, `clickContainerSlot`, `craftItem` *(2×2 & 3×3 crafting grids)* |
+| **`OBSERVE`** *(25)* | `getMcpPolicy`, `getGameState`, `getInventory`, `getNearbyEntities`, `getBlockAt`, `getSurfaceMap`, `findBlocks`, `scanBlocks`, `getChatHistory`, `takeScreenshot` *(supports `includeImage: true`)*, `getTungstenStatus`, `getAntiCheatStatus`, `getSmartStatus`, `getServerContext`, `getAuthStatus`, `getOpenScreen`, `getSplitStatus` *(sanitized; omits pairing codes/PIDs/proxy endpoints/logs)*, `planGoal`, `goalStatus`, `getChestMemory`, `listModules`, `getModuleSettings`, `listWorlds`, `pathStatus`, `buildStatus` |
+| **`INVENTORY`** *(6)* | `selectHotbarSlot`, `clickContainerSlot`, `craftItem` *(2×2 & 3×3 crafting grids)*, `clickScreenButton`, `typeScreenText`, `closeScreen` |
 | **`WORLD_BUILD`** *(5)* | `mineBlock` *(multi-tick Survival)*, `placeBlock` *(<= 4.5m reach + support face)*, `interactBlock`, `buildBlueprint` *(bottom-up Survival builder up to 512 voxels)*, `cancelBuild` |
-| **`COMBAT_ENTITY`** *(5)* | `lookAt`, `useItem` *(supports `holdTicks` for eating/bow)*, `attackEntity`, `interactEntity`, `sendChat` *(plain chat only; rejects `/` and `.`)* |
-| **`NAVIGATION` / Goals** *(9)* | `gotoXYZ` *(walkOnly when `MODULES` is OFF)*, `stopPathing`, `startGoal`, `pauseGoal`, `resumeGoal`, `cancelGoal`, `withdrawFromChest`, `smeltItem`, `huntMob` |
+| **`COMBAT_ENTITY`** *(6)* | `lookAt`, `useItem` *(supports `holdTicks` for eating/bow)*, `attackEntity`, `interactEntity`, `sendChat` *(plain chat only; rejects `/` and `.`)*, `serverAuth` *(blind ServerAuthVault login/register; never exposes passwords)* |
+| **`NAVIGATION` / Goals / Split** *(11)* | `gotoXYZ` *(walkOnly when `MODULES` is OFF)*, `moveInput`, `stopPathing`, `startGoal`, `pauseGoal`, `resumeGoal`, `cancelGoal`, `withdrawFromChest`, `smeltItem`, `huntMob`, `dispatchSplitCommand` *(allowlisted `FOLLOW_MAIN`, `COME_HERE`, `HOLD_POSITION`, `STOP_ALL`, `FOCUS_SWAP` only)* |
 | **`NAVIGATION` + `MODULES`** *(3)* | `smartGoto` *(ElytraPilot + BoatPilot + Tungsten)*, `setRenderThrottle`, `executeBaritone` |
 | **`MODULES`** *(3)* | `toggleModule`, `setModuleSetting`, `setSmartAutomation` |
-| **`COMMANDS`** *(1)* | `runCommand` *(`.client` and `/server` commands)* |
+| **`COMMANDS`** *(2)* | `runCommand` *(`.client` and `/server` commands)*, `clickChatAction` |
 
 ---
 
 ## MeteorBounce Subsystems Available to Agents
 
-- **6 Module Engines (`listModules` `engine` filter):** `lb` (**LiquidBounce**), `meteor` (**Meteor Client** — 137 modules), `wurst` (**Wurst7**), `cev` (**Wurst7-CevAPI** — combined 319 Wurst/Cev hacks), `thunder` (**ThunderHack-Recode** — 7 combat ports), and `anubis` (**Anubis 0.9.9** — 19 visual/combat/utility ports), totaling **734+ modules**.
+- **7 Module Engines (`listModules` `engine` filter):** `lb` (**LiquidBounce**), `meteor` (**Meteor Client** — 137 modules), `wurst` (**Wurst7**), `cev` (**Wurst7-CevAPI** — combined 319 Wurst/Cev hacks), `thunder` (**ThunderHack-Recode** — 7 combat ports), `anubis` (**Anubis 0.9.9** — 19 visual/combat/utility ports), and `script` (**Rhino JS Scripts**), totaling **734+ built-in modules**.
 - **Tungsten, Baritone & SmartTravel:** See [Baritone, Tungsten & Autopilot](Baritone-and-Autopilot) for `.b` tasks, **Unified Tungsten C++20 SIMD / Metal** physics, **BoatPilot**, and **Nether ElytraPilot**.
 - **Interconnect & Smart Automation:** See [Interconnect & Smart Layer](Interconnect-and-Smart-Layer) for cross-engine family sync, conflict detection, and the 12 `SmartFeature` switches controlled by `setSmartAutomation`.
 - **Companion Fabric Mods:** Tested integrations for **ViaFabricPlus**, **Sodium**, **Lithium**, **ImmediatelyFast**, **ExploitPreventer**, **Mod Menu**, **Iris Shaders**, plus 16 curated optimization/QoL mods and Modrinth search (`.mb mods status`; installs remain human-only).

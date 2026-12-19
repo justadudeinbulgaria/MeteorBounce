@@ -119,6 +119,8 @@ internal object TungstenEngine : EventListener {
     private const val CORRIDOR_WAYPOINT_LIMIT = 24
     private const val WAYPOINT_ADVANCE_HORIZ = 0.62
     private const val GOAL_ARRIVAL_HORIZ = 0.42
+    private const val HORIZ_STEP_ACTIVATE_HORIZ = 2.2
+    private const val HORIZ_STEP_ACTIVATE_VERT = 1.6
     private const val VERTICAL_STEP_ACTIVATE_HORIZ = 0.65
     private const val VERTICAL_STEP_ACTIVATE_VERT = 0.6
     private const val DOOR_OPEN_REACH_SQ = 2.6 * 2.6
@@ -467,6 +469,7 @@ internal object TungstenEngine : EventListener {
         activeStep = null
         lastReplanTick = -REPLAN_INTERVAL_TICKS
         initialBackoff.reset()
+        planProgress.reset(ticks)
     }
 
     fun stopStandalone() {
@@ -752,6 +755,7 @@ internal object TungstenEngine : EventListener {
         stepPlan = null
         placeCooldown.reset()
         initialBackoff.reset()
+        planProgress.reset(ticks)
         lastMppiDecision = null
         val ctx = TungstenWorldSync.nativeCtx
         if (ctx != 0L) {
@@ -778,11 +782,31 @@ internal object TungstenEngine : EventListener {
         TungstenExecutor.clearOutputs()
     }
 
+    internal fun onClientPaused() {
+        if (!TungstenExecutor.hasActiveSyntheticOutputs && activeStep == null) {
+            return
+        }
+        runCatching { mc.gameMode?.stopDestroyBlock() }
+        TungstenSurvivalBridge.isSurvivalSteeringActive = false
+        releaseTungstenLeases()
+        TungstenExecutor.publishIdleOrYield(
+            TickExecutionDecision(
+                shouldOverrideInputs = false,
+                controller = ActiveController.NONE,
+                lockYaw = false,
+                triggersRenderThrottle = false,
+            ),
+        )
+    }
+
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent>(
         priority = (EventPriorityConvention.FIRST_PRIORITY + 10).toShort(),
     ) {
-        if (mc.isPaused) return@handler
+        if (mc.isPaused) {
+            onClientPaused()
+            return@handler
+        }
         val clientTick = currentClientTick()
         try {
             runTickHandlerBody(clientTick)
@@ -998,6 +1022,7 @@ internal object TungstenEngine : EventListener {
                 activeStep = null
                 stepPlan = null
                 initialBackoff.reset()
+                planProgress.reset(ticks)
             }
         }
 
@@ -1031,8 +1056,15 @@ internal object TungstenEngine : EventListener {
         val stationaryBuild = polled?.stationaryInteraction == true
 
         if (taskActive && !stationaryBuild && combatMode != CombatArbitrationMode.FULL_PAUSE && !BaritonePauseArbiter.isPaused) {
+            if (activeStep != null) {
+                planProgress.resetPositionAnchor(player.x, player.y, player.z, ticks)
+            } else {
+                planProgress.observePosition(player.x, player.y, player.z, ticks)
+            }
             maintainMacroPlan(ctx, level, player, polled)
             advanceWaypointsAndStep(ctx, level, player)
+        } else if (taskActive) {
+            planProgress.pauseTick(ticks)
         }
 
         if (standaloneTarget != null && currentPlan == null && activeStep == null && initialBackoff.failures > 0) {
@@ -1045,7 +1077,7 @@ internal object TungstenEngine : EventListener {
                 hasCurrentPlan = currentPlan != null,
                 hasActiveStep = activeStep != null,
                 noRouteTicks = standaloneNoRouteTicks,
-                stalledTicks = planProgress.stalledTicks(ticks),
+                stalledTicks = planProgress.effectiveStalledTicks(ticks),
             )
         ) {
             standaloneTarget = null
@@ -2403,7 +2435,15 @@ internal object TungstenEngine : EventListener {
         if (!isInitialPlan && !nearPartialEnd && ticks - lastReplanTick < REPLAN_INTERVAL_TICKS) {
             return
         }
-        val view = ReplanView(target, currentWaypointIndex, nearPartialEnd, player.x, player.y, player.z, planProgress.stalledTicks(ticks))
+        val view = ReplanView(
+            target,
+            currentWaypointIndex,
+            nearPartialEnd,
+            player.x,
+            player.y,
+            player.z,
+            planProgress.effectiveStalledTicks(ticks),
+        )
         // lastReplanTick stays put on a skip, so a stall or a lagback off the route replans on that very tick.
         // Trade-off: a kept complete route does not re-route around danger that appears later (mobs, players,
         // new evaluated zones) until a stall or leaving the route; only MPPI's local danger cost reacts to it.
@@ -2532,6 +2572,17 @@ internal object TungstenEngine : EventListener {
         return horiz <= VERTICAL_STEP_ACTIVATE_HORIZ && dy <= VERTICAL_STEP_ACTIVATE_VERT
     }
 
+    internal fun shouldActivateHorizontalStep(
+        playerX: Double,
+        playerY: Double,
+        playerZ: Double,
+        nextWp: PlannedMacroWaypoint,
+    ): Boolean {
+        val horiz = hypot((nextWp.x + 0.5) - playerX, (nextWp.z + 0.5) - playerZ)
+        val dy = abs(playerY - nextWp.y)
+        return horiz <= HORIZ_STEP_ACTIVATE_HORIZ && dy <= HORIZ_STEP_ACTIVATE_VERT
+    }
+
     private fun advanceWaypointsAndStep(ctx: Long, level: ClientLevel, player: LocalPlayer) {
         val plan = currentPlan ?: return
         val wps = plan.waypoints
@@ -2572,8 +2623,7 @@ internal object TungstenEngine : EventListener {
         if (isVerticalStep) {
             if (!shouldActivateVerticalStep(player.x, player.y, player.z, srcPos)) return
         } else {
-            val horizToStep = hypot((nextWp.x + 0.5) - player.x, (nextWp.z + 0.5) - player.z)
-            if (horizToStep > 2.2) return
+            if (!shouldActivateHorizontalStep(player.x, player.y, player.z, nextWp)) return
         }
 
         val stepBreakPositions = collectStepBreakPositions(nextWp, srcPos, destPos)
@@ -2868,6 +2918,15 @@ internal object TungstenEngine : EventListener {
             pos
         }
 
+    internal fun doesHitMatchOpenable(
+        hitPos: BlockPos,
+        hitState: BlockState,
+        targetPos: BlockPos,
+        canonicalTargetPos: BlockPos,
+    ): Boolean = hitPos == targetPos ||
+        hitPos == canonicalTargetPos ||
+        canonicalDoorPos(hitPos, hitState) == canonicalTargetPos
+
     internal fun shouldOpenDoorWithCooldown(cooldownUntilTick: Int?, currentTick: Int): Boolean =
         cooldownUntilTick == null || currentTick >= cooldownUntilTick
 
@@ -2891,7 +2950,8 @@ internal object TungstenEngine : EventListener {
         val aimPoint = blockOutlineCenter(level, pos, state)
         if (eye.distanceToSqr(aimPoint) > DOOR_OPEN_REACH_SQ) return null
         val losHit = level.clip(ClipContext(eye, aimPoint, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
-        val hitsDoor = losHit.type == HitResult.Type.BLOCK && (losHit.blockPos == pos || losHit.blockPos == canonical)
+        val hitsDoor = losHit.type == HitResult.Type.BLOCK &&
+            doesHitMatchOpenable(losHit.blockPos, level.getBlockState(losHit.blockPos), pos, canonical)
         return if (hitsDoor) canonical else null
     }
 
@@ -3002,7 +3062,9 @@ internal object TungstenEngine : EventListener {
             pitch = curPitch,
             maxReach = MAX_INTERACT_REACH,
         )
-        if (hit.type != HitResult.Type.BLOCK || (hit.blockPos != pos && hit.blockPos != canonical)) {
+        if (hit.type != HitResult.Type.BLOCK ||
+            !doesHitMatchOpenable(hit.blockPos, level.getBlockState(hit.blockPos), pos, canonical)
+        ) {
             return aimYaw to aimPitch
         }
         when (openRefusals.recordAttempt(canonical, ticks)) {

@@ -10,6 +10,7 @@
     import {groupByCategory} from "../../integration/util";
     import {
         antiCheatPanelOpen,
+        autoConfigPanelOpen,
         categoryEngine,
         configsPanelOpen,
         enabledOnly,
@@ -23,8 +24,10 @@
         rememberEngines,
         shortcutsOpen,
         showGrid,
+        simpleView,
         updateInterconnectModuleState
     } from "./clickgui_store";
+    import {filterModulesForSimpleView} from "../../integration/autoconfig";
     import {listen} from "../../integration/ws";
     import type {ModuleToggleEvent} from "../../integration/events";
     import {isTextEntry, nothingFocused} from "../../util/utils";
@@ -38,6 +41,7 @@
     import ConflictBanner from "./ConflictBanner.svelte";
     import ShortcutHelp from "./ShortcutHelp.svelte";
     import AntiCheatPanel from "./AntiCheatPanel.svelte";
+    import AutoConfigPanel from "./AutoConfigPanel.svelte";
     import ConfigsPopover, {
         ACTIVE_PRESET_STORAGE_KEY,
         CONFIG_PRESETS_STORAGE_KEY,
@@ -68,7 +72,7 @@
     let activePreset = $derived(configPresets.find(p => p.id === activePresetId) ?? null);
 
     $effect(() => {
-        if ($shortcutsOpen || $antiCheatPanelOpen) {
+        if ($shortcutsOpen || $antiCheatPanelOpen || $autoConfigPanelOpen) {
             $configsPanelOpen = false;
         }
     });
@@ -140,8 +144,18 @@
         if (next) {
             $shortcutsOpen = false;
             $antiCheatPanelOpen = false;
+            $autoConfigPanelOpen = false;
         }
         $configsPanelOpen = next;
+    }
+
+    async function refreshModulesAfterAutoConfig() {
+        if (destroyed) return;
+        const latest = await getModules();
+        if (!destroyed) {
+            modules = latest;
+            rememberEngines(latest);
+        }
     }
 
     async function handleSavePreset(name: string, syncLocalConfig: boolean): Promise<{ ok: boolean; error?: string }> {
@@ -366,9 +380,13 @@
     }
 
     // Filter per module, not per panel: shared LiquidBounce categories (e.g. Render) also hold Meteor modules
-    let visibleModules = $derived(modules.filter(m =>
-        matchesEngineFilter(m.engine, $engineFilter) && (!$enabledOnly || m.enabled)
-    ));
+    let visibleModules = $derived(
+        filterModulesForSimpleView(
+            modules.filter(m => matchesEngineFilter(m.engine, $engineFilter) && (!$enabledOnly || m.enabled)),
+            $simpleView,
+            $favourites,
+        )
+    );
 
     let categories = $derived.by<GroupedModules>(() => {
         const grouped = groupByCategory(visibleModules);
@@ -414,6 +432,7 @@
     onDestroy(() => {
         destroyed = true;
         configsPanelOpen.set(false);
+        autoConfigPanelOpen.set(false);
         if (toastTimer !== null) clearTimeout(toastTimer);
         if (flashTimer !== null) clearTimeout(flashTimer);
     });
@@ -446,6 +465,9 @@
         {/if}
         {#if $antiCheatPanelOpen}
             <AntiCheatPanel/>
+        {/if}
+        {#if $autoConfigPanelOpen}
+            <AutoConfigPanel onStateChanged={refreshModulesAfterAutoConfig}/>
         {/if}
         {#if $configsPanelOpen}
             <ConfigsPopover

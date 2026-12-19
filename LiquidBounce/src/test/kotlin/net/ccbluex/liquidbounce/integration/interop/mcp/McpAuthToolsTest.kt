@@ -85,7 +85,7 @@ class McpAuthToolsTest {
     @Test
     fun `getAuthStatus and serverAuth register in catalog with OBSERVE and COMBAT_ENTITY scopes`() = runBlocking {
         val allTools = McpToolCatalog.buildTools()
-        assertEquals(59, allTools.size)
+        assertEquals(61, allTools.size)
         val statusTool = allTools.firstOrNull { it.name == "getAuthStatus" }
         val authTool = allTools.firstOrNull { it.name == "serverAuth" }
         assertNotNull(statusTool)

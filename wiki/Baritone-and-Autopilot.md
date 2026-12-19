@@ -9,6 +9,11 @@ When `Baritone → Tungsten → Enabled` is on (default), `TungstenBaritoneInter
 - **`.b tungsten [status|on|off|boost [on|off]]`** — inspect or toggle Tungsten MPPI / Metal compute mode and Compute Boost render throttling.
 - **Native Hybrid C++20 SIMD + Apple Metal (`TungstenEngine`):** Combines a zero-copy off-heap `TungstenWorldMirror` + native macro A* planner (with Baritone-cited break/place/hazard rules ported from UnionClef's Tungsten) and a `20 Hz` MPPI continuous execution controller to eliminate open-loop drift, knockback stalls, and parkour edge cases.
 - **3D Rollout Visualization & Automation HUD:** `TungstenWorldRenderer` renders planned routes, live MPPI trajectory fans, and queued block actions; `TungstenAutomationHudComponent` shows active mode (`PLAYER_MPPI`, `BOAT_MPPI`, `ELYTRA_MPPI`, `BLOCK_MOVEMENT`), compute split, drift, and render-throttle state.
+- **Reliability & Handoff Guards:**
+  - **Oscillation & Pause-Safe Stall Tracking:** `PlanProgress` tracks both waypoint advancement and spatial displacement (`1.25m` anchor) so repeated replan ping-pong loops expire/recover cleanly, while paused ticks (eating, combat pause, `BaritonePauseArbiter`) never trigger premature goal expiration.
+  - **Clean Pause Input Release:** Opening the singleplayer pause menu immediately releases synthetic movement/aim inputs, stops active block breaking, and releases resource leases while preserving your active route for seamless resume on unpause.
+  - **Step & Door Guards:** Horizontal break/place steps enforce a vertical envelope (`|dy| <= 1.6`) to avoid premature activation from different ledges, two-block doors match raycasts on either half (upper or lower) of the same door, and Split Client companions share exact `GoalNear` arrival radii across Baritone and Tungsten.
+  - **Protocol Yield:** Automatically yields ground movement to Baritone when `ProtocolAutoAdapter` detects legacy pre-1.13 or Bedrock ViaFabricPlus physics mismatches.
 - **Fallback:** Turning Tungsten off seamlessly hands movement execution back to bundled Baritone.
 
 ## Driving Baritone

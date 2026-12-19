@@ -13,7 +13,11 @@
         setTyping,
     } from "../../../integration/rest";
     import { listen } from "../../../integration/ws";
-    import type { SessionEvent, SplitStateChangeEvent } from "../../../integration/events";
+    import type {
+        KeyboardKeyEvent,
+        SessionEvent,
+        SplitStateChangeEvent,
+    } from "../../../integration/events";
     import type {
         Account,
         PlayerData,
@@ -31,9 +35,12 @@
         buildQuickSplitCommand,
         closeSplitClient,
         createSplitPairCode,
+        domCodeToMcTranslationKey,
         evaluateSplitOpSecAdvisory,
         filterEligibleAltAccounts,
         formatCompanionModeBadge,
+        formatFocusSwapButtonLabel,
+        formatFocusSwapKeyLabel,
         formatPairingExpiry,
         formatPeerDimension,
         formatPeerDistance,
@@ -49,6 +56,7 @@
         shouldSyncSetupFromStatus,
         SPLIT_LAYOUT_OPTIONS,
         SPLIT_MEMORY_OPTIONS,
+        SPLIT_UNBOUND_KEY,
         swapSplitFocus,
         updateSplitLayout,
         validateOfflineUsername,
@@ -83,8 +91,10 @@
     let pairCodeInput = $state("");
     let nowMs = $state(Date.now());
 
-    // Live peer command bar
+    // Live peer command bar & focus-swap hotkey capture
     let quickCmdInput = $state("");
+    let capturingSwapKey = $state(false);
+    let lastSwapCaptureMs = 0;
 
     let destroyed = false;
     let initializedSetup = false;
@@ -117,6 +127,8 @@
     );
     const isLinked = $derived(status?.state === "LINKED");
     const isSecondary = $derived(status?.role === "SECONDARY");
+    const focusSwapLabel = $derived(formatFocusSwapButtonLabel(status?.role));
+    const swapKeyLabel = $derived(formatFocusSwapKeyLabel(status?.focusSwapKey));
 
     const stateBadge = $derived(formatSplitStateBadge(status));
     const peer = $derived(status?.peer ?? null);
@@ -291,6 +303,35 @@
         );
     }
 
+    function startSwapKeyCapture() {
+        if (busy || destroyed) return;
+        capturingSwapKey = !capturingSwapKey;
+        void setTyping(capturingSwapKey).catch(() => {});
+    }
+
+    function commitCapturedSwapKey(nextKey: string) {
+        const now = Date.now();
+        if (!capturingSwapKey || now - lastSwapCaptureMs < 150) return;
+        lastSwapCaptureMs = now;
+        capturingSwapKey = false;
+        void setTyping(false).catch(() => {});
+        void runStatusAction("UPDATING SWAP KEY", "SWAP KEY SAVED", () =>
+            updateSplitLayout({
+                layout: selectedLayout,
+                swapSides,
+                borderless,
+                focusFollowsAudio,
+                focusSwapKey: nextKey,
+            }),
+        );
+    }
+
+    function cancelSwapKeyCapture() {
+        if (!capturingSwapKey) return;
+        capturingSwapKey = false;
+        void setTyping(false).catch(() => {});
+    }
+
     function handleReTile() {
         void runStatusAction("RE-TILING WINDOWS", "WINDOWS TILED", () =>
             updateSplitLayout({
@@ -337,12 +378,30 @@
             void setTyping(isTextEntry(e.target as Element)).catch(() => {});
         };
         const onFocusOut = (e: FocusEvent) => {
-            if (!isTextEntry(e.relatedTarget as Element | null)) {
+            if (!isTextEntry(e.relatedTarget as Element | null) && !capturingSwapKey) {
                 void setTyping(false).catch(() => {});
+            }
+        };
+        const onWindowKeyDown = (e: KeyboardEvent) => {
+            if (!capturingSwapKey) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.code === "Escape" || e.key === "Escape") {
+                cancelSwapKeyCapture();
+                return;
+            }
+            if (e.code === "Backspace" || e.key === "Backspace") {
+                commitCapturedSwapKey(SPLIT_UNBOUND_KEY);
+                return;
+            }
+            const translated = domCodeToMcTranslationKey(e.code);
+            if (translated) {
+                commitCapturedSwapKey(translated);
             }
         };
         document.addEventListener("focusin", onFocusIn);
         document.addEventListener("focusout", onFocusOut);
+        window.addEventListener("keydown", onWindowKeyDown, true);
 
         tickTimer = setInterval(() => {
             if (destroyed) return;
@@ -358,8 +417,10 @@
 
         return () => {
             destroyed = true;
+            capturingSwapKey = false;
             document.removeEventListener("focusin", onFocusIn);
             document.removeEventListener("focusout", onFocusOut);
+            window.removeEventListener("keydown", onWindowKeyDown, true);
             void setTyping(false).catch(() => {});
             if (tickTimer !== undefined) {
                 clearInterval(tickTimer);
@@ -396,6 +457,21 @@
             primarySession = event.session;
         }
     });
+
+    listen("keyboardKey", (event: KeyboardKeyEvent) => {
+        if (destroyed || !capturingSwapKey) return;
+        if (event.keyCode === 256 || event.key === "key.keyboard.escape") {
+            cancelSwapKeyCapture();
+            return;
+        }
+        if (event.keyCode === 259 || event.key === "key.keyboard.backspace") {
+            commitCapturedSwapKey(SPLIT_UNBOUND_KEY);
+            return;
+        }
+        if (event.key && event.key.startsWith("key.keyboard.") && event.key !== SPLIT_UNBOUND_KEY) {
+            commitCapturedSwapKey(event.key);
+        }
+    });
 </script>
 
 <div class="split-screen">
@@ -417,8 +493,21 @@
                     {#if status?.childPid}
                         <span class="meta-chip">PID {status.childPid}</span>
                     {/if}
-                    {#if status?.focusSwapKey}
-                        <span class="meta-chip">Swap: {status.focusSwapKey}</span>
+                    {#if status}
+                        <button
+                            type="button"
+                            class="meta-chip swap-key-btn"
+                            class:capturing={capturingSwapKey}
+                            disabled={busy}
+                            title="Click to rebind focus-swap hotkey (Esc cancels, Backspace clears)"
+                            onclick={startSwapKeyCapture}
+                        >
+                            {#if capturingSwapKey}
+                                Press any key · Esc cancel · Backspace clear
+                            {:else}
+                                Swap: {swapKeyLabel}
+                            {/if}
+                        </button>
                     {/if}
                 </div>
                 <p class="subtitle">
@@ -907,7 +996,7 @@
                                     () => swapSplitFocus(),
                                 )}
                         >
-                            {isSecondary ? "Focus Main" : "Focus Alt"}
+                            {focusSwapLabel}
                         </button>
                         <button
                             type="button"
@@ -1360,6 +1449,23 @@
     color: #cbd5e1;
     background: rgba(11, 16, 25, 0.85);
     border: 1px solid rgba(148, 163, 184, 0.26);
+  }
+
+  .swap-key-btn {
+    cursor: pointer;
+    transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+
+    &:hover:not(:disabled) {
+      border-color: var(--glass-border-hover-color);
+      color: #f8fafc;
+    }
+
+    &.capturing {
+      color: #f5d0fe;
+      background: color-mix(in srgb, var(--accent-color) 28%, rgba(11, 16, 25, 0.92));
+      border-color: var(--accent-color);
+      box-shadow: 0 0 12px var(--glass-glow-color);
+    }
   }
 
   .layout-cards {

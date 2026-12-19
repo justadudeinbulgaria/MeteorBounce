@@ -26,9 +26,9 @@
     const PAUSE_BIND = "PauseAutomation";
     // Shown while the master is off: the safe rows below still work, as each module's own setting.
     // The unsafe ones are locked by the client (feature.locked), since no Unsafe gate stands before them
-    const MASTER_OFF_NOTICE = "Master off: the safe switches are the modules' own settings and take effect right " +
-        "away, without the pause key. Features that can hurt you or get you flagged are locked until the master " +
-        "is on; one that is already on can still be switched off.";
+    const MASTER_OFF_NOTICE = "Master switch is off: safe helper switches still work right away on their own " +
+        "modules (without the pause key). Riskier switches that can hurt you or flag an anti-cheat stay locked " +
+        "until you turn Master on — anything already on can still be switched off.";
 
     let view = $state<SmartAutomationState | null>(null);
     let loaded = $state(false);

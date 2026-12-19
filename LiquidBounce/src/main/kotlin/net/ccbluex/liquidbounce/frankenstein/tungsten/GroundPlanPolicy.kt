@@ -202,20 +202,85 @@ internal object GroundPlanPolicy {
     }
 }
 
-/** When the player last passed a waypoint of the plan (or got a new plan), for [ReplanView.stalledTicks] */
+/**
+ * Tracks both waypoint progress ([observe] / [stalledTicks]) and spatial progress ([observePosition] /
+ * [spatialStalledTicks]) so repeated replans that oscillate around the same obstacle cannot reset stall
+ * detection forever, and paused ticks ([pauseTick]) or fresh goals ([reset]) never cause premature expiry.
+ */
 internal class PlanProgress {
     private var plan: MacroPlanData? = null
     private var index = -1
     private var since = 0
+    private var anchorX = Double.NaN
+    private var anchorY = Double.NaN
+    private var anchorZ = Double.NaN
+    private var spatialSince = 0
+    private var hasSpatialAnchor = false
+    private var lastPauseTick = Int.MIN_VALUE
+
+    fun reset(tick: Int) {
+        plan = null
+        index = -1
+        since = tick
+        anchorX = Double.NaN
+        anchorY = Double.NaN
+        anchorZ = Double.NaN
+        spatialSince = tick
+        hasSpatialAnchor = false
+        lastPauseTick = Int.MIN_VALUE
+    }
+
+    fun pauseTick(tick: Int) {
+        val delta = if (lastPauseTick == Int.MIN_VALUE) 1 else (tick - lastPauseTick).coerceAtLeast(0)
+        lastPauseTick = tick
+        since = (since + delta).coerceAtMost(tick)
+        if (hasSpatialAnchor) {
+            spatialSince = (spatialSince + delta).coerceAtMost(tick)
+        } else {
+            spatialSince = tick
+        }
+    }
 
     fun observe(plan: MacroPlanData?, index: Int, tick: Int) {
+        lastPauseTick = Int.MIN_VALUE
         if (plan === this.plan && index == this.index) return
         this.plan = plan
         this.index = index
         since = tick
     }
 
-    fun stalledTicks(tick: Int): Int = tick - since
+    fun observePosition(x: Double, y: Double, z: Double, tick: Int) {
+        if (!hasSpatialAnchor) {
+            resetPositionAnchor(x, y, z, tick)
+            return
+        }
+        val dx = x - anchorX
+        val dy = y - anchorY
+        val dz = z - anchorZ
+        if (dx * dx + dy * dy + dz * dz >= SPATIAL_PROGRESS_DIST_SQ) {
+            resetPositionAnchor(x, y, z, tick)
+        }
+    }
+
+    fun resetPositionAnchor(x: Double, y: Double, z: Double, tick: Int) {
+        anchorX = x
+        anchorY = y
+        anchorZ = z
+        spatialSince = tick
+        hasSpatialAnchor = true
+    }
+
+    fun stalledTicks(tick: Int): Int = (tick - since).coerceAtLeast(0)
+
+    fun spatialStalledTicks(tick: Int): Int =
+        if (hasSpatialAnchor) (tick - spatialSince).coerceAtLeast(0) else 0
+
+    fun effectiveStalledTicks(tick: Int): Int = maxOf(stalledTicks(tick), spatialStalledTicks(tick))
+
+    companion object {
+        private const val SPATIAL_PROGRESS_DIST = 1.25
+        private const val SPATIAL_PROGRESS_DIST_SQ = SPATIAL_PROGRESS_DIST * SPATIAL_PROGRESS_DIST
+    }
 }
 
 /**

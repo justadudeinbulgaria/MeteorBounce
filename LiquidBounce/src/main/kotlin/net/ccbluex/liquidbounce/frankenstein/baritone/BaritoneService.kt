@@ -31,6 +31,7 @@ import baritone.api.event.events.PathEvent
 import baritone.api.event.listener.AbstractGameEventListener
 import baritone.api.pathing.goals.Goal
 import baritone.api.pathing.goals.GoalBlock
+import baritone.api.pathing.goals.GoalNear
 import baritone.api.pathing.goals.GoalXZ
 import baritone.api.pathing.goals.GoalYLevel
 import baritone.api.utils.BlockOptionalMeta
@@ -82,6 +83,7 @@ object BaritoneService : EventListener {
     private const val OPSEC_LOCK_ERROR =
         "blocked by OpSec Hardened-AC lock (run .mb opsec override on to unlock)"
     private const val FAILURE_SHOWN_MS = 10_000L
+    private const val MAX_NEAR_GOAL_RADIUS = 64
 
     /** displayName0() of Meteor's pause process in BaritonePathManager */
     private const val METEOR_PAUSE_PROCESS = "Meteor Client"
@@ -243,6 +245,26 @@ object BaritoneService : EventListener {
                 }
             }
             Api.goto(goal)
+        }
+    }
+
+    internal fun normalizeNearRadius(radius: Int): Int = radius.coerceIn(1, MAX_NEAR_GOAL_RADIUS)
+
+    internal fun gotoNear(
+        x: Int,
+        y: Int,
+        z: Int,
+        radius: Int,
+        owner: String = OWNER_USER,
+        walkOnly: Boolean = false,
+    ): Boolean {
+        if (OpSecHardenedLock.isLocked) return fail("goto", OPSEC_LOCK_ERROR)
+        val clampedRadius = normalizeNearRadius(radius)
+        return act("goto", BaritoneProcess.GOTO, "$x $y $z (r=$clampedRadius)", owner, walkOnly = walkOnly) {
+            if (!walkOnly) {
+                BoatPilot.prepareSearch(x, z)
+            }
+            Api.gotoNear(x, y, z, clampedRadius)
         }
     }
 
@@ -667,6 +689,12 @@ object BaritoneService : EventListener {
                 is BaritoneGoal.Y -> GoalYLevel(goal.y)
             }
             baritone.customGoalProcess.setGoalAndPath(target)
+            return true
+        }
+
+        fun gotoNear(x: Int, y: Int, z: Int, radius: Int): Boolean {
+            val baritone = primary()
+            baritone.customGoalProcess.setGoalAndPath(GoalNear(BlockPos(x, y, z), radius))
             return true
         }
 

@@ -16,6 +16,9 @@ import net.ccbluex.liquidbounce.event.events.WorldChangeEvent
 import net.ccbluex.liquidbounce.event.handler
 import net.ccbluex.liquidbounce.features.module.ClientModule
 import net.ccbluex.liquidbounce.features.module.ModuleManager
+import net.ccbluex.liquidbounce.frankenstein.bridge.MeteorModuleAdapter
+import net.ccbluex.liquidbounce.frankenstein.bridge.WurstHackAdapter
+import net.ccbluex.liquidbounce.frankenstein.scripts.ScriptClientModule
 import net.ccbluex.liquidbounce.utils.client.NullableBypass
 import net.ccbluex.liquidbounce.utils.client.logger
 import net.ccbluex.liquidbounce.config.autoconfig.AutoConfig
@@ -56,11 +59,15 @@ object InterconnectManager : EventListener {
                 val mod = ModuleManager[mName]
                 val item = JsonObject()
                 item.addProperty("name", mName)
-                val engine = when {
-                    mName.endsWith(" - Meteor") -> "METEOR"
-                    mName.endsWith(" - Wurst") -> "WURST"
-                    else -> "LIQUIDBOUNCE"
-                }
+                val engine = classifyEngine(
+                    moduleName = mName,
+                    isMeteor = mod is MeteorModuleAdapter,
+                    isWurst = mod is WurstHackAdapter,
+                    isCev = mod is WurstHackAdapter && mod.isCev,
+                    isThunder = mod?.isThunder == true,
+                    isAnubis = mod?.isAnubis == true,
+                    isScript = mod is ScriptClientModule,
+                )
                 item.addProperty("engine", engine)
                 val isEnabled = mod?.enabled == true
                 item.addProperty("enabled", isEnabled)
@@ -117,6 +124,25 @@ object InterconnectManager : EventListener {
         }
 
         logger.info("[Frankenstein] InterconnectManager registered.")
+    }
+
+    @Suppress("LongParameterList")
+    internal fun classifyEngine(
+        moduleName: String,
+        isMeteor: Boolean = false,
+        isWurst: Boolean = false,
+        isCev: Boolean = false,
+        isThunder: Boolean = false,
+        isAnubis: Boolean = false,
+        isScript: Boolean = false,
+    ): String = when {
+        isScript || moduleName.endsWith(" - Script") -> "SCRIPT"
+        isCev -> "CEV"
+        isMeteor || moduleName.endsWith(" - Meteor") -> "METEOR"
+        isWurst || moduleName.endsWith(" - Wurst") -> "WURST"
+        isThunder -> "THUNDER"
+        isAnubis -> "ANUBIS"
+        else -> "LIQUIDBOUNCE"
     }
 
     private fun registerBuiltInFamilies() {
@@ -188,7 +214,7 @@ object InterconnectManager : EventListener {
         registerFamily(
             "esp",
             "ESP",
-            setOf("ESP", "MobESP - Wurst", "ESP - Meteor")
+            setOf("ESP", "MobESP - Wurst", "PlayerESP - Wurst", "ESP - Meteor", "PlayerDetection", "TargetEsp")
         )
         registerFamily(
             "antibot",
@@ -219,6 +245,36 @@ object InterconnectManager : EventListener {
             "chunkfinder",
             "ChunkFinder",
             setOf("NewChunks", "PrimeChunkFinder", "NewChunks - Wurst", "NewerNewChunks - Wurst")
+        )
+        registerFamily(
+            "crystalaura",
+            "CrystalAura",
+            setOf("CrystalAura", "CrystalAura - Wurst", "Crystal Aura - Meteor", "ThunderCrystal", "CrystalOptimizer")
+        )
+        registerFamily(
+            "shieldbreaker",
+            "ShieldBreaker",
+            setOf("ShieldBreaker", "AutoAxe - Wurst", "ShieldBreaker - Wurst")
+        )
+        registerFamily(
+            "antitrap",
+            "AntiTrap / Blocker",
+            setOf("AntiTrap", "Blocker", "Surround", "Surround - Meteor")
+        )
+        registerFamily(
+            "debrisfinder",
+            "Ancient Debris Finder",
+            setOf("NetheriteFinder", "AncientDebrisESP - Wurst", "Search - Meteor")
+        )
+        registerFamily(
+            "spawneresp",
+            "Spawner Finder",
+            setOf("SpawnerNametags", "MobSpawnerESP - Wurst", "Storage ESP - Meteor")
+        )
+        registerFamily(
+            "holesnap",
+            "Hole Safety",
+            setOf("HoleSnap", "HoleFiller", "HoleFiller - Meteor")
         )
     }
 
@@ -584,6 +640,7 @@ object InterconnectManager : EventListener {
         return name
             .replace(" - Meteor", "", ignoreCase = true)
             .replace(" - Wurst", "", ignoreCase = true)
+            .replace(" - Script", "", ignoreCase = true)
             .replace("Ghost", "", ignoreCase = true)
             .replace(NON_ALPHANUMERIC, "")
             .lowercase(Locale.ENGLISH)

@@ -513,6 +513,8 @@ private fun summarizeToolCall(toolName: String, args: JsonObject): String {
             "ticks=${McpToolSupport.argIntOpt(args, "ticks") ?: McpInteractionTools.DEFAULT_MOVE_TICKS}"
         "serverAuth" ->
             "mode=${McpToolSupport.argStrOpt(args, "mode") ?: "auto"}"
+        "dispatchSplitCommand" ->
+            McpToolSupport.argStrOpt(args, "command") ?: keys.joinToString(",")
         else -> keys.joinToString(",")
     }
 }
@@ -562,7 +564,8 @@ internal object McpToolCatalog {
             McpGoalTools.tools() +
             McpClientToolDescriptors.tools() +
             McpOpSecTools.tools() +
-            McpAuthTools.tools()
+            McpAuthTools.tools() +
+            McpSplitTools.tools()
     }
 
     fun readPathStatus(): Map<String, Any?> {

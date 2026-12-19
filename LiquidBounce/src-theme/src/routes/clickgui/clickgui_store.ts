@@ -364,12 +364,23 @@ export const antiCheatPanelOpen: Writable<boolean> = writable(false);
 /** The Configs preset popover/modal is open */
 export const configsPanelOpen: Writable<boolean> = writable(false);
 
+/** The Quick Setup / Auto-Configurator modal is open */
+export const autoConfigPanelOpen: Writable<boolean> = writable(false);
+
 /** Show only modules that are on (toolbar toggle) */
 export const enabledOnly: Writable<boolean> = writable(localStorage.getItem("clickgui.enabledOnly") === "true");
 
 export async function setEnabledOnly(value: boolean) {
     enabledOnly.set(value);
     await setItem("clickgui.enabledOnly", String(value));
+}
+
+/** Everyday Simple View: hides duplicate/niche modules unless enabled or favourited */
+export const simpleView: Writable<boolean> = writable(localStorage.getItem("clickgui.simpleView") === "true");
+
+export async function setSimpleView(value: boolean) {
+    simpleView.set(value);
+    await setItem("clickgui.simpleView", String(value));
 }
 
 /** The panel that lists starred modules */

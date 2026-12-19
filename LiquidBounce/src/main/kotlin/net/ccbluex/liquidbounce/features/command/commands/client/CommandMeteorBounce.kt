@@ -38,6 +38,7 @@ import net.ccbluex.liquidbounce.features.misc.SelfDestruct
 import net.ccbluex.liquidbounce.features.module.ModuleManager
 import net.ccbluex.liquidbounce.frankenstein.AddonInventory
 import net.ccbluex.liquidbounce.frankenstein.auth.AuthCommandRegistrar
+import net.ccbluex.liquidbounce.frankenstein.autoconfig.AutoConfigCommandRegistrar
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.CevFeatures
 import net.ccbluex.liquidbounce.frankenstein.FrankensteinBridge
@@ -291,6 +292,7 @@ object CommandMeteorBounce : CommandRegistrar {
             GoalCommandRegistrar.register(this, ::say)
             OpSecCommandRegistrar.register(this, ::say)
             AuthCommandRegistrar.register(this, ::say)
+            AutoConfigCommandRegistrar.registerOn(this, ::say)
             SplitCliRegistrar.register(this, ::say)
             cevShortcuts()
         }

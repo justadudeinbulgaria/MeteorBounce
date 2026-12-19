@@ -42,7 +42,6 @@ import net.ccbluex.liquidbounce.features.misc.SelfDestruct
 import net.ccbluex.liquidbounce.features.misc.proxy.ProxyManager
 import net.ccbluex.liquidbounce.features.module.ModuleManager
 import net.ccbluex.liquidbounce.frankenstein.auth.ServerAuthController
-import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneGoal
 import net.ccbluex.liquidbounce.frankenstein.baritone.BaritoneService
 import net.ccbluex.liquidbounce.frankenstein.baritone.CommandBaritone
 import net.ccbluex.liquidbounce.frankenstein.baritone.ModuleBaritone
@@ -837,11 +836,14 @@ private object LiveCompanionActions : CompanionActions {
     }
 
     private fun startGoalWithFallback(x: Int, y: Int, z: Int, radius: Int): Boolean {
+        val clampedRadius = BaritoneService.normalizeNearRadius(radius)
         if (BaritoneService.available) {
-            val started = BaritoneService.goto(
-                BaritoneGoal.Block(x, y, z),
+            val started = BaritoneService.gotoNear(
+                x = x,
+                y = y,
+                z = z,
+                radius = clampedRadius,
                 owner = "split",
-                allowSmartUpgrade = false,
             )
             if (started) {
                 return true
@@ -849,7 +851,7 @@ private object LiveCompanionActions : CompanionActions {
         }
         val tungstenEnabled = runCatching { ModuleBaritone.TungstenSettings.enabled }.getOrDefault(false)
         if (TungstenNative.isAvailable && tungstenEnabled) {
-            TungstenEngine.startStandaloneGoal(MacroGoalKind.NEAR_RADIUS, x, y, z, radius)
+            TungstenEngine.startStandaloneGoal(MacroGoalKind.NEAR_RADIUS, x, y, z, clampedRadius)
             return true
         }
         return false

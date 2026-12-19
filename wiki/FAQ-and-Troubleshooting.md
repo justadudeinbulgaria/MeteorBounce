@@ -11,8 +11,14 @@ No. Fabric API, Fabric Language Kotlin, Baritone, and the native C++20 libraries
 ### Can I launch completely offline?
 Yes. MeteorBounce strips upstream startup telemetry and handles offline update checks silently without delaying launch. To disable update checks entirely, add `-Dmeteorbounce.disableUpdater=true` to your JVM arguments.
 
+### Blank or buttonless Title Screen on Windows 11 / Fabulously Optimized / Prism Launcher
+This was fixed in **v0.43.4+** with automatic multi-layer recovery:
+- **RRLS / Modpack Overlay Support:** MeteorBounce waits cleanly for non-pausing `LoadingOverlay` animations (such as Remove Reloading Screen / Fabulously Optimized) instead of freezing the custom title screen.
+- **Automatic Windows GPU Software Fallback:** If CEF GPU `AcceleratedPaint` produces blank frames on a Windows GPU driver, `ScreenRecoveryWatchdog` detects the blank render within ~4 seconds and automatically restarts the embedded browser in software-paint mode — no manual config edit needed.
+- **Un-Stuckable Native Escape Hatch:** If the web UI ever stalls or renders blank for any reason, MeteorBounce displays a native **Switch to Vanilla Menus / Retry** recovery overlay directly over the screen, and you can also press **`Ctrl + 2× Shift`** at any time to fall back to vanilla Minecraft menus immediately.
+
 ### ViaFabricPlus compatibility error
-Make sure you use **ViaFabricPlus 4.6.1 or newer** — older versions are incompatible with 26.2 hooks and are rejected cleanly by Fabric Loader.
+Make sure you use **ViaFabricPlus 4.6.1 or newer** — older versions are incompatible with 26.2 hooks and are rejected cleanly by Fabric Loader. See **[ViaFabricPlus & Proxy Manager](ViaFabricPlus-and-Proxies)** for protocol pinning and `ProtocolAutoAdapter` details.
 
 ---
 
